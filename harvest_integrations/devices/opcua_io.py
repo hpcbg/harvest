@@ -20,6 +20,19 @@ from typing import Dict, Optional
 from .base import DeviceEndpoint, PointSpec
 
 
+def _get_child(node, browse_names):
+    """``node.get_child`` for a list of ``"ns:name"`` browse names, on every
+    asyncua this project allows (``asyncua>=1.0``).  asyncua 3 takes only a
+    ``ua.RelativePath`` and rejects the plain list that 1.x and 2.x take
+    (measured on 3.0.1, which an unpinned image build installs)."""
+    from asyncua import ua
+    from_names = getattr(ua.RelativePath, "from_browse_names", None)
+    if from_names is not None:
+        return node.get_child(from_names(
+            [ua.QualifiedName.from_string(name) for name in browse_names]))
+    return node.get_child(browse_names)
+
+
 class OpcUaDeviceIO:
     """One OPC-UA object (one device) on a server."""
 
@@ -40,16 +53,27 @@ class OpcUaDeviceIO:
             from asyncua.sync import Client  # lazy: optional dep
             client = Client(self._url)
             client.connect()
+        except Exception:
+            self._disconnect()
+            return False
+        try:
             idx = client.get_namespace_index(self._namespace)
             root = client.nodes.objects
             path = [f"{idx}:{part}" for part in self._object_path.split("/")]
-            obj = root.get_child(path)
+            obj = _get_child(root, path)
             nodes: Dict[str, object] = {}
             for spec in self._points.values():
-                nodes[spec.name] = obj.get_child([f"{idx}:{spec.address}"])
+                nodes[spec.name] = _get_child(obj, [f"{idx}:{spec.address}"])
             self._client, self._nodes = client, nodes
             return True
         except Exception:
+            # The session is open but unusable: close it.  Dropping it instead
+            # leaks its thread and sockets on every retry, which exhausts the
+            # server's file descriptors within a minute.
+            try:
+                client.disconnect()
+            except Exception:
+                pass
             self._disconnect()
             return False
 

@@ -6,6 +6,7 @@
 #   HARVEST_ISAAC_VIEW_MODE=webrtc ./scripts/run_isaac_sim.sh
 #   ./scripts/run_isaac_sim.sh --self-test           # boot, report READY, exit
 #   ./scripts/run_isaac_sim.sh --self-test-drive     # prove a tractor drives
+#   ./scripts/run_isaac_sim.sh --self-test-preview   # ...and the browser preview
 #   ./scripts/run_isaac_sim.sh --list-models
 #
 # Start the HARVEST side first:  ./run_harvest_dashboard.sh isaac
@@ -30,6 +31,17 @@
 #                                    Client.  No window.
 #   HARVEST_ISAAC_VIEW_MODE=none     headless, no stream.  Telemetry only.
 #
+# THE BROWSER PREVIEW is independent of the view mode and ON by default: in
+# every mode the app publishes the farm camera as JPEG frames into a private
+# runtime directory, and the dashboard's Live Farm tab shows them.
+#   HARVEST_ISAAC_PREVIEW=0            switch it off (the explicit opt-out)
+#   HARVEST_ISAAC_PREVIEW_FPS=5        0.2 .. 30, throttled by wall clock
+#   HARVEST_ISAAC_PREVIEW_QUALITY=75   JPEG quality, 30 .. 95
+#   HARVEST_ISAAC_PREVIEW_SIZE=960x540 frames are scaled DOWN to fit, in proportion
+#   HARVEST_ISAAC_PREVIEW_DIR          the runtime directory (default
+#                                      /dev/shm/harvest-preview-<uid>, or /tmp/...)
+# It needs Pillow in ISAAC's Python, which Isaac Sim 6.0.1 bundles.
+#
 # WHY THIS SCRIPT SCRUBS THE ROS ENVIRONMENT (WISEPACK finding, measured):
 # Isaac Sim ships its OWN ROS 2 build compiled against its own Python ABI.  If
 # the calling shell has sourced /opt/ros/<distro>, PYTHONPATH carries a second,
@@ -41,7 +53,7 @@
 #
 # Exit codes: 0 ok | 3 no Isaac Sim | 4 bad robot model | 5 self-test failed
 #             6 streaming unavailable/port busy | 7 cannot create runtime dir
-#             8 bad view mode
+#             8 bad view mode | 9 bad preview setting
 # ----------------------------------------------------------------------------
 set -u   # no -e: vendor scripts are sourced below and must not abort us
 
@@ -67,6 +79,11 @@ load_local_env() {
       HARVEST_ISAAC_STREAM_PORT)[ -n "${HARVEST_ISAAC_STREAM_PORT:-}" ]|| export HARVEST_ISAAC_STREAM_PORT="$value" ;;
       HARVEST_ISAAC_ROBOT_MODEL)[ -n "${HARVEST_ISAAC_ROBOT_MODEL:-}" ]|| export HARVEST_ISAAC_ROBOT_MODEL="$value" ;;
       HARVEST_SSH_PORT)         [ -n "${HARVEST_SSH_PORT:-}" ]         || export HARVEST_SSH_PORT="$value" ;;
+      HARVEST_ISAAC_PREVIEW)    [ -n "${HARVEST_ISAAC_PREVIEW:-}" ]    || export HARVEST_ISAAC_PREVIEW="$value" ;;
+      HARVEST_ISAAC_PREVIEW_FPS)[ -n "${HARVEST_ISAAC_PREVIEW_FPS:-}" ]|| export HARVEST_ISAAC_PREVIEW_FPS="$value" ;;
+      HARVEST_ISAAC_PREVIEW_QUALITY)[ -n "${HARVEST_ISAAC_PREVIEW_QUALITY:-}" ]|| export HARVEST_ISAAC_PREVIEW_QUALITY="$value" ;;
+      HARVEST_ISAAC_PREVIEW_SIZE)[ -n "${HARVEST_ISAAC_PREVIEW_SIZE:-}" ]|| export HARVEST_ISAAC_PREVIEW_SIZE="$value" ;;
+      HARVEST_ISAAC_PREVIEW_DIR)[ -n "${HARVEST_ISAAC_PREVIEW_DIR:-}" ]|| export HARVEST_ISAAC_PREVIEW_DIR="$value" ;;
     esac
   done < "$file"
 }
@@ -246,6 +263,28 @@ else
   export HARVEST_ISAAC_STREAMING=0
 fi
 
+# ── Browser preview: the private runtime directory ───────────────────────────
+# The SAME rule as run_harvest_dashboard.sh and
+# harvest_integrations/visualization/frames.py: /dev/shm when it is writable (so
+# five frames a second never touch a disk), /tmp otherwise, per user.  Created
+# here, mode 0700, by the user Isaac runs as -- if Docker had to create the
+# bind-mount source it would be root-owned and Isaac could not write to it.
+# The directory itself is never removed: the dashboard container holds a bind
+# mount of it, and a replaced directory would leave that mount on the old one.
+if [ -z "${HARVEST_ISAAC_PREVIEW_DIR:-}" ]; then
+  if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+    HARVEST_ISAAC_PREVIEW_DIR="/dev/shm/harvest-preview-$(id -u)"
+  else
+    HARVEST_ISAAC_PREVIEW_DIR="/tmp/harvest-preview-$(id -u)"
+  fi
+fi
+export HARVEST_ISAAC_PREVIEW_DIR
+PREVIEW="${HARVEST_ISAAC_PREVIEW:-1}"
+if [ "$PREVIEW" != "0" ]; then
+  mkdir -p -m 700 "$HARVEST_ISAAC_PREVIEW_DIR" 2>/dev/null \
+    || echo "$LOG WARNING: cannot create $HARVEST_ISAAC_PREVIEW_DIR -- the browser preview will be unavailable" >&2
+fi
+
 # ── Environment isolation (scrub, then Isaac's own ROS environment) ──────────
 unset PYTHONPATH
 unset AMENT_PREFIX_PATH
@@ -353,6 +392,14 @@ elif [ "$VIEW_MODE" = "desktop" ]; then
 else
   echo "$LOG  streaming     : disabled"
   echo "$LOG  watch it via  : telemetry only -- no video in this mode"
+fi
+if [ "$PREVIEW" != "0" ]; then
+  echo "$LOG  browser view  : enabled -- farm camera as MJPEG, ${HARVEST_ISAAC_PREVIEW_SIZE:-960x540} max,"
+  echo "$LOG                  ${HARVEST_ISAAC_PREVIEW_FPS:-5} fps, JPEG q${HARVEST_ISAAC_PREVIEW_QUALITY:-75}"
+  echo "$LOG                  watch it in the dashboard's Live Farm tab (any browser)"
+  echo "$LOG  preview dir   : $HARVEST_ISAAC_PREVIEW_DIR"
+else
+  echo "$LOG  browser view  : disabled (HARVEST_ISAAC_PREVIEW=0)"
 fi
 echo "$LOG ----------------------------------------------------------------"
 

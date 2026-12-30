@@ -566,6 +566,18 @@ def _isaac_facts(sim: Dict[str, Any], ros: Dict[str, Any]) -> List[str]:
         facts.append("WebRTC: not enabled "
                      "(HARVEST_ISAAC_VIEW_MODE=webrtc to stream)")
 
+    preview = sim.get("preview") or {}
+    if preview.get("state") == "running":
+        facts.append(
+            f"browser preview: publishing, {preview.get('measured_fps', 0):g} fps "
+            f"(target {preview.get('target_fps', '?')}), "
+            f"{preview.get('frames_published', 0)} frames — Live Farm tab")
+    elif preview.get("state") == "disabled":
+        facts.append("browser preview: off (HARVEST_ISAAC_PREVIEW=0)")
+    elif preview:
+        facts.append(f"browser preview: {preview.get('state', '?')}"
+                     + (f" ({preview['reason']})" if preview.get("reason") else ""))
+
     if ros:
         facts.append(
             f"ROS 2/DDS: connected, domain {ros.get('domain_id', '?')}, "

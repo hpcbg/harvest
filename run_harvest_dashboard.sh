@@ -18,7 +18,11 @@
 #              over DDS, AND the real Isaac Sim itself, started for you on the
 #              host by scripts/run_isaac_sim.sh — see
 #              harvest_integrations/simulators/isaac/README.md.
-#              Watch it over WebRTC (the WISEPACK-proven recipe):
+#              Watch it in ANY BROWSER: open the dashboard and choose the
+#              Live Farm tab — the farm camera is relayed as a view-only MJPEG
+#              preview, on by default (HARVEST_ISAAC_PREVIEW=0 switches it off).
+#              Or, independently, watch it over WebRTC with NVIDIA's native
+#              client (the WISEPACK-proven recipe):
 #                HARVEST_ISAAC_VIEW_MODE=webrtc \\
 #                HARVEST_ISAAC_STREAMING=1 \\
 #                HARVEST_ISAAC_HEADLESS=1 \\
@@ -69,6 +73,14 @@
 #                HARVEST_ISAAC_STREAM_PORT (47998) |
 #                HARVEST_ISAAC_ROBOT_MODEL | ISAAC_SIM_ROOT
 #                — all read by scripts/run_isaac_sim.sh, which owns them
+#   browser preview (Live Farm tab):
+#                HARVEST_ISAAC_PREVIEW (1) | HARVEST_ISAAC_PREVIEW_FPS (5) |
+#                HARVEST_ISAAC_PREVIEW_QUALITY (75) |
+#                HARVEST_ISAAC_PREVIEW_SIZE (960x540) | HARVEST_ISAAC_PREVIEW_DIR
+#                (/dev/shm/harvest-preview-<uid>) — read by Isaac; the directory
+#                is also mounted read-only into the dashboard container.
+#                HARVEST_PREVIEW_RELAY (1) | HARVEST_PREVIEW_MAX_VIEWERS (8) |
+#                HARVEST_PREVIEW_ALLOWED_ORIGINS — read by server.py
 #
 # Exit codes: 0 ok | 2 usage | 6 port in use by a foreign process
 #             7 services failed a health gate
@@ -136,6 +148,28 @@ if [ "$MODE" = "replay" ]; then
 fi
 
 compose() { docker compose "$@"; }
+
+# ── Browser preview: one private runtime directory, shared by path ───────────
+# Isaac (on the host) writes the newest camera frame here; the dashboard reads
+# it — directly in `lite` mode, through a READ-ONLY bind mount in the Docker
+# modes (the two cannot share 127.0.0.1: the container's loopback is not the
+# host's).  Same default as scripts/run_isaac_sim.sh and
+# harvest_integrations/visualization/frames.py.  Created HERE, before compose
+# runs: a bind-mount source Docker has to create is root-owned, and Isaac, which
+# runs as you, could then not write to it.
+if [ -z "${HARVEST_ISAAC_PREVIEW_DIR:-}" ]; then
+  if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+    HARVEST_ISAAC_PREVIEW_DIR="/dev/shm/harvest-preview-$(id -u)"
+  else
+    HARVEST_ISAAC_PREVIEW_DIR="/tmp/harvest-preview-$(id -u)"
+  fi
+fi
+export HARVEST_ISAAC_PREVIEW_DIR
+preview_dir_prepare() { mkdir -p -m 700 "$HARVEST_ISAAC_PREVIEW_DIR" 2>/dev/null || true; }
+preview_dir_clear() {   # the files, never the directory (it is a live bind mount)
+  rm -f "$HARVEST_ISAAC_PREVIEW_DIR/frame.bin" "$HARVEST_ISAAC_PREVIEW_DIR/status.json" \
+        2>/dev/null || true
+}
 
 # ── Isaac Sim on the host: started, owned and stopped BY PID ──────────────────
 # Isaac cannot run in the HARVEST containers (WISEPACK rule: it needs the GPU,
@@ -205,6 +239,9 @@ isaac_stop() {
     kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
   fi
   rm -f "$ISAAC_PIDFILE"
+  # A stopped simulator has no camera: clear its last frame so the Live Farm
+  # tab says "no live camera" rather than "camera lost".
+  preview_dir_clear
   # Isaac's own Fast DDS segments go with it; a killed participant leaves its
   # shared memory behind and the next run then hangs scanning it.
   [ -x "$REPO/scripts/clean_dds_shm.sh" ] && "$REPO/scripts/clean_dds_shm.sh" || true
@@ -250,9 +287,12 @@ print_banner() {   # $1 = headline
                 else
                   row "Isaac Sim" "not running - ./scripts/run_isaac_sim.sh"
                 fi
+                if [ "${HARVEST_ISAAC_PREVIEW:-1}" != "0" ]; then
+                  row "Live Farm" "http://localhost:$HARVEST_PORT  (Live Farm tab)"
+                fi
                 if [ "${HARVEST_ISAAC_STREAMING:-0}" = "1" ] \
                    || [ "${HARVEST_ISAAC_VIEW_MODE:-}" = "webrtc" ]; then
-                  row "Live view" "$(isaac_stream_url)  (WebRTC)"
+                  row "Native view" "$(isaac_stream_url)  (WebRTC)"
                 fi ;;
     isaac-demo) row "ROS 2" "/harvest/* topics (host network, domain ${ROS_DOMAIN_ID:-42})"
                 row "Isaac Sim" "GPU-free stub active (isaac-demo mode)" ;;
@@ -316,6 +356,7 @@ case "$MODE" in
     # `replay`, or by you) is inherited by server.py unchanged.
     PY="python3"
     [ -x "$REPO/.venv/bin/python" ] && PY="$REPO/.venv/bin/python"
+    preview_dir_prepare
     echo "Starting HARVEST server on the host ($PY) ..."
     if [ "${HARVEST_TELEMETRY_SOURCE:-none}" != "none" ]; then
       echo "Real telemetry: ${HARVEST_TELEMETRY_SOURCE} ${HARVEST_TELEMETRY_FILE:-}" \
@@ -374,6 +415,7 @@ then
 fi
 
 echo "── HARVEST mode: $MODE  (fleet backend: $BACKEND) ──────────────────────"
+preview_dir_prepare
 compose $PROFILES up --build -d
 
 # ── Bounded, checked health gates (each gate gets its own full timeout) ──────
@@ -431,15 +473,28 @@ case "$MODE" in
     echo "Isaac Sim runs on the HOST, outside Docker (it needs the GPU and its"
     echo "own bundled Python + ROS 2 build).  The Diagnostics tab shows its live"
     echo "state: inactive -> healthy once it has booted and synchronised."
+    echo
+    if [ "${HARVEST_ISAAC_PREVIEW:-1}" != "0" ]; then
+      echo "TO WATCH THE FARM IN A BROWSER (no client to install):"
+      echo "  open http://localhost:$HARVEST_PORT and choose the Live Farm tab."
+      echo "  It shows the simulator's own farm camera, view-only, about"
+      echo "  ${HARVEST_ISAAC_PREVIEW_FPS:-5} frames a second, and says 'Waiting for the first camera"
+      echo "  frame' until Isaac has booted.  From another machine, reach the"
+      echo "  dashboard port over a route you control, e.g."
+      echo "    ssh -L $HARVEST_PORT:127.0.0.1:$HARVEST_PORT <user>@<this-host>"
+    else
+      echo "Browser preview: off (HARVEST_ISAAC_PREVIEW=0) — the Live Farm tab"
+      echo "will say so.  Unset it and run isaac-restart to turn it back on."
+    fi
     if [ "${HARVEST_ISAAC_STREAMING:-0}" = "1" ] \
        || [ "${HARVEST_ISAAC_VIEW_MODE:-}" = "webrtc" ]; then
       echo
-      echo "TO WATCH THE SIMULATION:"
+      echo "TO WATCH THE NATIVE WEBRTC STREAM (optional, independent):"
       echo "  1. wait for '[harvest-isaac] READY' in $ISAAC_LOGFILE"
       echo "       tail -f $ISAAC_LOGFILE"
       echo "  2. open the NVIDIA Isaac Sim WebRTC Streaming Client (a browser"
-      echo "     cannot show this stream -- the installed Isaac Sim 6.0.1 ships"
-      echo "     no in-browser client)"
+      echo "     cannot show THIS stream -- the installed Isaac Sim 6.0.1 ships"
+      echo "     no in-browser client; the Live Farm tab is the browser view)"
       echo "  3. connect it to  $(isaac_stream_url)"
       echo "     The client needs BOTH ports: ${HARVEST_ISAAC_SIGNAL_PORT:-49100}/TCP"
       echo "     (signalling) and ${HARVEST_ISAAC_STREAM_PORT:-47998}/UDP (media);"
@@ -448,7 +503,7 @@ case "$MODE" in
       echo "       ssh -L ${HARVEST_ISAAC_SIGNAL_PORT:-49100}:127.0.0.1:${HARVEST_ISAAC_SIGNAL_PORT:-49100} <user>@<this-host>"
     else
       echo
-      echo "No live view in this mode.  For the WebRTC stream, restart with:"
+      echo "No native WebRTC stream in this mode.  To add one, restart with:"
       echo "  ./run_harvest_dashboard.sh stop"
       echo "  HARVEST_ISAAC_VIEW_MODE=webrtc HARVEST_ISAAC_STREAMING=1 \\"
       echo "  HARVEST_ISAAC_HEADLESS=1 ./run_harvest_dashboard.sh isaac"

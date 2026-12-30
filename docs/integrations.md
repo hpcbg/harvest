@@ -265,7 +265,11 @@ HARVEST agents / scheduler → FleetInterface/DeviceIO → ROS 2 → Isaac bridg
 ```bash
 ./run_harvest_dashboard.sh isaac-demo   # whole loop, no GPU/Isaac needed
 
-# Real Isaac Sim 6.0.1, watched over WebRTC — stack, bridges and simulator:
+# Real Isaac Sim 6.0.1, watched in any browser — stack, bridges and simulator:
+./run_harvest_dashboard.sh isaac
+# then open http://localhost:8765 and choose the Live Farm tab
+
+# The same, additionally served over NVIDIA's native WebRTC stream (optional):
 HARVEST_ISAAC_VIEW_MODE=webrtc HARVEST_ISAAC_STREAMING=1 \
 HARVEST_ISAAC_HEADLESS=1 ./run_harvest_dashboard.sh isaac
 # then open the NVIDIA Isaac Sim WebRTC Streaming Client on http://127.0.0.1:49100
@@ -309,6 +313,25 @@ The Isaac bridge pushes its state to `POST /api/integrations/status`
 (readable at `GET /api/integrations/status`), which feeds the Diagnostics
 `Isaac Sim` component and the `FarmSimulation` NGSI-LD mirror.  Computer
 vision and manipulation are deliberately out of scope.
+
+**Browser view (Live Farm).**  The simulator's farm camera is relayed to the
+dashboard as a view-only MJPEG preview: Isaac encodes each frame once and
+replaces a file in a private directory (`HARVEST_ISAAC_PREVIEW_DIR`, default
+`/dev/shm/harvest-preview-<uid>`), mounted read-only into the `harvest`
+container at `/run/harvest-preview`.  Three GET-only, same-origin routes serve
+it on the existing dashboard port — no new port is published:
+
+| route | returns |
+|---|---|
+| `GET /api/visualization` | always JSON: `mode` (`isaac` / `stand-in` / `replay` / `none` / `unknown` / `test-fixture`), `preview` (`state` = `disabled` / `starting` / `live` / `stale` / `unavailable` / `error`, a fixed `reason`, `session_id`, `sequence`, `age_ms`, `width`, `height`; unknown values are `null`), relative `stream_path` and `snapshot_path`, and `native` (whether NVIDIA's WebRTC stream is configured) |
+| `GET /api/visualization/stream.mjpg` | `multipart/x-mixed-replace; boundary=harvestframe`; newest frame first, then only newer ones; `503` + `Retry-After` without a fresh frame or when `HARVEST_PREVIEW_MAX_VIEWERS` (8) are connected |
+| `GET /api/visualization/frame.jpg` | the current frame, `Cache-Control: no-store`; `503` + `Retry-After` without a fresh one |
+
+A frame is *fresh* for 5 s or three frame intervals, whichever is longer,
+counted at the relay from when it first saw that frame; reading the status
+never refreshes it.  Requests from another origin are refused (`403`).
+Settings, measured cost, proxy notes and troubleshooting:
+[Isaac README](../harvest_integrations/simulators/isaac/README.md#watching-it-in-a-browser-the-live-farm-tab).
 
 ### Diagnostics view
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
 import threading
 import webbrowser
@@ -61,6 +62,149 @@ except ImportError:
 # Known API daemons (fiware-sync, ros2-bridge) tag their requests with an
 # X-Harvest-Client header; the diagnostics view reads their last-seen ages.
 _CLIENTS = fleet_diag.ClientRegistry() if _FLEET_AVAILABLE else None
+
+# ── Browser preview of the running farm (view-only) ──────────────────────────
+# One camera, relayed: the simulator writes its newest JPEG into a private
+# runtime directory (harvest_integrations/visualization/frames.py) and ONE
+# poller thread here keeps the latest copy for every viewer.  Pure stdlib, no
+# Isaac import, and independent of the fleet layer -- the routes answer with an
+# honest "unavailable" when nothing is feeding them.
+try:
+    from harvest_integrations.visualization import access as preview_access
+    from harvest_integrations.visualization import relay as preview_relay
+    _PREVIEW_AVAILABLE = True
+except ImportError:
+    _PREVIEW_AVAILABLE = False
+
+_PREVIEW = None
+_PREVIEW_LOCK = threading.Lock()
+_PREVIEW_BOUNDARY = "harvestframe"
+#: A viewer that cannot take a frame within this long is dropped, so one stuck
+#: socket can never hold a handler thread (or a viewer slot) indefinitely.
+_PREVIEW_WRITE_TIMEOUT_S = 5.0
+
+#: Recorded examples the Live Farm view may show, by explicit name -> file.
+#: An allowlist, not a directory: nothing else under images/ is reachable.
+_MEDIA = {
+    "/media/isaac-sim-task-cycle.gif": ("images/isaac-sim-task-cycle.gif", "image/gif"),
+    "/media/isaac-sim-farm-overview.jpg": ("images/isaac-sim-farm-overview.jpg", "image/jpeg"),
+}
+
+
+def _get_preview():
+    """The preview relay, created (and its poller started) on first use."""
+    global _PREVIEW
+    if not _PREVIEW_AVAILABLE:
+        return None
+    with _PREVIEW_LOCK:
+        if _PREVIEW is None:
+            enabled = os.environ.get(preview_relay.RELAY_ENV, "1").strip() != "0"
+            _PREVIEW = preview_relay.PreviewRelay(
+                enabled=enabled,
+                max_viewers=preview_relay.max_viewers_from_env()).start()
+        return _PREVIEW
+
+
+def _farm_evidence() -> Dict[str, Any]:
+    """What is actually running the farm, from runtime evidence only.
+
+    ``mode`` is one of isaac | stand-in | replay | none | unknown.  Nothing here
+    starts the fleet runtime or probes a network: it reads the Isaac bridge's
+    last pushed status and the telemetry service of a runtime that ALREADY
+    exists, so the status route stays cheap and never has side effects.
+    """
+    sim_kind = None
+    sim_connected = False
+    sim_state = None
+    telemetry_age_s = None
+    bridge_seen = False
+    native: Dict[str, Any] = {"configured": False, "state": "not_configured"}
+    if _CLIENTS is not None:
+        info = _CLIENTS.latest("isaac-bridge")
+        if info is not None and info["age_s"] <= 20.0:
+            bridge_seen = True
+            status = info["status"] if isinstance(info["status"], dict) else {}
+            sim = status.get("simulator") or {}
+            sim_connected = bool(sim.get("connected"))
+            if sim_connected:
+                sim_kind = str(sim.get("kind") or "") or None
+                sim_state = sim.get("state")
+                age = sim.get("telemetry_age_s")
+                telemetry_age_s = age if isinstance(age, (int, float)) else None
+                view = sim.get("visualization") or {}
+                if view.get("state") == "serving" and view.get("viewer_url"):
+                    native = {
+                        "configured": True, "state": "serving",
+                        "client": "NVIDIA Isaac Sim WebRTC Streaming Client",
+                        "viewer_url": str(view.get("viewer_url")),
+                        "signal_port": view.get("signal_port"),
+                        "stream_port": view.get("stream_port"),
+                        "note": str(view.get("endpoint_note") or "") or None,
+                    }
+                elif view.get("state") == "failed":
+                    native = {"configured": True, "state": "failed"}
+
+    replay = False
+    runtime = _FLEET_RUNTIME                     # read, never created here
+    service = getattr(runtime, "telemetry", None) if runtime is not None else None
+    if service is not None:
+        replay = getattr(service, "mode", None) == "replay"
+
+    if sim_connected and sim_kind == "isaac":
+        mode = "isaac"
+    elif sim_connected and sim_kind == "stub":
+        mode = "stand-in"
+    elif sim_connected or bridge_seen:
+        mode = "unknown"         # a bridge is up; what (if anything) it drives is not known
+    elif replay:
+        mode = "replay"
+    elif _CLIENTS is not None:
+        mode = "none"
+    else:
+        mode = "unknown"
+    return {"mode": mode, "simulator_kind": sim_kind, "simulator_state": sim_state,
+            "simulator_connected": sim_connected, "bridge_seen": bridge_seen,
+            "telemetry_age_s": telemetry_age_s, "telemetry_replay": replay,
+            "native": native}
+
+
+def _visualization_document() -> Dict[str, Any]:
+    """``GET /api/visualization``: always a document, never a frame."""
+    relay = _get_preview()
+    if relay is None:
+        preview = {"state": "unavailable", "reason": "no_producer",
+                   "message": "No live camera is connected.", "operator_fix": None,
+                   "session_id": None, "sequence": None, "age_ms": None,
+                   "width": None, "height": None, "source": None,
+                   "target_fps": None, "measured_fps": None, "stale_after_ms": None,
+                   "viewers": 0, "max_viewers": 0, "transport": "mjpeg"}
+    else:
+        preview = relay.status()
+    evidence = _farm_evidence()
+    mode = evidence.pop("mode")
+    native = evidence.pop("native")
+    # The picture itself is evidence: a fresh frame says who made it.
+    if preview["state"] == "live" and preview.get("source") == "isaac" and mode != "stand-in":
+        mode = "isaac"
+    elif preview["state"] == "live" and preview.get("source") == "fixture":
+        mode = "test-fixture"
+    return {
+        "schema": "harvest-visualization/1.0",
+        "mode": mode,
+        "preview": preview,
+        # Relative on purpose: the page resolves them against wherever it was
+        # served from, so a custom port, a remote host or an HTTPS proxy all work.
+        "stream_path": "api/visualization/stream.mjpg",
+        "snapshot_path": "api/visualization/frame.jpg",
+        "native": native,
+        "farm": evidence,
+        "recorded_example": {
+            "available": all((BASE_DIR / rel).is_file() for rel, _ in _MEDIA.values()),
+            "animation_path": "media/isaac-sim-task-cycle.gif",
+            "still_path": "media/isaac-sim-farm-overview.jpg",
+        },
+    }
+
 
 # ── Live fleet runtime ────────────────────────────────────────────────────────
 # Created lazily on the first /api/fleet request, so plain dashboard usage
@@ -366,6 +510,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # silence default access log spam
         pass
 
+    def handle(self):
+        # A browser that leaves a page aborts its requests; that is routine
+        # (Live Farm does it on every tab change) and not worth a traceback.
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
     def _send_json(self, data: Any, status: int = 200) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -396,6 +548,114 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    # ── Camera preview (same-origin, read-only) ──────────────────────────────
+    def _preview_headers(self) -> None:
+        for name, value in preview_access.RESPONSE_HEADERS:
+            self.send_header(name, value)
+
+    def _preview_reply(self, status: int, body: bytes, mime: str,
+                       extra: Any = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self._preview_headers()
+        for name, value in (extra or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _preview_allowed(self) -> bool:
+        """Refuse a browser request that did not come from this dashboard."""
+        if not _PREVIEW_AVAILABLE:
+            self._send_json({"error": "preview not available"}, 501)
+            return False
+        if preview_access.same_origin_request(
+                self.headers, preview_access.allowed_origins_from_env()):
+            return True
+        self._preview_reply(403, b'{"error": "the farm preview is only served '
+                                 b'to the HARVEST dashboard itself"}',
+                            "application/json; charset=utf-8")
+        return False
+
+    def _handle_visualization_status(self) -> None:
+        if not self._preview_allowed():
+            return
+        try:
+            body = json.dumps(_visualization_document()).encode("utf-8")
+        except Exception:                                    # noqa: BLE001
+            # No raw exception text on a route a remote viewer can read.
+            self._preview_reply(500, b'{"error": "visualization status failed"}',
+                                "application/json; charset=utf-8")
+            return
+        self._preview_reply(200, body, "application/json; charset=utf-8")
+
+    def _handle_visualization_frame(self) -> None:
+        """One current JPEG, or 503: a stale frame is never handed out as current."""
+        if not self._preview_allowed():
+            return
+        relay = _get_preview()
+        current = relay.current() if relay is not None else None
+        if current is None:
+            self._preview_reply(503, b"no fresh camera frame\n",
+                                "text/plain; charset=utf-8", {"Retry-After": "2"})
+            return
+        _, frame = current
+        self._preview_reply(200, frame.jpeg, "image/jpeg")
+
+    def _handle_visualization_stream(self) -> None:
+        """multipart/x-mixed-replace: the newest frame now, then only newer ones.
+
+        Nothing here holds the relay's lock while writing to the socket, and the
+        viewer slot is released in ``finally`` whatever ended the stream.
+        """
+        if not self._preview_allowed():
+            return
+        relay = _get_preview()
+        current = relay.current() if relay is not None else None
+        if current is None:
+            self._preview_reply(503, b"no fresh camera frame\n",
+                                "text/plain; charset=utf-8", {"Retry-After": "2"})
+            return
+        if not relay.acquire_viewer():
+            self._preview_reply(503, b"viewer limit reached\n",
+                                "text/plain; charset=utf-8", {"Retry-After": "5"})
+            return
+        try:
+            self.connection.settimeout(_PREVIEW_WRITE_TIMEOUT_S)
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             f"multipart/x-mixed-replace; boundary={_PREVIEW_BOUNDARY}")
+            self._preview_headers()
+            # For a reverse proxy in front of the dashboard: do not buffer this.
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            generation, frame = current
+            self._write_preview_part(frame.jpeg)
+            while not relay.closed:
+                newer = relay.wait_newer(generation, timeout=1.0)
+                if newer is None:
+                    if not relay.is_fresh():
+                        break               # the source went quiet: end cleanly
+                    continue
+                generation, frame = newer
+                self._write_preview_part(frame.jpeg)
+            self.wfile.write(f"--{_PREVIEW_BOUNDARY}--\r\n".encode("ascii"))
+            self.wfile.flush()
+        except OSError:
+            pass                # disconnect, reset or write timeout: just leave
+        finally:
+            relay.release_viewer()
+            self.close_connection = True
+
+    def _write_preview_part(self, jpeg: bytes) -> None:
+        self.wfile.write((f"--{_PREVIEW_BOUNDARY}\r\n"
+                          "Content-Type: image/jpeg\r\n"
+                          f"Content-Length: {len(jpeg)}\r\n\r\n").encode("ascii"))
+        self.wfile.write(jpeg)
+        self.wfile.write(b"\r\n")
+        self.wfile.flush()
+
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -413,6 +673,24 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_file(DASHBOARD, "text/html; charset=utf-8")
             else:
                 self._send_json({"error": "dashboard.html not found"}, 404)
+
+        elif path == "/api/visualization":
+            self._handle_visualization_status()
+
+        elif path == "/api/visualization/stream.mjpg":
+            self._handle_visualization_stream()
+
+        elif path == "/api/visualization/frame.jpg":
+            self._handle_visualization_frame()
+
+        elif path in _MEDIA:
+            # Recorded examples for the Live Farm view (explicit allowlist).
+            rel, mime = _MEDIA[path]
+            media = BASE_DIR / rel
+            if media.is_file():
+                self._send_file(media, mime)
+            else:
+                self._send_json({"error": "recorded example not found"}, 404)
 
         elif path == "/chart.js":
             chart_file = BASE_DIR / "chart.umd.js"
@@ -744,8 +1022,6 @@ class Handler(BaseHTTPRequestHandler):
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
-import os
-
 # Bind/port are overridable for container use (Docker binds 0.0.0.0).
 PORT = int(os.environ.get("HARVEST_PORT", "8765"))
 HOST = os.environ.get("HARVEST_HOST", "127.0.0.1")
@@ -778,6 +1054,9 @@ def main() -> None:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nServer stopped.")
+    finally:
+        if _PREVIEW is not None:
+            _PREVIEW.close()        # wakes every waiting viewer so its slot is released
 
 
 if __name__ == "__main__":

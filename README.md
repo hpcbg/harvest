@@ -237,7 +237,8 @@ HTTP API and FIWARE (`harvest_integrations/codec.py`).
 ### NVIDIA Isaac Sim digital twin
 
 HARVEST drives an optional physical layer: **real NVIDIA Isaac Sim 6.0.1** on the
-host (`./run_harvest_dashboard.sh isaac`, viewable over **WebRTC**), or a **GPU-free
+host (`./run_harvest_dashboard.sh isaac`, viewable **in any browser** on the
+dashboard's Live Farm tab, or over NVIDIA's native **WebRTC** client), or a **GPU-free
 stand-in** (`isaac-demo`) that exercises the same loop anywhere. Tractors are PhysX
 vehicles (chassis, four wheels, velocity-driven joints) that **physically drive** to
 chargers and to task work zones drawn in the field, reporting measured poses and
@@ -342,6 +343,70 @@ prims.
 
 *Figure 13 — The Isaac Sim application frame served over WebRTC, with the spectator camera selected automatically and the HARVEST entities in the Stage tree.*
 
+#### Watching the farm in a browser — Live Farm
+
+Open the dashboard and choose **Live Farm**: the tab shows the running Isaac Sim farm
+camera, view-only, with nothing to install. Beside the picture it explains *why a
+tractor moved and whether its task finished*: a five-step "follow one task" guide, the
+task colour key (the scene's own colours, with a symbol and a word for each), what the
+beams and the tractor colours mean, and the current task assigned to each tractor.
+
+The figure below is a **real capture of the Live Farm tab showing real Isaac Sim
+6.0.1** (fast demonstration profile, RTX 4090): three tractors have arrived and are
+working, so their zones are bright green with a beam, and the task list — refreshed
+independently of the picture — agrees: 3 working, 3 pending.
+
+[![Live Farm tab with a live Isaac Sim picture: a green field with three tractor proxies working inside three bright-green task zones marked by beams, three grey pending zones and two yellow charging pads; the status line reads Live, 0.0 seconds ago; the sidebar shows the farm connection, source and mode, the follow-one-task guide and the task colour key; below the picture the task list shows three tractors each working on a task](./images/live-farm-isaac.png)](./images/live-farm-isaac.png)
+
+*Live Farm with real Isaac Sim 6.0.1: the simulator's own camera in the browser, the
+colour key that explains it, and HARVEST's task assignments.*
+
+**How the picture gets there.** Isaac Sim runs on the host; the dashboard usually runs
+in a container. The simulator captures its own viewport about five times a second,
+encodes each frame **once** as a JPEG on a worker thread, and replaces a small file in
+a private memory-backed directory. That directory is mounted read-only into the
+dashboard, whose relay serves the newest frame to every viewer:
+
+```
+ Isaac Sim (host, GPU) ──frames──► /dev/shm/harvest-preview-<uid> ──read-only──► HARVEST API ──HTTP──► browsers
+   simulation thread: capture          frame.bin + status.json                    /api/visualization          Live Farm
+   worker thread: JPEG, once           (atomic replace, heartbeat)                 …/stream.mjpg  …/frame.jpg   (same origin)
+ Isaac Sim ◄──── ROS 2 goals / telemetry ────► ROS 2 bridge ◄──► HARVEST API        (unchanged; no pixels on ROS)
+ Isaac Sim ──── NVIDIA WebRTC, optional ─────► NVIDIA's native client               (separate; never proxied or embedded)
+```
+
+| route (GET only) | what it returns |
+|---|---|
+| `/api/visualization` | JSON, always: mode, preview state and reason, session, sequence, age, size, the two relative paths below, and whether a native viewer is configured |
+| `/api/visualization/stream.mjpg` | `multipart/x-mixed-replace`: the newest frame at once, then each newer one; `503` + `Retry-After` when there is no fresh frame |
+| `/api/visualization/frame.jpg` | the current frame as one JPEG, `no-store` |
+
+**The view never blurs what it is showing.** There are four kinds of content, each
+labelled where it appears:
+
+| what | where | how it is labelled |
+|---|---|---|
+| **Live image** | Live Farm picture | "Live · 0.4 s ago" — only after this browser has received a frame *and* the source is fresh; otherwise "Last frame · connection lost" over a greyed frame |
+| **Recorded example** | its own dashed panel on Live Farm | "RECORDING · NOT THE FARM RUNNING NOW"; a still until you press play; never shown in place of a lost camera |
+| **Stand-in telemetry** | Live Farm task list in `isaac-demo` | "GPU-free stand-in · telemetry only." — tasks and tractors are live, there is no camera |
+| **Calculated scenario results** | Operations and ROI tabs | computed by the HARVEST simulator from the sliders; never sent to the running farm |
+
+Without a GPU the same tab is still useful. In `isaac-demo` it says exactly what is
+running, and keeps the task list live (a real capture of that mode):
+
+[![Live Farm tab in the GPU-free isaac-demo mode: the picture area is dark and reads GPU-free stand-in, telemetry only, with buttons for a recorded example and Operations; the task list below shows three tractors working on three tasks with progress percentages; a dashed panel underneath holds a recorded example marked Recording, not the farm running now](./images/live-farm-standin.png)](./images/live-farm-standin.png)
+
+*Live Farm with the GPU-free stand-in: no camera, stated plainly; live task and tractor
+telemetry; the recorded example kept in a separate, labelled panel.*
+
+Settings (`HARVEST_ISAAC_PREVIEW`, `_FPS`, `_QUALITY`, `_SIZE`; on by default, `=0`
+opts out), the measured cost, reverse-proxy notes, the GPU smoke test and
+troubleshooting are in the
+[Isaac README](harvest_integrations/simulators/isaac/README.md#watching-it-in-a-browser-the-live-farm-tab).
+NVIDIA's native WebRTC stream remains available and independent
+(`HARVEST_ISAAC_VIEW_MODE=webrtc`); Live Farm lists its connection details under
+*Advanced viewing* when it is running, as text for NVIDIA's client.
+
 Details: [harvest_integrations/simulators/isaac/README.md](harvest_integrations/simulators/isaac/README.md).
 
 ### Real ZETRABOT telemetry
@@ -409,7 +474,10 @@ Details: [docs/roi.md](docs/roi.md).
 
 ## Dashboard
 
-`http://localhost:8765` — one self-contained page (no internet needed) with three views.
+`http://localhost:8765` — one self-contained page (no internet needed) with four views:
+Operations, Live Farm, ROI & Investment and Diagnostics. The page talks to whichever
+server served it, so a custom `HARVEST_PORT`, a remote hostname or an HTTPS reverse
+proxy need no configuration (opened as a file it falls back to `http://localhost:8765`).
 
 **Operations** — configure grid cap, farm PV and roof-panel size, tractors, chargers,
 charger power, battery capacity, task count and seed, pick the scenarios, and run the
@@ -417,6 +485,26 @@ real simulator. Results: KPI summary cards (lowest cost, best PV self-use, most 
 done, lowest peak, best grid efficiency), a scenario comparison table, cost and
 completion charts, and a per-scenario **task status** table (phase, progress, tractor,
 delay reason) — see Figure 1 and Figure 19.
+
+**Start here.** Operations opens with a short guide built around one question — *can
+the farm finish today's work without overloading the grid?* — and two paths: compare
+strategies here, or watch the running farm. Three exercises (**A tight grid
+connection**, **Make use of midday solar**, **A busy farm day**) each show the settings
+they would change, apply them only when asked, and can be undone; none of them starts a
+run or touches the ROI assumptions. After a run, the page lists what that run actually
+returned for the exercise — completed and missed tasks, peak grid power, downtime, PV
+share, cost — as observed differences with units, never as a promised improvement. The
+guide can be hidden; **Show guide** under the run button brings it back.
+
+[![Operations view with the Start here guide: the question Can the farm finish today's work without overloading the grid, two paths labelled Compare strategies and Watch the farm, a note that the two are separate, and three exercise cards — A tight grid connection, Make use of midday solar, A busy farm day — each with a Load example button](./images/operations-guide.png)](./images/operations-guide.png)
+
+*The Start-here guide on Operations, with the three guided exercises.*
+
+**Live Farm** — the running simulator's camera in the browser, with the colour key, a
+"follow one task" guide and the current task of each tractor; truthful when there is no
+camera (default stack, GPU-free stand-in, simulator still starting, preview switched
+off, camera lost). It only reads: it sends no command and never changes Operations or
+ROI results. See [Watching the farm in a browser](#watching-the-farm-in-a-browser--live-farm).
 
 **ROI & Investment** — built strictly on the latest successful Operations run: fleet,
 PV, tasks, seed and scenarios carry over read-only, and ROI is disabled or marked stale
@@ -638,6 +726,7 @@ python -m roi --config config.yaml --start 2026-01-01 --end 2026-12-31 --horizon
 ./run_harvest_dashboard.sh              # dashboard + Modbus/OPC-UA device simulator + FIWARE (default)
 ./run_harvest_dashboard.sh full         # + ROS 2 bridge
 ./run_harvest_dashboard.sh isaac        # + ROS 2 / Isaac bridges; starts real Isaac Sim on the host
+                                        #   then open the dashboard -> Live Farm to watch it in a browser
 ./run_harvest_dashboard.sh isaac-demo   # the same loop with the GPU-free simulator stand-in
 ./run_harvest_dashboard.sh replay --file telemetry/telemetria_mision_63.csv --speed 20
                                         # replay the ZETRABOT mission (add --stack fiware for NGSI-LD)
@@ -652,6 +741,18 @@ the defaults.
 
 Tests: `python -m unittest discover tests`. Protocol, ROS and real-mission tests skip
 themselves when their prerequisites are absent.
+
+```bash
+python -m unittest tests.test_preview tests.test_dashboard_static   # browser preview: format, relay, routes (no GPU, no browser)
+pip install playwright && python -m playwright install chromium     # once, optional
+python -m unittest tests.test_dashboard_browser                     # the real page in headless Chromium (skipped without Playwright)
+HARVEST_ISAAC_VIEW_MODE=none ./scripts/run_isaac_sim.sh --self-test-preview   # GPU host: real Isaac capture smoke test
+python -m tests.support.fake_preview_producer --dir /dev/shm/harvest-preview-$(id -u)   # labelled TEST FIXTURE frames for UI work
+```
+
+The fake producer draws flat colours stamped "TEST FIXTURE - not Isaac Sim"; Live Farm
+shows them as *Test fixture*, never as *Live*. They exercise the relay and the page,
+not Isaac Sim.
 
 ## Key results
 
@@ -683,6 +784,11 @@ numbers above are what the currently committed configuration reproduces.
 - **No direct control:** the real ZETRABOT is **not directly controlled** in this
   deployment; Modbus / OPC-UA control runs against the bundled device simulator.
 - **Isaac Sim** uses a **functional proxy vehicle**, not an exact ZETRABOT model.
+- **Live Farm** is a **view-only preview**: about 5 frames a second at 960×540, one
+  fixed camera, no sound and no camera control. The task list is refreshed on its own
+  and is not frame-locked to the picture. Like the rest of the dashboard it has **no
+  authentication** — anyone who can reach the port can watch. Full-rate viewing remains
+  NVIDIA's native WebRTC client.
 - **MARL** agents are **rule-based**. The learned-policy (PPO) hooks exist, but no
   trained policy is shipped.
 - **Forecasting:** `ForecastBundle` headroom forecasts are available but not yet used

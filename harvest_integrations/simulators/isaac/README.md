@@ -53,7 +53,145 @@ HARVEST → ROS 2 → simulator → HARVEST loop, end to end, on any machine.
 Diagnostics shows the component as `SIMULATED` (honesty rule: a stand-in never
 pretends to be Isaac).
 
+### Watching it in a browser: the Live Farm tab
+
+```bash
+./run_harvest_dashboard.sh isaac        # then open http://localhost:8765 → Live Farm
+```
+
+No client to install. The dashboard's **Live Farm** tab shows the simulator's own
+spectator camera (`/World/HarvestFieldCamera`) as a **view-only MJPEG preview**: about
+5 frames a second at 960×540. It is on by default for the real Isaac launcher and
+works in every view mode (`desktop`, `webrtc`, `none`), because it does not use Kit's
+livestream at all. It is **not** a second simulation, a desktop mirror or an animation:
+every frame is the running application's viewport.
+
+```
+ HOST (GPU)                                          DOCKER bridge network
+┌────────────────────────────────────────┐         ┌──────────────────────────────┐
+│ Isaac Sim 6.0.1  (harvest_isaac.py)    │         │ harvest  (server.py)         │
+│  simulation thread                     │         │  PreviewRelay thread         │
+│   └ every 1/fps s (monotonic clock):   │         │   └ polls frame.bin (stat),  │
+│     capture_viewport_to_buffer         │         │     validates, keeps the     │
+│      └ copy RGBA → 1-slot hand-off     │         │     newest JPEG in memory    │
+│  worker thread "harvest-preview"       │  tmpfs  │  GET /api/visualization      │
+│   └ Pillow: resize, RGB, JPEG q75      │ ──────► │  GET …/stream.mjpg           │
+│     write frame.bin (atomic replace)   │  :ro    │  GET …/frame.jpg             │
+│     write status.json (1 s heartbeat)  │  mount  │        │ published port 8765 │
+└────────────────────────────────────────┘         └────────┼─────────────────────┘
+   /dev/shm/harvest-preview-<uid>   ──►   /run/harvest-preview        ▼
+                                                        any browser, same origin
+ ROS 2 (DDS, UDPv4) is unchanged: commands out, telemetry back. No pixels on ROS.
+ NVIDIA WebRTC (49100/TCP + 47998/UDP), when enabled, is a separate path from Kit
+ to NVIDIA's own client; the dashboard never proxies or embeds it.
+```
+
+**Why a shared directory and not a loopback HTTP relay.** Isaac runs on the host; the
+dashboard runs in a container on a bridged network. Loopback in the container is the
+container, not the host, so a producer listening on the host's `127.0.0.1` is
+unreachable from it — and making it reachable would mean a new listening port on a
+wider interface. A private directory (`0700`, memory-backed where `/dev/shm` exists)
+mounted **read-only** into the container needs no port, works identically in `lite`
+mode (both processes on the host), and lets either side start first.
+
+**What is in it** (`harvest-preview/1`, `harvest_integrations/visualization/frames.py`):
+`frame.bin` — a magic line, a one-line JSON header (session id, sequence, size, capture
+time, source) and the JPEG, replaced atomically so a reader never sees half a frame —
+and `status.json`, the producer's heartbeat, state and a reason from a fixed vocabulary.
+Nothing else is read from the directory, and no path in it comes from a request.
+
+| variable | default | accepted | meaning |
+|---|---|---|---|
+| `HARVEST_ISAAC_PREVIEW` | `1` | `0`/`1` (also `off`/`on`, `false`/`true`) | `0` switches the browser preview off for this simulator run |
+| `HARVEST_ISAAC_PREVIEW_FPS` | `5` | 0.2 – 30 | capture rate, throttled on the monotonic wall clock |
+| `HARVEST_ISAAC_PREVIEW_QUALITY` | `75` | 30 – 95 | JPEG quality |
+| `HARVEST_ISAAC_PREVIEW_SIZE` | `960x540` | 160x90 – 1920x1080 | bounding box; the viewport's proportions are kept |
+| `HARVEST_ISAAC_PREVIEW_DIR` | `/dev/shm/harvest-preview-<uid>` (else `/tmp/…`) | a directory | where frames are exchanged; both launchers compute the same default |
+| `HARVEST_PREVIEW_RELAY` | `1` | `0`/`1` | dashboard side: `0` disables the relay and its routes' content |
+| `HARVEST_PREVIEW_MAX_VIEWERS` | `8` | 1 – 64 | concurrent stream connections; the next one gets `503` + `Retry-After` |
+| `HARVEST_PREVIEW_ALLOWED_ORIGINS` | empty | comma-separated origins | extra origins allowed to read the preview (normally none) |
+
+An invalid value stops the launcher before Kit boots (exit code 9) and says which
+variable. `HARVEST_ISAAC_VIEW_MODE` and `HARVEST_ISAAC_AUTOSTART` behave as before.
+Pillow, the only dependency, ships inside Isaac Sim's own Python (12.2.0 in 6.0.1), which
+is the environment that encodes; the dashboard never decodes or re-encodes an image and
+`server.py` imports nothing from Isaac.
+
+**What it costs** — measured on this project's host (RTX 4090, Isaac Sim 6.0.1,
+headless, `--self-test-drive` / `--self-test-preview`, one tractor driving 334 m):
+
+| | loop rate | frames | encode + write |
+|---|---|---|---|
+| preview off | 156.5 updates/s | — | — |
+| preview on (5 fps, 960×540, q75) | 154.3 updates/s | 284 of 284 captures published, 0 dropped, 4.93 fps | ≈ 8 ms on the worker thread |
+
+In the full stack, Kit's CPU use (≈ 515 % of one core) and GPU use (≈ 46 %, 2.86 GB)
+were the same with the preview off, on with no viewer, and on with two viewers; the
+dashboard container used ≈ 3 % of a core in all cases. Two simultaneous viewers received
+byte-identical streams: frames are encoded once, in Isaac, however many people watch.
+
+**Failure behaviour.** The farm never waits for the preview. A capture that does not
+return is abandoned after 2 s; a frame that arrives while the encoder is busy replaces
+the waiting one (counted as *superseded*); an encoder error is logged at most once every
+30 s and reported as a state. The dashboard distinguishes: *starting* (simulator up, no
+frame yet), *live*, *stale* (frames stopped — last frame kept, labelled, greyed), *disabled*
+(switched off, with the fix), *error* (capture or encoder), *unavailable* (no simulator,
+or a stopped one). A frame left by a previous session is never shown: the producer
+deletes it on start and on stop, and the relay only calls a frame live after watching it
+arrive. `./run_harvest_dashboard.sh isaac-restart` is recovered automatically by an open
+page (measured: back to *Live* 19 s after the restart command, on a new session id).
+
+**Access.** The preview routes are served by the dashboard on its existing port and
+binding; no new port is opened. They are same-origin only — no CORS grant,
+`Cross-Origin-Resource-Policy: same-origin`, and requests whose `Sec-Fetch-Site`,
+`Origin` or `Referer` name another site get `403`. Like the rest of the dashboard they
+carry **no authentication**: whoever can reach port 8765 can watch. Keep the port on
+loopback or a network you trust, or put an authenticating reverse proxy in front.
+
+**Behind a reverse proxy.** The page calls the API relative to its own address, so a
+custom `HARVEST_PORT`, a remote hostname, HTTPS termination and a path prefix all work
+unconfigured; pass the original host as `X-Forwarded-Host`. Turn response buffering
+**off** for the stream route or frames arrive in bursts (the server already sends
+`X-Accel-Buffering: no`, which nginx honours):
+
+```nginx
+location /api/visualization/stream.mjpg {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+    proxy_set_header X-Forwarded-Host $host;
+}
+```
+
+**GPU smoke test** — the proof that capture works on a given machine; it needs no
+HARVEST stack and no browser:
+
+```bash
+HARVEST_ISAAC_VIEW_MODE=none ./scripts/run_isaac_sim.sh --self-test-preview
+# passes with:  [harvest-isaac] self-test-preview ok      (exit code 0)
+```
+
+It boots Isaac Sim, drives a tractor under physics with the preview running, then reads
+the published file back and requires at least five frames, a decodable non-blank image,
+a frame no older than 5 s and at least half the target rate. `--self-test-drive` is the
+same run with the preview off, for comparing the printed loop rates.
+
+| what you see in Live Farm | cause | fix |
+|---|---|---|
+| *No live camera is connected.* | no simulator has written to the preview directory | `./run_harvest_dashboard.sh isaac`; on a custom setup check both sides agree on `HARVEST_ISAAC_PREVIEW_DIR` |
+| *GPU-free stand-in · telemetry only.* | `isaac-demo` — the stand-in renders nothing | expected; use `isaac` on a GPU host for a picture |
+| *Waiting for the first camera frame.* for more than a minute | Isaac still booting, or the scene not applied yet | `tail -f /tmp/harvest-isaac-<uid>/isaac.log`; the Diagnostics tab shows the simulator's state |
+| *The browser preview was switched off…* | `HARVEST_ISAAC_PREVIEW=0` | restart Isaac without it (`isaac-restart`) |
+| *…cannot encode images* | Pillow missing from the Python running `harvest_isaac.py` | use Isaac Sim's own `python.sh` (the launcher does) |
+| *Camera lost · last update N s ago* | frames stopped: Isaac paused, crashed or was killed | automatic retry; `./run_harvest_dashboard.sh status`, then `isaac-restart` |
+| picture arrives in bursts through a proxy | proxy buffering | `proxy_buffering off` on the stream route |
+| `503` from the stream | no fresh frame, or `HARVEST_PREVIEW_MAX_VIEWERS` reached | wait (`Retry-After`), or raise the limit |
+| the dashboard stops answering after about a minute in `isaac` / `isaac-demo`, logs say *Too many open files* | an image built with `asyncua` 3 before the `opcua_io.py` fix in this change | rebuild/restart from this revision |
+
 ### With Isaac Sim, watched over WebRTC
+
+Optional, and independent of the browser view above: NVIDIA's native stream, for
+full frame rate and resolution in NVIDIA's own client.
 
 One command starts everything — the stack, the bridges and Isaac Sim itself:
 
@@ -102,6 +240,10 @@ end up asking for a GUI stream on a machine with no display and getting neither.
 | `desktop` | a window on the host display | your own NoMachine / Sunshine+Moonlight / VNC session |
 | `webrtc` | headless + Isaac's WebRTC livestream | NVIDIA Isaac Sim WebRTC Streaming Client |
 | `none` | headless, no stream | telemetry only (Diagnostics, `/api/integrations/status`) |
+
+In **every** mode the dashboard's Live Farm tab also shows the farm camera in a
+browser (see above), unless `HARVEST_ISAAC_PREVIEW=0`. The view mode decides only
+the *native* way of watching.
 
 Streaming knobs, all optional: `HARVEST_ISAAC_STREAM_HOST` (the **advertised**
 address, not the bind address — Kit binds `0.0.0.0` regardless, so this cannot
@@ -167,7 +309,8 @@ Isaac starts and after it stops.
 `--headless`, `--self-test` (validate the Isaac + ROS 2 boot without HARVEST),
 `--self-test-drive` (build a local scene and prove a tractor *physically*
 drives, reporting measured displacement — the test that catches a vehicle whose
-wheels spin without traction), `--list-models`, `--robot-model ID`,
+wheels spin without traction), `--self-test-preview` (the same drive with the
+browser preview running, then a check of the frames it actually published), `--list-models`, `--robot-model ID`,
 `--max-runtime S`, `--speed M_PER_S`, `--dock-radius M`.
 
 ## Which robot represents a tractor
@@ -422,6 +565,10 @@ acknowledgement matches.
 | `robots.py` | host, Isaac's `python.sh` | registry, the procedural vehicle, skid-steer control |
 | `scene.py` | host, Isaac's `python.sh` | the demonstration world (field, chargers, camera) |
 | `streaming.py` | host, Isaac's `python.sh` | WebRTC livestream configuration |
+| `preview.py` | host, Isaac's `python.sh` | browser preview: throttled viewport capture on the simulation thread |
+| `../../visualization/producer.py` | host, Isaac's `python.sh` | preview settings, bounded JPEG worker, atomic publish, heartbeat |
+| `../../visualization/frames.py` | everywhere | the `harvest-preview/1` file format (stdlib only) |
+| `../../visualization/relay.py`, `access.py` | HARVEST API | newest-frame relay, freshness, viewer slots; same-origin rule |
 | `harvest_isaac.py` | host, Isaac's `python.sh` | the Isaac Sim app and its loop |
 | `../../../scripts/run_isaac_sim.sh` | host | env-scrubbing, view-mode-settling launcher |
 | `../../../scripts/clean_dds_shm.sh` | host | removes orphaned Fast DDS segments |
@@ -433,7 +580,12 @@ configuration, Diagnostics facts), `tests/test_isaac_scene.py` (spectator-camera
 framing, task-state colours), `tests/test_config_profile.py` (the fast demo
 profile), `tests/test_live_tasks.py` (task assignment
 through the fleet interface, physical execution, and the rule that a simulator
-report is evidence and never instruction). All run without Isaac, a GPU or ROS.
+report is evidence and never instruction). `tests/test_preview.py` covers the browser
+preview end to end short of Kit (file format, settings, the publishing worker, relay
+states, the HTTP routes) with a labelled fake camera, `tests/test_dashboard_static.py`
+pins the Live Farm colour key to `scene.py`, and `tests/test_dashboard_browser.py`
+drives the real page in headless Chromium when Playwright is installed.
+All run without Isaac, a GPU or ROS.
 Anything that needs PhysX is covered by `--self-test-drive`, which measures
 actual displacement rather than asserting that a command was sent.
 

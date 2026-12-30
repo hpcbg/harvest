@@ -6,6 +6,7 @@ visualisation layer for the tractor fleet HARVEST already models.
     HARVEST_ISAAC_VIEW_MODE=webrtc ./scripts/run_isaac_sim.sh
     ./scripts/run_isaac_sim.sh --self-test           # boot, report READY, exit
     ./scripts/run_isaac_sim.sh --self-test-drive     # ...and prove a tractor drives
+    ./scripts/run_isaac_sim.sh --self-test-preview   # ...and prove the browser preview
     ./scripts/run_isaac_sim.sh --list-models
 
 Runs inside NVIDIA Isaac Sim's bundled Python (``python.sh``), never inside
@@ -63,6 +64,7 @@ sys.path.insert(0, str(_HERE.parents[3]))          # repo root
 from harvest_integrations.simulators.isaac import contract           # noqa: E402
 from harvest_integrations.simulators.isaac import robots as robot_registry  # noqa: E402
 from harvest_integrations.simulators.isaac import streaming          # noqa: E402
+from harvest_integrations.visualization.producer import PreviewSettings  # noqa: E402
 
 _TELEMETRY_PERIOD_S = 0.5
 _LOG = "[harvest-isaac]"
@@ -113,6 +115,11 @@ def _parse_args() -> argparse.Namespace:
                         help="build a local scene and drive one tractor under "
                              "physics, reporting measured displacement -- "
                              "validates the vehicle without HARVEST")
+    parser.add_argument("--self-test-preview", action="store_true",
+                        help="the --self-test-drive scene with the browser "
+                             "preview forced on: drives, then checks that real "
+                             "camera frames were captured, encoded and "
+                             "published, and reports the measured rates")
     return parser.parse_args()
 
 
@@ -143,7 +150,23 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
         print(f"{_LOG} ERROR: {exc}", file=sys.stderr)
         return 4
     stream_config = streaming.StreamingConfig.from_env()
+    # The browser preview: on for a real run unless HARVEST_ISAAC_PREVIEW=0.  The
+    # self-tests leave the shared preview directory alone (a dashboard may be
+    # watching a real farm through it) -- except --self-test-preview, whose
+    # whole purpose is to publish into it.
+    is_self_test = args.self_test or args.self_test_drive
+    try:
+        preview_settings = PreviewSettings.from_env()
+    except ValueError as exc:
+        print(f"{_LOG} ERROR: {exc}", file=sys.stderr)
+        return 9
+    if args.self_test_preview:
+        preview_settings = PreviewSettings(**{**preview_settings.__dict__,
+                                              "enabled": True})
     print(f"{_LOG} robot model : {model.id} ({model.display_name})", flush=True)
+    print(f"{_LOG} preview     : "
+          f"{'not used by this self-test' if is_self_test else preview_settings.describe()}",
+          flush=True)
     print(f"{_LOG} streaming   : "
           f"{'webrtc ' + stream_config.resolved_viewer_url() if stream_config.enabled else 'disabled'}",
           flush=True)
@@ -174,6 +197,14 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
               file=sys.stderr, flush=True)
 
     from harvest_integrations.simulators.isaac.scene import HarvestWorld  # noqa: E402,PLC0415
+    from harvest_integrations.simulators.isaac.preview import ViewportPreview  # noqa: E402,PLC0415
+
+    # Created before the first stage so "waiting for the scene" is already
+    # visible to the dashboard while Kit is still compiling shaders.  A plain
+    # self-test gets no preview object at all.
+    preview: Optional[ViewportPreview] = None
+    if not is_self_test:
+        preview = ViewportPreview(preview_settings).start()
 
     world = HarvestWorld(model)
     world_problems: list = []
@@ -206,15 +237,20 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
         else:
             print(f"{_LOG} WARNING: spectator camera not selected: "
                   f"{camera_detail}", file=sys.stderr, flush=True)
+        # The preview captures the viewport's render product, which survives the
+        # stage swap; what it must re-check is that the viewport is back on the
+        # spectator camera.
+        if preview is not None:
+            preview.on_stage_built(selected)
         print(f"{_LOG} scene applied: {len(world.robots)} tractors "
               f"({attached} driveable), {len(world.chargers)} chargers, "
               f"{len(world.tasks)} task markers, fingerprint {fingerprint}",
               flush=True)
 
     # ---- the self-test that needs no ROS at all -----------------------------
-    if args.self_test_drive:
+    if args.self_test_drive or args.self_test_preview:
         return _self_test_drive(simulation_app, app_utils, world, build_world,
-                                args, model)
+                                args, model, preview)
 
     # ---- ROS 2: the bridge extension first, THEN rclpy (Isaac's own build) --
     app_utils.enable_extension("isaacsim.ros2.bridge")
@@ -338,6 +374,9 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                 # What the operator needs to watch it, and what is being
                 # simulated -- both reported, never inferred downstream.
                 "visualization": visualization,
+                # The browser preview's own account of itself (counts and
+                # rates only; the pixels never travel over ROS).
+                "preview": preview.stats() if preview is not None else {},
                 "robot_model": model.describe(),
                 "physics": "PhysX articulation, skid-steer wheel drives",
                 "problems": world_problems,
@@ -367,6 +406,11 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             # ONE update per iteration: it renders a frame, steps physics and
             # services the livestream.  Never block the loop on ROS.
             simulation_app.update()
+            # After the update that rendered it: schedule (never wait for) the
+            # next preview capture, at most HARVEST_ISAAC_PREVIEW_FPS times a
+            # second by the wall clock.
+            if preview is not None:
+                preview.tick()
             rclpy.spin_once(node, timeout_sec=0.0)
 
             while pending:
@@ -486,6 +530,11 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             simulation_app.update()
         raise
     finally:
+        # The preview first: its worker is stopped and the directory is left
+        # saying "stopped", so the dashboard reports a stopped simulator rather
+        # than a lost camera.
+        if preview is not None:
+            preview.close()
         rclpy.shutdown()
         simulation_app.close()
     return 0
@@ -495,7 +544,7 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
 #  Physics self-test: no ROS, no HARVEST, no network
 # --------------------------------------------------------------------------- #
 def _self_test_drive(simulation_app, app_utils, world, build_world, args,
-                     model) -> int:
+                     model, preview=None) -> int:
     """Build a one-tractor scene locally and prove the vehicle DRIVES.
 
     This is the test that would have caught every way a wheeled articulation can
@@ -523,7 +572,7 @@ def _self_test_drive(simulation_app, app_utils, world, build_world, args,
     if not robot.ready:
         print(f"{_LOG} self-test-drive FAILED: articulation not bound: "
               f"{robot.attach_error}", file=sys.stderr, flush=True)
-        simulation_app.close()
+        _shutdown(simulation_app, preview)
         return 5
 
     target = tuple(world.charger_pose("task_selftest") or (330.0, 260.0))
@@ -588,8 +637,12 @@ def _self_test_drive(simulation_app, app_utils, world, build_world, args,
     deadline = started_at + 180.0
     top_speed = 0.0
     report_at = started_at + 2.0
+    updates = 0
     while time.time() < deadline:
         simulation_app.update()
+        updates += 1
+        if preview is not None:
+            preview.tick()
         robot.measure()
         top_speed = max(top_speed, robot.speed_mps)
         robot.drive_towards(target, arrival_radius_m=args.dock_radius,
@@ -601,6 +654,21 @@ def _self_test_drive(simulation_app, app_utils, world, build_world, args,
             report_at = time.time() + 10.0
         if remaining <= args.dock_radius:
             break
+    loop_seconds = max(1e-6, time.time() - started_at)
+    # The simulation step rate with whatever was running alongside it -- the
+    # number to compare between a run with the preview and one without.
+    print(f"{_LOG} loop rate: {updates / loop_seconds:.1f} updates/s over "
+          f"{loop_seconds:.0f}s (browser preview "
+          f"{'ON' if preview is not None else 'off'})", flush=True)
+    preview_ok = True
+    if preview is not None:
+        # Hold the final view for a moment so the last frames are of the parked
+        # tractor, then judge the preview on what it actually published.
+        hold_until = time.time() + 3.0
+        while time.time() < hold_until:
+            simulation_app.update()
+            preview.tick()
+        preview_ok = _report_preview(preview)
     robot.measure()
     remaining = math.hypot(target[0] - robot.pose[0], target[1] - robot.pose[1])
     travelled = math.hypot(robot.pose[0] - start_pose[0],
@@ -609,22 +677,76 @@ def _self_test_drive(simulation_app, app_utils, world, build_world, args,
           f"heading {robot.heading_deg:.0f} deg, travelled {travelled:.1f} m, "
           f"{remaining:.1f} m to go, top speed {top_speed:.2f} m/s", flush=True)
     docked = remaining <= args.dock_radius
+    if docked and not preview_ok:
+        print(f"{_LOG} self-test-preview FAILED: the tractor drove, but the "
+              f"browser preview did not publish usable frames (see above)",
+              file=sys.stderr, flush=True)
+        _shutdown(simulation_app, preview)
+        return 5
     if docked:
         print(f"{_LOG} self-test-drive ok -- physically docked", flush=True)
+        if preview is not None:
+            print(f"{_LOG} self-test-preview ok", flush=True)
     elif travelled > 2.0:
         print(f"{_LOG} self-test-drive INCOMPLETE -- moved {travelled:.0f} m "
               f"under physics but did not reach the target, {remaining:.0f} m "
               f"short.  The controller is not converging.", file=sys.stderr,
               flush=True)
-        simulation_app.close()
+        _shutdown(simulation_app, preview)
         return 5
     else:
         print(f"{_LOG} self-test-drive FAILED: the tractor did not move "
               f"({travelled:.2f} m)", file=sys.stderr, flush=True)
-        simulation_app.close()
+        _shutdown(simulation_app, preview)
         return 5
-    simulation_app.close()
+    _shutdown(simulation_app, preview)
     return 0
+
+
+def _shutdown(simulation_app, preview) -> None:
+    """Close the preview, THEN Kit.  In that order because ``SimulationApp.close``
+    ends the process (measured: a ``finally`` after it never ran, and the
+    preview directory was left claiming a running producer)."""
+    if preview is not None:
+        preview.close()
+    simulation_app.close()
+
+
+def _report_preview(preview) -> bool:
+    """Print what the preview measured; True when it really published frames.
+
+    Judged on the FILE a dashboard would read, not on the producer's own
+    counters: the frame is read back, validated and decoded.
+    """
+    from harvest_integrations.visualization import frames         # noqa: PLC0415
+
+    stats = preview.stats()
+    print(f"{_LOG} preview: state {stats['state']}"
+          f"{' (' + stats['reason'] + ')' if stats.get('reason') else ''}, "
+          f"{stats['captures_delivered']}/{stats['captures_requested']} captures "
+          f"delivered, {stats['frames_published']} frames published, "
+          f"{stats['frames_dropped']} superseded, "
+          f"{stats['measured_fps']:g} fps measured (target "
+          f"{stats['target_fps']:g}), last encode+write {stats['encode_ms']:.1f} ms",
+          flush=True)
+    path = preview.publisher.directory / frames.FRAME_FILE
+    try:
+        frame = frames.unpack_frame(path.read_bytes())
+        from PIL import Image                                      # noqa: PLC0415
+        import io                                                  # noqa: PLC0415
+        image = Image.open(io.BytesIO(frame.jpeg)).convert("RGB")
+        extrema = image.getextrema()
+    except Exception as exc:                                       # noqa: BLE001
+        print(f"{_LOG} preview: no readable frame was published: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return False
+    age = time.time() - frame.captured_unix
+    blank = all(low == high for low, high in extrema)
+    print(f"{_LOG} preview: published frame {frame.sequence} is "
+          f"{frame.width}x{frame.height}, {len(frame.jpeg)} bytes, "
+          f"{age:.2f}s old, channel ranges {extrema}", flush=True)
+    return (stats["frames_published"] >= 5 and not blank
+            and age <= 5.0 and stats["measured_fps"] >= 0.5 * stats["target_fps"])
 
 
 if __name__ == "__main__":

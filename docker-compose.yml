@@ -35,9 +35,23 @@ services:
     working_dir: /harvest
     volumes:
       - .:/harvest
+      # Browser preview (Live Farm tab): the directory where a host-run Isaac
+      # Sim leaves its newest camera frame, mounted READ-ONLY.  A directory and
+      # not a port because this container's 127.0.0.1 is not the host's, and
+      # because it lets the dashboard start before Isaac and outlive its
+      # restarts.  ./run_harvest_dashboard.sh creates it and exports the path;
+      # with plain `docker compose up`, create it first as the user who runs
+      # Isaac (mkdir -m 700 /dev/shm/harvest-preview-$(id -u)) -- a source
+      # Docker has to create is root-owned and Isaac could not write to it.
+      - ${HARVEST_ISAAC_PREVIEW_DIR:-/dev/shm/harvest-preview-1000}:/run/harvest-preview:ro
     environment:
       HARVEST_HOST: 0.0.0.0
       HARVEST_NO_BROWSER: "1"
+      # Where server.py's preview relay looks (the mount above), and its limits.
+      HARVEST_ISAAC_PREVIEW_DIR: /run/harvest-preview
+      HARVEST_PREVIEW_RELAY: ${HARVEST_PREVIEW_RELAY:-1}
+      HARVEST_PREVIEW_MAX_VIEWERS: ${HARVEST_PREVIEW_MAX_VIEWERS:-8}
+      HARVEST_PREVIEW_ALLOWED_ORIGINS: ${HARVEST_PREVIEW_ALLOWED_ORIGINS:-}
       HARVEST_FLEET_BACKEND: ${HARVEST_FLEET_BACKEND:-sim}
       # Optional scenario profile merged over config.yaml (unset = default
       # farm); e.g. examples/isaac_fast_demo.yaml.  farm-sim gets the same one.

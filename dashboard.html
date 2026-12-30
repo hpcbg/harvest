@@ -320,8 +320,112 @@
     .exp-row{display:flex;gap:8px;margin-left:auto}
     .exp-btn{background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:6px 12px;font-size:11px;font-family:var(--mono);cursor:pointer;color:var(--text2)}
     .exp-btn:hover{border-color:var(--amber);color:var(--amber)}
+    /* ── Keyboard focus (tabs and every control added with Live Farm / the guide) ── */
+    .vtab:focus-visible,.lv-btn:focus-visible,.exp-btn:focus-visible,.run-btn:focus-visible,.link-btn:focus-visible,
+    .gd-card summary:focus-visible,details.lv-more>summary:focus-visible,.sc-pill:focus-visible,input[type=range]:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+    .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+    .link-btn{background:none;border:none;padding:0;font:inherit;color:var(--blue);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+    .link-btn:hover{color:var(--amber)}
+    .ops-links{display:flex;justify-content:space-between;gap:8px;font-size:11px;flex-wrap:wrap}
+    /* ── Operations: Start-here guide and exercise cards ── */
+    .guide{background:var(--bg2);border:1px solid var(--border2);border-left:4px solid var(--amber);border-radius:var(--rl);padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+    .guide-top{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+    .guide-kicker{font-size:10px;font-family:var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--amber)}
+    .guide h2{font-size:17px;font-weight:600;color:var(--text);line-height:1.3;margin-top:2px}
+    .guide p{font-size:13px;color:var(--text2);line-height:1.55;max-width:74ch}
+    .guide-paths{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .guide-path{background:var(--bg3);border:1px solid var(--border);border-radius:var(--r);padding:11px 13px;display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--text2);line-height:1.5}
+    .guide-path strong{color:var(--text)}
+    .guide-note{font-size:11px;color:var(--text3);line-height:1.5}
+    .gd-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+    .gd-card{background:var(--bg3);border:1px solid var(--border);border-radius:var(--r);padding:11px 13px;font-size:12px;color:var(--text2);line-height:1.5;display:flex;flex-direction:column;gap:7px}
+    .gd-card h3{font-size:13px;font-weight:600;color:var(--text)}
+    .gd-card .gd-k{font-size:10px;font-family:var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--text3)}
+    .gd-card ol{padding-left:17px}
+    .gd-prev{background:var(--bg2);border:1px dashed var(--border2);border-radius:6px;padding:8px 10px;font-size:11px}
+    .gd-prev table{width:100%;border-collapse:collapse;margin:4px 0 8px}
+    .gd-prev td{padding:2px 6px 2px 0;font-family:var(--mono);font-size:11px;vertical-align:top}
+    .gd-prev td.to{color:var(--amber);font-weight:700}
+    .gd-prev .same{color:var(--text3)}
+    .gd-applied{font-size:11px;color:var(--green)}
+    .gd-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+    .ops-stale{background:var(--amber-lt);border:1px solid var(--amber-dk);border-radius:var(--r);padding:9px 13px;font-size:12px;color:var(--amber-dk);line-height:1.5}
+    .xs-panel{background:var(--bg2);border:1px solid var(--border2);border-radius:var(--rl);padding:14px 16px;font-size:12px;color:var(--text2);line-height:1.55}
+    .xs-panel h3{font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px}
+    .xs-table{width:100%;border-collapse:collapse;margin:6px 0}
+    .xs-table th{text-align:left;font-size:10px;font-family:var(--mono);text-transform:uppercase;color:var(--text3);padding:5px 8px;border-bottom:1px solid var(--border2)}
+    .xs-table td{padding:5px 8px;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:11px}
+    .xs-table td:first-child{font-family:var(--sans)}
+    .xs-note{font-size:11px;color:var(--text3);margin-top:4px}
+    /* ── Live Farm ── */
+    .lv-panel{background:var(--bg2);border:1px solid var(--border);border-radius:var(--rl);padding:14px 16px}
+    .lv-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+    .lv-title{font-size:13px;font-weight:600;color:var(--text)}
+    .lv-status{font-size:12px;color:var(--text2);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .lv-pill{font-size:9px;font-family:var(--mono);padding:2px 8px;border-radius:10px;font-weight:700;text-transform:uppercase;white-space:nowrap}
+    .lv-live{background:var(--green-lt);color:var(--green)}
+    .lv-wait{background:var(--amber-lt);color:var(--amber)}
+    .lv-lost{background:var(--red-lt);color:var(--red)}
+    .lv-off{background:var(--bg3);color:var(--text3);border:1px solid var(--border2)}
+    .lv-fixture{background:var(--blue-lt);color:var(--blue)}
+    /* The picture: reserved box (no layout jump), contained (no cropped field edges). */
+    .lv-stage{position:relative;width:100%;aspect-ratio:16/9;background:#101210;border-radius:var(--r);overflow:hidden;border:1px solid var(--border2)}
+    .lv-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none}
+    .lv-stage.has-image img{display:block}
+    .lv-stage.dim img{filter:grayscale(1) brightness(.55)}
+    .lv-flag{position:absolute;left:10px;top:10px;font-size:11px;font-family:var(--mono);font-weight:700;padding:4px 9px;border-radius:5px;background:rgba(0,0,0,.72);color:#fff;display:none;max-width:calc(100% - 20px)}
+    .lv-flag.show{display:block}
+    .lv-flag.fx{left:auto;right:10px;background:#1558A8}
+    .lv-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;color:#d8d5c8;overflow:auto}
+    .lv-stage.has-image .lv-empty{display:none}
+    .lv-empty .le-t{font-size:15px;font-weight:600;color:#f2efe2}
+    .lv-empty .le-s{font-size:12px;line-height:1.5;max-width:60ch;color:#b9b6a8}
+    .lv-empty .le-a{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px}
+    .lv-stage:fullscreen{border-radius:0;border:none;aspect-ratio:auto;width:100vw;height:100vh}
+    .lv-exitfs{position:absolute;right:10px;bottom:10px;display:none}
+    .lv-stage:fullscreen .lv-exitfs{display:inline-block}
+    .lv-ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+    .lv-btn{background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:7px 13px;font-size:12px;cursor:pointer;color:var(--text2);font-family:var(--sans)}
+    .lv-btn:hover:not(:disabled){border-color:var(--amber);color:var(--amber)}
+    .lv-btn:disabled{opacity:.45;cursor:not-allowed}
+    .lv-btn.on{background:var(--amber-lt);border-color:var(--amber-dk);color:var(--amber)}
+    .lv-hint{font-size:11px;color:var(--text3)}
+    .lv-kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:11px;color:var(--text2);line-height:1.45}
+    .lv-kv dt{color:var(--text3)}
+    .lv-kv dd{word-break:break-word}
+    .lv-side p{font-size:11px;color:var(--text2);line-height:1.55}
+    .lv-steps{padding-left:17px;font-size:11px;color:var(--text2);line-height:1.6}
+    .lv-key{list-style:none;display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--text2)}
+    .lv-key li{display:flex;align-items:center;gap:8px}
+    .lv-sw{width:22px;height:16px;border-radius:3px;border:1px solid var(--border2);flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;line-height:1}
+    .lv-chip{white-space:nowrap;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border2);border-radius:20px;padding:2px 9px;font-size:11px;color:var(--text2);background:var(--bg3)}
+    .lv-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+    details.lv-more{border:1px solid var(--border);border-radius:var(--r);background:var(--bg3)}
+    details.lv-more>summary{cursor:pointer;padding:8px 11px;font-size:11px;font-weight:600;color:var(--text2);user-select:none}
+    details.lv-more>div{padding:0 11px 10px;font-size:11px;color:var(--text2);line-height:1.55}
+    .lv-rec{border:2px dashed var(--border2);background:var(--bg3)}
+    .lv-rec .lv-stage{background:#1b1b17}
+    .lv-rec .lv-stage img{display:block}
+    .lv-recbadge{font-size:10px;font-family:var(--mono);font-weight:700;letter-spacing:.06em;padding:3px 9px;border-radius:4px;background:var(--text2);color:var(--bg2)}
     @media(max-width:900px){
-      .shell{grid-template-columns:1fr}
+      header{flex-wrap:wrap;height:auto;padding:8px 12px;gap:8px}
+      .shell{grid-template-rows:auto auto 1fr}
+      .vtabs{order:5;width:100%;margin-left:0;overflow-x:auto}
+      .vtab{white-space:nowrap}
+      .guide-paths,.gd-cards{grid-template-columns:1fr}
+      /* Live Farm: the camera first, the explanations after it. */
+      .shell.view-live .main{order:2}
+      .shell.view-live .sidebar{order:3;border-top:1px solid var(--border)}
+      .main{padding:14px 12px;min-width:0;overflow-x:auto}
+      .sidebar{min-width:0}
+      .vtabs{min-width:0}
+    }
+    @media(prefers-reduced-motion:reduce){
+      *,*::before,*::after{transition:none!important;scroll-behavior:auto!important}
+      .spin{animation-duration:2.5s}
+    }
+    @media(max-width:900px){
+      .shell{grid-template-columns:minmax(0,1fr)}
       header{grid-column:1}
       .sidebar{border-right:none;border-bottom:1px solid var(--border)}
       .kpi-grid{grid-template-columns:repeat(2,1fr)}
@@ -337,6 +441,7 @@
     <div class="logo-sub">pilot6 · smart recharging · v0.2</div>
     <div class="vtabs">
       <div class="vtab active" id="vtab-ops" onclick="switchView('ops')">Operations</div>
+      <div class="vtab" id="vtab-live" onclick="switchView('live')">Live Farm</div>
       <div class="vtab" id="vtab-roi" onclick="switchView('roi')">ROI &amp; Investment</div>
       <div class="vtab" id="vtab-diag" onclick="switchView('diag')">Diagnostics</div>
     </div>
@@ -358,23 +463,23 @@
     <hr>
     <div>
       <div class="slabel">Grid &amp; PV</div>
-      <div class="prow"><div class="plabel">Grid cap<span class="pval" id="v-grid">10.5 kW</span></div><input type="range" min="5" max="25" step="0.5" value="10.5" oninput="upd('grid',this.value,'kW')"></div>
-      <div class="prow"><div class="plabel">Farm PV array<span class="pval" id="v-pv">5.0 kW</span></div><input type="range" min="0" max="20" step="0.5" value="5" oninput="upd('pv',this.value,'kW')"></div>
-      <div class="prow"><div class="plabel">Tractor panel<span class="pval" id="v-panel">650 W</span></div><input type="range" min="0" max="900" step="50" value="650" oninput="upd('panel',this.value,'W')"></div>
+      <div class="prow"><div class="plabel">Grid cap<span class="pval" id="v-grid">10.5 kW</span></div><input type="range" id="in-grid" aria-label="Grid cap" min="5" max="25" step="0.5" value="10.5" oninput="upd('grid',this.value,'kW')"></div>
+      <div class="prow"><div class="plabel">Farm PV array<span class="pval" id="v-pv">5.0 kW</span></div><input type="range" id="in-pv" aria-label="Farm PV array" min="0" max="20" step="0.5" value="5" oninput="upd('pv',this.value,'kW')"></div>
+      <div class="prow"><div class="plabel">Tractor panel<span class="pval" id="v-panel">650 W</span></div><input type="range" id="in-panel" aria-label="Tractor panel" min="0" max="900" step="50" value="650" oninput="upd('panel',this.value,'W')"></div>
     </div>
     <hr>
     <div>
       <div class="slabel">Fleet</div>
-      <div class="prow"><div class="plabel">Tractors<span class="pval" id="v-tr">3</span></div><input type="range" min="1" max="6" step="1" value="3" oninput="upd('tr',this.value,'')"></div>
-      <div class="prow"><div class="plabel">Chargers<span class="pval" id="v-ch">2</span></div><input type="range" min="1" max="6" step="1" value="2" oninput="upd('ch',this.value,'')"></div>
-      <div class="prow"><div class="plabel">Charger power<span class="pval" id="v-cpwr">6.6 kW</span></div><input type="range" min="3.3" max="22" step="1.1" value="6.6" oninput="upd('cpwr',this.value,'kW')"></div>
-      <div class="prow"><div class="plabel">Battery<span class="pval" id="v-bat">44.8 kWh</span></div><input type="range" min="10" max="100" step="2" value="44.8" oninput="upd('bat',this.value,'kWh')"></div>
+      <div class="prow"><div class="plabel">Tractors<span class="pval" id="v-tr">3</span></div><input type="range" id="in-tr" aria-label="Tractors" min="1" max="6" step="1" value="3" oninput="upd('tr',this.value,'')"></div>
+      <div class="prow"><div class="plabel">Chargers<span class="pval" id="v-ch">2</span></div><input type="range" id="in-ch" aria-label="Chargers" min="1" max="6" step="1" value="2" oninput="upd('ch',this.value,'')"></div>
+      <div class="prow"><div class="plabel">Charger power<span class="pval" id="v-cpwr">6.6 kW</span></div><input type="range" id="in-cpwr" aria-label="Charger power" min="3.3" max="22" step="1.1" value="6.6" oninput="upd('cpwr',this.value,'kW')"></div>
+      <div class="prow"><div class="plabel">Battery<span class="pval" id="v-bat">44.8 kWh</span></div><input type="range" id="in-bat" aria-label="Battery" min="10" max="100" step="2" value="44.8" oninput="upd('bat',this.value,'kWh')"></div>
     </div>
     <hr>
     <div>
       <div class="slabel">Tasks</div>
-      <div class="prow"><div class="plabel">Task count<span class="pval" id="v-tasks">20</span></div><input type="range" min="5" max="60" step="5" value="20" oninput="upd('tasks',this.value,'')"></div>
-      <div class="prow"><div class="plabel">RNG seed<span class="pval" id="v-seed">42</span></div><input type="range" min="1" max="200" step="1" value="42" oninput="upd('seed',this.value,'')"></div>
+      <div class="prow"><div class="plabel">Task count<span class="pval" id="v-tasks">20</span></div><input type="range" id="in-tasks" aria-label="Task count" min="5" max="60" step="5" value="20" oninput="upd('tasks',this.value,'')"></div>
+      <div class="prow"><div class="plabel">RNG seed<span class="pval" id="v-seed">42</span></div><input type="range" id="in-seed" aria-label="RNG seed" min="1" max="200" step="1" value="42" oninput="upd('seed',this.value,'')"></div>
     </div>
     <hr>
     <div>
@@ -386,7 +491,71 @@
       <span id="btxt">RUN SIMULATION</span>
       <div class="spin" id="spin"></div>
     </button>
+    <div class="ops-links">
+      <button class="link-btn" type="button" onclick="setGuide(true)">Show guide</button>
+      <button class="link-btn" type="button" onclick="switchView('live')">▶ Watch live farm</button>
+    </div>
     </div><!-- /ops-controls -->
+
+    <div id="live-controls" class="sidebar-view lv-side" style="display:none">
+      <hr>
+      <div>
+        <div class="slabel">Farm connection</div>
+        <div class="lv-status"><span class="lv-pill lv-off" id="lv-conn-pill">checking</span><span id="lv-conn-text">Checking the farm camera…</span></div>
+        <p id="lv-conn-sub" style="margin-top:6px"></p>
+      </div>
+      <hr>
+      <div>
+        <div class="slabel">Source and mode</div>
+        <dl class="lv-kv" id="lv-source"><dt>Farm</dt><dd>—</dd></dl>
+        <p id="lv-replay-note" style="display:none;margin-top:8px;padding:7px 9px;border:1px solid var(--amber-dk);border-radius:6px;background:var(--amber-lt);color:var(--amber-dk)">
+          <strong>Recorded telemetry.</strong> A replay of a past ZETRABOT mission is feeding
+          the telemetry API. It is a recording and is not synchronised with any camera picture.</p>
+      </div>
+      <hr>
+      <div>
+        <div class="slabel">How to follow one task</div>
+        <ol class="lv-steps">
+          <li>Find an <strong>amber</strong> zone with a beam. A tractor has been assigned to it.</li>
+          <li>Watch the tractor travel there.</li>
+          <li><strong>Bright green</strong> means work is underway.</li>
+          <li><strong>Dark green</strong> means the task is complete.</li>
+          <li>Check the task list for the next assignment.</li>
+        </ol>
+        <p id="lv-idle-note" style="margin-top:8px;display:none"></p>
+      </div>
+      <hr>
+      <div>
+        <div class="slabel">Task colour key</div>
+        <ul class="lv-key" id="lv-key"></ul>
+        <p style="margin-top:9px"><strong>Beams.</strong> A tall beam stands over a zone only while its task
+          needs attention now — assigned or being worked — and takes that zone's colour.
+          A small flag on the zone's pole carries the assigned tractor's own colour.</p>
+        <p style="margin-top:7px"><strong>Tractors are coloured separately.</strong> The roof stripe says
+          <em>which</em> tractor it is (and matches the flag at its task). The beacon says what it is
+          doing: <span id="lv-beacons"></span></p>
+      </div>
+      <hr>
+      <details class="lv-more" id="lv-advanced">
+        <summary>Advanced viewing</summary>
+        <div id="lv-advanced-body">No native viewer is configured for this run.</div>
+      </details>
+      <details class="lv-more">
+        <summary>For operators</summary>
+        <div id="lv-operators">
+          <div id="lv-operator-fix" style="margin-bottom:8px"></div>
+          Real farm camera (needs Isaac Sim and a GPU on the host):
+          <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac</span></div>
+          GPU-free stand-in (telemetry only, no camera):
+          <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac-demo</span></div>
+          Restart only the simulator:
+          <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac-restart</span></div>
+          Switch the browser preview off:
+          <div class="diag-cmd"><span class="c">HARVEST_ISAAC_PREVIEW=0</span></div>
+        </div>
+      </details>
+    </div><!-- /live-controls -->
+
 
     <div id="roi-controls" class="sidebar-view" style="display:none">
       <div>
@@ -495,6 +664,37 @@
 
   <main class="main">
     <div id="ops-main" style="display:flex;flex-direction:column;gap:16px;flex:1">
+    <section class="guide" id="guide" aria-labelledby="guide-title">
+      <div class="guide-top">
+        <div>
+          <div class="guide-kicker">Start here</div>
+          <h2 id="guide-title">Can the farm finish today's work without overloading the grid?</h2>
+        </div>
+        <button class="exp-btn" type="button" onclick="setGuide(false)" aria-label="Hide the Start here guide">Hide guide ✕</button>
+      </div>
+      <p>Tractors need time to travel, work and recharge. They share a limited grid connection.
+        Charging now may protect a deadline, while waiting for solar power may reduce cost.
+        Compare two strategies on the same farm day, then check how many tasks each one finished.</p>
+      <div class="guide-paths">
+        <div class="guide-path">
+          <strong>Compare strategies</strong>
+          <span>Operations <em>calculates</em> one farm day for each scenario you select, with the
+            same tasks and the same random seed, and compares the results.</span>
+          <div><button class="lv-btn" type="button" onclick="guideFocusControls()">Compare strategies</button></div>
+        </div>
+        <div class="guide-path">
+          <strong>Watch the farm</strong>
+          <span>Live Farm shows the running simulator's camera and its current tasks, when a
+            simulator is connected.</span>
+          <div><button class="lv-btn" type="button" onclick="switchView('live')">Watch the farm</button></div>
+        </div>
+      </div>
+      <div class="guide-note">The two are separate. Run Simulation calculates a comparison on this
+        page; it does not send these settings to the running farm, and watching the farm does not
+        change them.</div>
+      <div class="gd-k" style="font-size:10px;font-family:var(--mono);text-transform:uppercase;letter-spacing:.08em;color:var(--text3)">Three things to try</div>
+      <div class="gd-cards" id="gd-cards"></div>
+    </section>
     <div class="empty" id="empty">
       <div style="font-size:36px;opacity:.1">⊿</div>
       <div style="font-size:14px">No results yet</div>
@@ -506,8 +706,68 @@
       <div class="prog-log" id="pglog"></div>
     </div>
     <div class="errbanner" id="errbanner"></div>
+    <div class="ops-stale" id="ops-stale" style="display:none" role="status">The settings have changed since this run.
+      The results below belong to the previous settings — run the simulation again to update them.</div>
+    <div class="lv-ctl" id="ops-runbar" style="display:none;margin-top:0;font-size:12px;color:var(--text2)"></div>
+    <div class="xs-panel" id="ops-exsum" style="display:none"></div>
     <div id="results" style="display:none;flex-direction:column;gap:16px;"></div>
     </div><!-- /ops-main -->
+
+    <div id="live-main" style="display:none;flex-direction:column;gap:16px;flex:1">
+      <div class="sr-only" id="lv-announce" role="status" aria-live="polite"></div>
+      <section class="lv-panel" aria-labelledby="lv-cam-title">
+        <div class="lv-head">
+          <span class="lv-title" id="lv-cam-title">Farm camera</span>
+          <span class="lv-status"><span class="lv-pill lv-off" id="lv-pill">checking</span><span id="lv-status">Checking the farm camera…</span></span>
+        </div>
+        <div class="lv-stage" id="lv-stage">
+          <img id="lv-img" alt="Live view of the farm from the simulator's fixed field camera">
+          <div class="lv-flag" id="lv-flag"></div>
+          <div class="lv-flag fx" id="lv-fxflag">TEST FIXTURE · not Isaac Sim</div>
+          <div class="lv-empty" id="lv-empty">
+            <div class="le-t" id="lv-empty-t">Checking the farm camera…</div>
+            <div class="le-s" id="lv-empty-s"></div>
+            <div class="le-a" id="lv-empty-a"></div>
+          </div>
+          <button class="lv-btn lv-exitfs" type="button" onclick="liveFullscreen(false)">Exit fullscreen</button>
+        </div>
+        <div class="lv-ctl">
+          <button class="lv-btn" type="button" id="lv-pause" onclick="liveTogglePause()" aria-pressed="false">Pause view</button>
+          <button class="lv-btn" type="button" id="lv-snap" onclick="liveSnapshot()">Snapshot</button>
+          <button class="lv-btn" type="button" id="lv-fs" onclick="liveFullscreen(true)">Fullscreen</button>
+          <button class="lv-btn" type="button" id="lv-retry" onclick="liveRetry()">Retry now</button>
+          <span class="lv-hint" id="lv-hint">Pausing freezes this view only. The farm keeps running.</span>
+        </div>
+      </section>
+
+      <section class="lv-panel" aria-labelledby="lv-task-title">
+        <div class="lv-head">
+          <span class="lv-title" id="lv-task-title">Current tasks and tractor assignments</span>
+          <span class="lv-hint" id="lv-task-age">waiting for task data…</span>
+        </div>
+        <div id="lv-task-body" style="font-size:12px;color:var(--text3)">Loading task data…</div>
+      </section>
+
+      <section class="lv-panel lv-rec" id="lv-rec" aria-labelledby="lv-rec-title" style="display:none">
+        <div class="lv-head">
+          <span class="lv-title" id="lv-rec-title">Recorded example</span>
+          <span class="lv-recbadge">RECORDING · NOT THE FARM RUNNING NOW</span>
+        </div>
+        <p style="font-size:12px;color:var(--text2);line-height:1.55;margin-bottom:10px">
+          A short clip captured earlier from HARVEST's Isaac Sim farm: tractors travel to their
+          assigned zones, work, and the zones turn dark green. It is a fixed recording — it does
+          not follow the current farm, its tasks or the list above.</p>
+        <div class="lv-stage" id="lv-rec-stage" style="max-width:720px">
+          <img id="lv-rec-img" alt="Recorded example of the Isaac Sim farm (still image)">
+        </div>
+        <div class="lv-ctl">
+          <button class="lv-btn" type="button" id="lv-rec-play" onclick="liveRecorded(true)">Play recorded example</button>
+          <button class="lv-btn" type="button" id="lv-rec-stop" onclick="liveRecorded(false)" disabled title="Nothing is playing">Stop</button>
+          <span class="lv-hint" id="lv-rec-hint">Still image. Press play to watch the clip.</span>
+        </div>
+      </section>
+    </div><!-- /live-main -->
+
 
     <div id="roi-main" style="display:none;flex-direction:column;gap:16px;flex:1">
       <div id="roi-status"></div>
@@ -575,7 +835,15 @@
 </div>
 
 <script>
-const SRV = 'http://localhost:8765';
+/* Where the API lives.  A page served over HTTP(S) talks to the server that
+   served it -- so a custom HARVEST_PORT, a remote hostname and an HTTPS reverse
+   proxy (including one that mounts the dashboard under a sub-path) all work
+   with no configuration.  Only a page opened straight from disk (file://) has
+   no origin to use, and falls back to the default local server. */
+const SRV_FALLBACK = 'http://localhost:8765';
+const SERVED = location.protocol === 'http:' || location.protocol === 'https:';
+const SRV = SERVED ? new URL('.', location.href).href.replace(/\/+$/, '') : SRV_FALLBACK;
+const SRV_HOST = (()=>{try{return new URL(SRV).host;}catch(_){return SRV;}})();
 
 /* Slider defaults match config.yaml — edit sliders manually if config changes */
 
@@ -629,7 +897,7 @@ function checkSrv(){
     .then(r=>r.json())
     .then(()=>{
       document.getElementById('sdot').className='sdot on';
-      document.getElementById('slbl').textContent='server online · localhost:8765';
+      document.getElementById('slbl').textContent='server online · '+SRV_HOST;
       setH('hsvr','server: online','ok');
     })
     .catch(e=>{
@@ -677,6 +945,7 @@ async function runSim(){
     if(!resp.ok)throw new Error(json.error||'Server error '+resp.status);
     hideProg();
     renderResults(json.results);
+    opsAfterRun(json.results,json.operations_timestamp);
     setH('hsts',`done · ${json.results.length} scenarios`,'ok');
     // This successful run becomes the source of truth for ROI.
     const paramsSnapshot={grid_kw:params.grid,farm_pv_kw:params.pv,panel_w:params.panel,tractors:params.tr,chargers:params.ch,charger_kw:params.cpwr,battery_kwh:params.bat,num_tasks:params.tasks,seed:params.seed};
@@ -741,7 +1010,7 @@ function renderResults(data){
   // KPI cards (5 wide now)
   el.insertAdjacentHTML('beforeend',`
     <div class="shdr"><span class="stitle">KPI overview</span><span class="ssub">${data.length} scenario${data.length>1?'s':''} · best cost: ${best.scenario}</span></div>
-    <div class="kpi-grid">
+    <div class="kpi-grid" id="kpi-overview">
       <div class="kpi-card"><div class="kpi-label">Lowest energy cost</div><div class="kpi-val">€${best.total_cost_eur.toFixed(2)}</div><div class="kpi-delta dg">↓ ${((1-minCost/maxCost)*100).toFixed(0)}% vs worst · ${best.scenario}</div></div>
       <div class="kpi-card" title="PV self-use = PV used / total demand. Night only scores high here because it does less work (lower demand). Use kWh/task for an honest comparison.">
         <div class="kpi-label">Best PV self-use <span style="font-size:9px;opacity:.6">% of demand</span></div>
@@ -958,16 +1227,23 @@ function switchTab(i){
    ROI & Investment view
    ═══════════════════════════════════════════════════════════════════════ */
 let currentView='ops';
+const VIEWS=['ops','live','roi','diag'];
 function switchView(v){
+  if(!VIEWS.includes(v))return;
   currentView=v;
-  for(const k of ['ops','roi','diag']){
-    document.getElementById('vtab-'+k).classList.toggle('active',v===k);
+  for(const k of VIEWS){
+    const tab=document.getElementById('vtab-'+k);
+    tab.classList.toggle('active',v===k);
+    tab.setAttribute('aria-current',v===k?'page':'false');
     document.getElementById(k+'-controls').style.display=v===k?'flex':'none';
     document.getElementById(k+'-main').style.display=v===k?'flex':'none';
   }
+  document.querySelector('.shell').classList.toggle('view-live',v==='live');
   if(v==='roi' && !roiBuilt){buildRoiPanels();roiBuilt=true;}
   if(v==='roi')updateRoiGate();
   if(v==='diag')startDiag();else stopDiag();
+  // Idempotent both ways: clicking the tab you are on starts nothing twice.
+  if(v==='live')startLiveFarm();else stopLiveFarm();
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -1311,6 +1587,7 @@ function markRoiReady(runId,timestamp,paramsSnapshot,scenarios,oneDay){
   updateRoiGate();
 }
 function markRoiStale(){
+  opsMarkStale();
   if(!opsRun)return;
   roiStale=true;roiHasResults=false;
   document.getElementById('roi-results').style.display='none';
@@ -1839,6 +2116,762 @@ function exportRoiCSV(){
   rows.forEach(r=>{const m=r.metrics||{};csv+=[em.operations_run_id,'"'+(r.scenario_name||'')+'"',r.id,'"'+r.name+'"',m.status||'ok',m.net_capex_eur,m.npv_eur,m.irr_pct,m.simple_payback_years,m.discounted_payback_years,m.roi_pct].map(v=>v==null?'':v).join(',')+'\n';});
   _download('roi_summary.csv',csv,'text/csv');
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Live Farm view — the running simulator's own camera, view-only.
+
+   WHAT THIS VIEW MAY DO: three kinds of GET — the status document
+   (/api/visualization), the picture (its stream and snapshot routes) and the
+   task/fleet documents.  It sends no command and no POST, and it never
+   touches the Operations controls, results or the ROI run.
+
+   FOUR KINDS OF PICTURE, never blurred together:
+     live image       frames from the simulator camera, received just now
+     recorded example a fixed clip, in its own dashed panel, click-to-play
+     stand-in         the GPU-free simulator: telemetry only, no camera
+     (Operations)     calculated scenario results live on the other tab
+   ═══════════════════════════════════════════════════════════════════════ */
+const LIVE_STATUS_MS=2000, LIVE_TASKS_MS=3000, LIVE_BACKOFF_MAX_MS=30000;
+const LIVE_STREAM_MAX_RETRIES=3, LIVE_SNAPSHOT_MS=1000, LIVE_SNAPSHOT_MAX_FAILS=5;
+const LIVE_MAX_PART_BYTES=8*1024*1024, LIVE_CONNECT_TIMEOUT_MS=8000;
+
+/* Mirrors TASK_COLORS in harvest_integrations/simulators/isaac/scene.py
+   (tests/test_dashboard_static.py fails if the two drift). */
+const LIVE_TASK_KEY=[
+  {state:'pending',  color:'#8C949E', symbol:'○', label:'Pending',   note:'known, not due yet'},
+  {state:'assigned', color:'#FA9E0D', symbol:'→', label:'Assigned',  note:'a tractor is on its way'},
+  {state:'active',   color:'#26F24D', symbol:'▶', label:'Working',   note:'work is underway'},
+  {state:'completed',color:'#1A4D24', symbol:'✓', label:'Completed', note:'done'},
+  {state:'deferred', color:'#D9731A', symbol:'⏸', label:'Deferred',  note:'was due, waiting again'},
+  {state:'missed',   color:'#E61F1F', symbol:'✕', label:'Missed',    note:'the time window closed'},
+];
+/* Mirrors _ACTIVITY_COLOURS in harvest_isaac.py (the tractor beacon). */
+const LIVE_BEACONS=[['idle','#8C949E'],['travelling','#FA9E0D'],['working','#26F24D'],['charging','#338CF2']];
+
+const LV={on:false,paused:false,suspended:false,epoch:0,
+  doc:null,statusTimer:null,statusCtl:null,statusFails:0,checkedAt:0,
+  tasksTimer:null,tasksCtl:null,tasksFails:0,tasksAt:0,tasksDoc:null,fleetDoc:null,tasksErr:'',
+  playback:'idle',streamCtl:null,retryTimer:null,snapTimer:null,streamRetries:0,snapFails:0,connectAt:0,
+  session:null,blob:null,blobUrl:null,hasImage:false,shownAt:0,frames:0,requests:0,
+  tick:null,kind:'',recPlaying:false,recReady:false};
+const lvEl=id=>document.getElementById(id);
+const lvEsc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function liveUrl(path){return SRV+'/'+String(path||'').replace(/^\/+/,'');}
+function liveBackoff(fails,base){
+  // capped exponential backoff with ±25 % jitter
+  return Math.min(LIVE_BACKOFF_MAX_MS,base*Math.pow(2,Math.min(fails,6)))*(0.75+Math.random()*0.5);
+}
+function liveFetch(url,opts){LV.requests++;return fetch(url,Object.assign({cache:'no-store',credentials:'same-origin'},opts||{}));}
+
+/* ── lifecycle (idempotent) ── */
+function startLiveFarm(){
+  if(LV.on)return;
+  LV.on=true;LV.epoch++;
+  liveRender();
+  if(!SERVED)return;                 // opened as a file: nothing to poll, the view says why
+  livePollStatus();livePollTasks();
+  LV.tick=setInterval(liveTick,500);
+}
+function stopLiveFarm(){
+  if(!LV.on)return;
+  LV.on=false;LV.epoch++;            // every pending response now belongs to a past epoch
+  clearTimeout(LV.statusTimer);clearTimeout(LV.tasksTimer);clearInterval(LV.tick);
+  LV.statusTimer=LV.tasksTimer=LV.tick=null;
+  if(LV.statusCtl){LV.statusCtl.abort();LV.statusCtl=null;}
+  if(LV.tasksCtl){LV.tasksCtl.abort();LV.tasksCtl=null;}
+  liveStopPlayback();
+  if(!LV.paused)liveClearImage();    // a frame the visitor froze on purpose is kept
+  liveRecorded(false);
+}
+function liveSuspend(){if(LV.on){LV.suspended=true;stopLiveFarm();}}
+function liveResume(){if(LV.suspended){LV.suspended=false;if(currentView==='live'&&!document.hidden)startLiveFarm();}}
+document.addEventListener('visibilitychange',()=>{document.hidden?liveSuspend():liveResume();});
+window.addEventListener('pagehide',liveSuspend);
+window.addEventListener('pageshow',liveResume);
+
+/* ── status polling ── */
+async function livePollStatus(){
+  const epoch=LV.epoch;
+  clearTimeout(LV.statusTimer);
+  if(LV.statusCtl)LV.statusCtl.abort();
+  const ctl=LV.statusCtl=new AbortController();
+  const timeout=setTimeout(()=>ctl.abort(),5000);
+  let ok=false;
+  try{
+    const r=await liveFetch(liveUrl('api/visualization'),{signal:ctl.signal});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const doc=await r.json();
+    if(epoch!==LV.epoch)return;      // arrived after the view was left: discard
+    ok=true;LV.statusFails=0;LV.checkedAt=Date.now();
+    liveApply(doc);
+  }catch(e){
+    if(epoch!==LV.epoch)return;
+    LV.statusFails++;
+    if(LV.statusFails>=2&&LV.playback!=='idle')liveStopPlayback();
+    liveRender();
+  }finally{
+    clearTimeout(timeout);
+    if(LV.statusCtl===ctl)LV.statusCtl=null;
+  }
+  if(epoch!==LV.epoch||!LV.on)return;
+  LV.statusTimer=setTimeout(livePollStatus,ok?LIVE_STATUS_MS:liveBackoff(LV.statusFails,LIVE_STATUS_MS));
+}
+
+function liveApply(doc){
+  const p=doc.preview||{};
+  const previous=LV.session;
+  LV.doc=doc;
+  if(p.state==='live'){
+    if(previous&&p.session_id&&p.session_id!==previous){
+      // A new producer session (the simulator restarted): start a new stream.
+      liveStopPlayback();LV.streamRetries=0;
+    }
+    if(p.session_id)LV.session=p.session_id;
+    if(!LV.paused&&LV.playback==='idle')liveStartStream();
+  }else{
+    if(LV.playback!=='idle')liveStopPlayback();
+    LV.streamRetries=0;
+    // Keep the last frame only where it will be LABELLED as the last frame.
+    if(p.state!=='stale'&&!LV.paused)liveClearImage();
+  }
+  if(p.width&&p.height)lvEl('lv-stage').style.aspectRatio=p.width+' / '+p.height;
+  liveRender();
+}
+
+/* ── playback: fetch the multipart stream and hand each JPEG to the <img> ──
+   Reading the stream ourselves (instead of <img src=stream>) means the view
+   KNOWS when a frame arrived, can abort the connection the moment it is
+   left, and can tell a frozen stream from a quiet one. */
+function liveStopPlayback(){
+  clearTimeout(LV.retryTimer);clearTimeout(LV.snapTimer);LV.retryTimer=LV.snapTimer=null;
+  const ctl=LV.streamCtl;LV.streamCtl=null;
+  if(ctl)ctl.abort();
+  LV.playback='idle';
+}
+function liveClearImage(){
+  const img=lvEl('lv-img');
+  img.removeAttribute('src');
+  if(LV.blobUrl){URL.revokeObjectURL(LV.blobUrl);LV.blobUrl=null;}
+  LV.blob=null;LV.hasImage=false;LV.shownAt=0;
+}
+function liveShowFrame(bytes){
+  const blob=new Blob([bytes],{type:'image/jpeg'});
+  const url=URL.createObjectURL(blob),old=LV.blobUrl,img=lvEl('lv-img');
+  LV.blob=blob;LV.blobUrl=url;LV.frames++;
+  img.onload=()=>{if(LV.blobUrl===url){LV.hasImage=true;LV.shownAt=performance.now();liveRender();}};
+  img.onerror=()=>{if(LV.blobUrl===url){LV.decodeErrors=(LV.decodeErrors||0)+1;}};
+  img.src=url;
+  if(old)setTimeout(()=>URL.revokeObjectURL(old),1500);
+}
+function liveIndexOf(buf,from){           // first CRLFCRLF at or after `from`
+  for(let i=from;i+3<buf.length;i++)if(buf[i]===13&&buf[i+1]===10&&buf[i+2]===13&&buf[i+3]===10)return i;
+  return -1;
+}
+async function liveReadMultipart(reader,epoch){
+  let buf=new Uint8Array(0);
+  const dec=new TextDecoder('ascii');
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done)return;
+    if(epoch!==LV.epoch){try{reader.cancel();}catch(_){ }return;}
+    const next=new Uint8Array(buf.length+value.length);next.set(buf);next.set(value,buf.length);buf=next;
+    for(;;){
+      const headEnd=liveIndexOf(buf,0);
+      if(headEnd<0){if(buf.length>65536)throw new Error('no part header');break;}
+      const m=/content-length:\s*(\d+)/i.exec(dec.decode(buf.subarray(0,headEnd)));
+      if(!m)throw new Error('part without a length');
+      const len=+m[1],start=headEnd+4,end=start+len;
+      if(len>LIVE_MAX_PART_BYTES)throw new Error('part too large');
+      if(buf.length<end+2)break;
+      liveShowFrame(buf.slice(start,end));
+      LV.streamRetries=0;
+      buf=buf.slice(end+2);
+    }
+  }
+}
+async function liveStartStream(){
+  const epoch=LV.epoch,doc=LV.doc;
+  if(!doc||!LV.on||LV.paused)return;
+  if(!(window.ReadableStream&&window.AbortController&&window.TextDecoder)){liveStartSnapshots();return;}
+  const ctl=LV.streamCtl=new AbortController();
+  LV.playback='connecting';LV.connectAt=performance.now();
+  liveRender();
+  let failed=false;
+  try{
+    const r=await liveFetch(liveUrl(doc.stream_path)+'?s='+encodeURIComponent(LV.session||''),{signal:ctl.signal});
+    if(!r.ok||!r.body)throw new Error('HTTP '+r.status);
+    if(!/multipart\/x-mixed-replace/i.test(r.headers.get('Content-Type')||''))throw new Error('not a multipart stream');
+    if(LV.streamCtl===ctl){LV.playback='mjpeg';LV.connectAt=performance.now();}
+    await liveReadMultipart(r.body.getReader(),epoch);
+  }catch(e){failed=true;}
+  if(LV.streamCtl!==ctl&&!ctl.frozen)return;      // stopped, paused or replaced on purpose
+  if(LV.streamCtl===ctl)LV.streamCtl=null;
+  LV.playback='idle';
+  if(epoch!==LV.epoch||!LV.on||LV.paused)return;
+  // The stream ended by itself (or the watchdog cut it).  If the source still
+  // says live this is a playback problem: retry a few times, then fall back.
+  if(LV.doc&&LV.doc.preview&&LV.doc.preview.state==='live'){
+    LV.streamRetries++;
+    if(LV.streamRetries>LIVE_STREAM_MAX_RETRIES){liveStartSnapshots();return;}
+    LV.playback='waiting';
+    LV.retryTimer=setTimeout(()=>{
+      if(epoch===LV.epoch&&LV.playback==='waiting'){LV.playback='idle';liveStartStream();}
+    },liveBackoff(LV.streamRetries,400));
+  }
+  liveRender();
+}
+/* Fallback: bounded snapshot polling (1 a second, gives up after 5 misses). */
+function liveStartSnapshots(){
+  const epoch=LV.epoch;
+  LV.playback='snapshot';LV.snapFails=0;
+  liveRender();
+  const step=async()=>{
+    if(epoch!==LV.epoch||LV.playback!=='snapshot')return;
+    const ctl=LV.streamCtl=new AbortController();
+    const timeout=setTimeout(()=>ctl.abort(),4000);
+    try{
+      const r=await liveFetch(liveUrl(LV.doc.snapshot_path)+'?t='+Date.now(),{signal:ctl.signal});
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      const bytes=new Uint8Array(await r.arrayBuffer());
+      if(epoch!==LV.epoch||LV.playback!=='snapshot')return;
+      liveShowFrame(bytes);LV.snapFails=0;
+    }catch(e){
+      if(epoch!==LV.epoch||LV.playback!=='snapshot')return;
+      LV.snapFails++;
+    }finally{clearTimeout(timeout);if(LV.streamCtl===ctl)LV.streamCtl=null;}
+    if(LV.snapFails>=LIVE_SNAPSHOT_MAX_FAILS){LV.playback='error';liveRender();return;}
+    LV.snapTimer=setTimeout(step,LIVE_SNAPSHOT_MS);
+  };
+  step();
+}
+function liveStaleAfterMs(){const p=LV.doc&&LV.doc.preview;return (p&&p.stale_after_ms)||5000;}
+/* Freshness watchdog: a stream that stops delivering without ever raising an
+   error (a proxy that buffers, a half-open socket) is cut and retried. */
+function liveTick(){
+  if(!LV.on)return;
+  const now=performance.now();
+  if(LV.streamCtl&&(LV.playback==='mjpeg'||LV.playback==='connecting')){
+    const since=LV.playback==='mjpeg'?Math.max(LV.shownAt,LV.connectAt):LV.connectAt;
+    const limit=LV.playback==='mjpeg'?liveStaleAfterMs():LIVE_CONNECT_TIMEOUT_MS;
+    if(now-since>limit){const ctl=LV.streamCtl;ctl.frozen=true;ctl.abort();}
+  }
+  liveRender(true);
+}
+
+/* ── controls ── */
+function liveTogglePause(){
+  LV.paused=!LV.paused;
+  if(LV.paused){liveStopPlayback();}            // the last frame stays on screen, frozen
+  else{LV.streamRetries=0;if(LV.on){if(LV.doc&&LV.doc.preview&&LV.doc.preview.state==='live')liveStartStream();else liveClearImage();}}
+  liveRender();
+}
+function liveRetry(){
+  if(!LV.on||!SERVED)return;
+  liveStopPlayback();LV.streamRetries=0;LV.snapFails=0;LV.statusFails=0;LV.tasksFails=0;
+  livePollStatus();livePollTasks();
+}
+function liveSnapshot(){
+  if(!LV.blob)return;
+  const a=document.createElement('a'),url=URL.createObjectURL(LV.blob);
+  const stamp=new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+  a.href=url;a.download='harvest-farm-'+stamp+'.jpg';
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+function liveFullscreen(enter){
+  const stage=lvEl('lv-stage');
+  if(enter&&stage.requestFullscreen)stage.requestFullscreen().catch(()=>{});
+  else if(!enter&&document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+}
+document.addEventListener('fullscreenchange',()=>{if(LV.on)liveRender();});
+
+/* ── recorded example: separate panel, click to play, never automatic ── */
+function liveRecorded(play){
+  const img=lvEl('lv-rec-img'),doc=LV.doc,rec=doc&&doc.recorded_example;
+  if(!img||!rec||!rec.available){LV.recPlaying=false;return;}
+  if(play&&!LV.on)return;
+  LV.recPlaying=!!play;
+  if(play){img.src=liveUrl(rec.animation_path)+'?play='+Date.now();img.alt='Recorded example of the Isaac Sim farm (animation playing)';}
+  else if(LV.recReady||play===false){img.src=liveUrl(rec.still_path);img.alt='Recorded example of the Isaac Sim farm (still image)';}
+  lvEl('lv-rec-play').disabled=LV.recPlaying;
+  lvEl('lv-rec-play').title=LV.recPlaying?'The recording is playing':'';
+  lvEl('lv-rec-stop').disabled=!LV.recPlaying;
+  lvEl('lv-rec-stop').title=LV.recPlaying?'':'Nothing is playing';
+  lvEl('lv-rec-hint').textContent=LV.recPlaying?'Playing a recording — this is not the current farm.':'Still image. Press play to watch the clip.';
+}
+function liveShowRecorded(){
+  const panel=lvEl('lv-rec');
+  panel.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+  lvEl('lv-rec-play').focus({preventScroll:true});
+}
+
+/* ── what to say ── */
+function liveAgo(ms){
+  if(ms==null||!isFinite(ms))return 'unknown';
+  const s=ms/1000;
+  if(s<10)return s.toFixed(1)+' s';
+  if(s<90)return Math.round(s)+' s';
+  if(s<5400)return Math.round(s/60)+' min';
+  return (s/3600).toFixed(1)+' h';
+}
+const LIVE_MODE_LABEL={isaac:'Isaac Sim — physical simulation','stand-in':'GPU-free stand-in · telemetry only',
+  replay:'Recorded telemetry replay','test-fixture':'Test fixture — not Isaac Sim',none:'No simulator connected',unknown:'Unknown'};
+function liveModel(){
+  const A={ops:['Go to Operations',"switchView('ops')"],rec:['See a recorded example','liveShowRecorded()'],
+    diag:['Open Diagnostics',"switchView('diag')"],retry:['Retry now','liveRetry()']};
+  if(!SERVED)return {kind:'file',pill:['not available','lv-off'],text:'The live farm needs the HARVEST server.',
+    title:'Open this dashboard from the HARVEST server to watch the farm.',
+    sub:'This page was opened as a file, so it can run Operations against '+SRV_FALLBACK+' but cannot show the farm camera. Start the server and open its address instead.',actions:[A.ops]};
+  const doc=LV.doc;
+  if(!doc){
+    if(LV.statusFails)return {kind:'offline',pill:['no connection','lv-lost'],text:'Cannot reach the HARVEST server · retrying automatically',
+      title:'Cannot reach the HARVEST server.',sub:'Retrying automatically. The farm itself is not affected.',actions:[A.retry]};
+    return {kind:'loading',pill:['checking','lv-off'],text:'Checking the farm camera…',title:'Checking the farm camera…',sub:'',actions:[]};
+  }
+  const p=doc.preview||{},mode=doc.mode,now=performance.now();
+  const fixture=p.source==='fixture';
+  const recOk=doc.recorded_example&&doc.recorded_example.available;
+  const shownAge=LV.shownAt?now-LV.shownAt:null;
+  const browserFresh=LV.hasImage&&shownAge!==null&&shownAge<=liveStaleAfterMs();
+  if(LV.statusFails>=2)return {kind:'offline',pill:['no connection','lv-lost'],dim:true,flag:LV.hasImage?'Last frame · connection lost':'',
+    text:'Lost contact with the HARVEST server · retrying automatically',title:'Lost contact with the HARVEST server.',
+    sub:'Retrying automatically. The farm itself is not affected.',actions:[A.retry]};
+  if(LV.paused&&LV.hasImage)return {kind:'paused',pill:['paused','lv-wait'],flag:'Paused · this view only',fixture,
+    text:'Paused on this screen. The farm keeps running.',title:'',sub:'',actions:[]};
+  if(p.state==='live'){
+    if(LV.paused)return {kind:'paused',pill:['paused','lv-wait'],text:'Paused on this screen. The farm keeps running.',
+      title:'View paused.',sub:'The farm keeps running. Press Resume view to watch it again.',actions:[]};
+    if(browserFresh&&(LV.playback==='mjpeg'||LV.playback==='snapshot')){
+      const word=fixture?'Test fixture':'Live';
+      return {kind:fixture?'fixture':'live',pill:[fixture?'test fixture':'live',fixture?'lv-fixture':'lv-live'],fixture,
+        text:word+' · '+liveAgo(shownAge)+' ago'+(LV.playback==='snapshot'?' · snapshot mode (about 1 image a second)':''),
+        title:'',sub:'',actions:[]};
+    }
+    if(LV.playback==='error')return {kind:'playback-error',pill:['playback error','lv-lost'],dim:true,flag:LV.hasImage?'Last frame · playback stopped':'',
+      text:'The camera is live, but this browser could not play it',title:'The camera is live, but this browser could not play it.',
+      sub:'The stream and the snapshot fallback both failed. The farm and its telemetry are unaffected.',actions:[A.retry,A.diag]};
+    return {kind:'connecting',pill:['connecting','lv-wait'],fixture,dim:LV.hasImage&&!browserFresh,
+      text:LV.streamRetries?('Playback interrupted · retrying ('+LV.streamRetries+' of '+LIVE_STREAM_MAX_RETRIES+')'):'Connecting to the farm camera…',
+      title:'Connecting to the farm camera…',sub:'',actions:[]};
+  }
+  if(p.state==='stale')return {kind:'stale',pill:['camera lost','lv-lost'],dim:true,flag:LV.hasImage?'Last frame · connection lost':'',fixture,
+    text:'Camera lost · last update '+liveAgo(p.age_ms)+' ago · retrying automatically',
+    title:'Camera lost.',sub:(p.message||'')+' Last update '+liveAgo(p.age_ms)+' ago. Retrying automatically.',actions:[A.retry,A.diag]};
+  if(p.state==='starting')return {kind:'starting',pill:['starting','lv-wait'],text:'Waiting for the first camera frame',
+    title:'Waiting for the first camera frame.',sub:(p.message||'')+' This page will show the farm as soon as a frame arrives.',actions:[A.diag]};
+  if(p.state==='disabled'||p.state==='error'){
+    const native=doc.native&&doc.native.configured&&doc.native.state==='serving';
+    return {kind:p.state,pill:[p.state==='error'?'camera fault':'preview off',p.state==='error'?'lv-lost':'lv-off'],
+      text:p.message||'The browser preview is not available',title:p.message||'The browser preview is not available.',
+      sub:(native?'A native viewer is configured for this run — see Advanced viewing. ':'')+'The fix is listed under For operators.',
+      actions:[A.diag].concat(recOk?[A.rec]:[])};
+  }
+  // unavailable: say which kind of "no camera" this is
+  if(mode==='stand-in')return {kind:'stand-in',pill:['stand-in','lv-off'],text:'GPU-free stand-in · telemetry only',
+    title:'GPU-free stand-in · telemetry only.',
+    sub:'The stand-in simulator moves the tractors and reports their progress, but it renders nothing, so there is no camera. The task list below is live.',
+    actions:recOk?[A.rec,A.ops]:[A.ops]};
+  if(mode==='replay')return {kind:'replay',pill:['recorded telemetry','lv-off'],text:'Recorded telemetry replay · no camera',
+    title:'Recorded telemetry — no live camera is connected.',
+    sub:'A replay of a recorded ZETRABOT mission is running. It is a recording, and no camera picture belongs to it.',
+    actions:recOk?[A.ops,A.rec]:[A.ops]};
+  return {kind:'none',pill:['no camera','lv-off'],text:p.message||'No live camera is connected',
+    title:p.message||'No live camera is connected.',
+    sub:mode==='unknown'&&doc.farm&&doc.farm.bridge_seen
+      ?'The simulator bridge is running but no simulator is connected to it yet.'
+      :'You can still explore a full farm day in Operations, or look at a recorded example of the simulator.',
+    actions:[A.ops].concat(recOk?[A.rec]:[])};
+}
+
+function liveRender(tickOnly){
+  if(!lvEl('live-main'))return;
+  const m=liveModel(),doc=LV.doc,p=(doc&&doc.preview)||{};
+  lvEl('lv-status').textContent=m.text;
+  if(tickOnly&&m.kind===LV.kind)return;          // only the age changed: touch nothing else
+  const stage=lvEl('lv-stage');
+  stage.classList.toggle('has-image',!!LV.hasImage);
+  stage.classList.toggle('dim',!!m.dim);
+  lvEl('lv-pill').textContent=m.pill[0];lvEl('lv-pill').className='lv-pill '+m.pill[1];
+  const flag=lvEl('lv-flag');flag.textContent=m.flag||'';flag.classList.toggle('show',!!m.flag&&LV.hasImage);
+  lvEl('lv-fxflag').classList.toggle('show',!!m.fixture&&LV.hasImage);
+  lvEl('lv-empty-t').textContent=m.title||'';
+  lvEl('lv-empty-s').textContent=m.sub||'';
+  lvEl('lv-empty-a').innerHTML=(m.actions||[]).map(a=>`<button class="lv-btn" type="button" onclick="${a[1]}">${lvEsc(a[0])}</button>`).join('');
+  // controls: every disabled control says why
+  const setBtn=(id,enabled,why)=>{const b=lvEl(id);b.disabled=!enabled;b.title=enabled?'':why;};
+  const pause=lvEl('lv-pause');
+  pause.textContent=LV.paused?'Resume view':'Pause view';pause.setAttribute('aria-pressed',LV.paused?'true':'false');pause.classList.toggle('on',LV.paused);
+  setBtn('lv-pause',LV.paused||LV.hasImage||p.state==='live','There is no picture to pause');
+  setBtn('lv-snap',!!LV.blob&&LV.hasImage,'There is no picture to save');
+  setBtn('lv-fs',!!stage.requestFullscreen&&LV.hasImage,stage.requestFullscreen?'There is no picture to enlarge':'This browser does not support fullscreen');
+  setBtn('lv-retry',SERVED,'Open the dashboard from the HARVEST server first');
+  // sidebar: connection, source and mode
+  lvEl('lv-conn-pill').textContent=m.pill[0];lvEl('lv-conn-pill').className='lv-pill '+m.pill[1];
+  lvEl('lv-conn-text').textContent=(m.title||m.text).replace(/\.$/,'');
+  lvEl('lv-conn-sub').textContent=LV.checkedAt?'Camera status checked '+new Date(LV.checkedAt).toLocaleTimeString()+'.':'';
+  const picture=m.kind==='live'?'Live image from the Isaac Sim farm camera'
+    :m.kind==='fixture'?'Test-fixture frames (not a simulator)'
+    :m.kind==='paused'?'Frozen on this screen (paused)'
+    :(m.kind==='stale'||m.kind==='offline')&&LV.hasImage?'Last frame received — not current'
+    :LV.recPlaying?'None live — a recorded example is playing below':'None';
+  const rows=[['Farm',doc?(LIVE_MODE_LABEL[doc.mode]||'Unknown'):'—'],['Picture',picture]];
+  if(p.width&&p.height)rows.push(['Image',p.width+' × '+p.height+(p.measured_fps?' · about '+(+p.measured_fps).toFixed(1)+' frames a second':'')]);
+  if(doc&&doc.farm&&doc.farm.telemetry_age_s!=null)rows.push(['Simulator telemetry',(+doc.farm.telemetry_age_s).toFixed(1)+' s old at the bridge']);
+  rows.push(['Operations results','Calculated scenarios — on the Operations tab, not shown here']);
+  lvEl('lv-source').innerHTML=rows.map(r=>`<dt>${lvEsc(r[0])}</dt><dd>${lvEsc(r[1])}</dd>`).join('');
+  lvEl('lv-replay-note').style.display=(doc&&doc.farm&&doc.farm.telemetry_replay)?'block':'none';
+  lvEl('lv-operator-fix').textContent=p.operator_fix?('For this state: '+p.operator_fix):'';
+  // advanced: native viewer instructions — text only, never a frame or a link the browser would open
+  const n=doc&&doc.native;
+  lvEl('lv-advanced-body').innerHTML=(n&&n.configured&&n.state==='serving')
+    ?`This run also serves NVIDIA's native WebRTC stream. A browser cannot open it; use the
+      <strong>${lvEsc(n.client||'NVIDIA Isaac Sim WebRTC Streaming Client')}</strong> and connect it to
+      <div class="diag-cmd">${lvEsc(n.viewer_url)}</div>
+      It needs ${lvEsc(n.signal_port)}/TCP and ${lvEsc(n.stream_port)}/UDP. ${lvEsc(n.note||'')}`
+    :(n&&n.configured&&n.state==='failed')
+      ?'A native WebRTC stream was requested for this run but failed to start; see Diagnostics.'
+      :'No native viewer is configured for this run. An operator can add one with HARVEST_ISAAC_VIEW_MODE=webrtc; it is independent of this browser view.';
+  // recorded example: offered, never substituted
+  const rec=doc&&doc.recorded_example;
+  if(rec&&rec.available){
+    lvEl('lv-rec').style.display='block';
+    if(!LV.recReady){LV.recReady=true;lvEl('lv-rec-img').src=liveUrl(rec.still_path);}
+  }
+  if(m.kind!==LV.kind){
+    LV.kind=m.kind;
+    lvEl('lv-announce').textContent=(m.title||m.text||'').replace(/ · .*$/,'');   // state changes only
+  }
+}
+
+/* ── tasks and assignments: telemetry, refreshed on its own clock ── */
+async function livePollTasks(){
+  const epoch=LV.epoch;
+  clearTimeout(LV.tasksTimer);
+  if(LV.tasksCtl)LV.tasksCtl.abort();
+  const ctl=LV.tasksCtl=new AbortController();
+  const timeout=setTimeout(()=>ctl.abort(),6000);
+  let ok=false;
+  try{
+    const [tr,fr]=await Promise.all([
+      liveFetch(liveUrl('api/tasks'),{signal:ctl.signal}),
+      liveFetch(liveUrl('api/fleet/snapshot'),{signal:ctl.signal}).catch(()=>null)]);
+    const tasks=await tr.json();
+    if(!tr.ok)throw new Error(tasks.error||('HTTP '+tr.status));
+    let fleet=null;
+    if(fr&&fr.ok){try{fleet=await fr.json();}catch(_){fleet=null;}}
+    if(epoch!==LV.epoch)return;
+    ok=true;LV.tasksFails=0;LV.tasksDoc=tasks;LV.fleetDoc=fleet;LV.tasksAt=performance.now();LV.tasksErr='';
+  }catch(e){
+    if(epoch!==LV.epoch)return;
+    LV.tasksFails++;LV.tasksErr=(e&&e.name==='AbortError')?'timed out':String(e.message||e);
+  }finally{clearTimeout(timeout);if(LV.tasksCtl===ctl)LV.tasksCtl=null;}
+  if(epoch!==LV.epoch||!LV.on)return;
+  liveRenderTasks();
+  LV.tasksTimer=setTimeout(livePollTasks,ok?LIVE_TASKS_MS:liveBackoff(LV.tasksFails,LIVE_TASKS_MS));
+}
+const liveHM=s=>{const m=/(\d\d:\d\d)(?::\d\d)?$/.exec(String(s||''));return m?m[1]:'—';};
+function liveStateChip(state){
+  const k=LIVE_TASK_KEY.find(x=>x.state===state);
+  if(!k)return lvEsc(state||'—');
+  const dark=state==='completed'||state==='missed';
+  return `<span class="lv-chip"><span class="lv-sw" style="background:${k.color};color:${dark?'#fff':'#111'}" aria-hidden="true">${k.symbol}</span>${k.label}</span>`;
+}
+function liveRenderTasks(){
+  const body=lvEl('lv-task-body'),age=lvEl('lv-task-age'),idle=lvEl('lv-idle-note');
+  const d=LV.tasksDoc;
+  if(!d){
+    age.textContent=LV.tasksErr?'task data unavailable · retrying':'waiting for task data…';
+    body.innerHTML=LV.tasksErr?`<span>Task data is unavailable (${lvEsc(LV.tasksErr)}). The camera does not depend on it.</span>`:'Loading task data…';
+    idle.style.display='none';
+    return;
+  }
+  const rows=Array.isArray(d.tasks)?d.tasks:[];
+  const counts={};rows.forEach(t=>{counts[t.state]=(counts[t.state]||0)+1;});   // from THIS response only
+  const byId=Object.fromEntries(rows.map(t=>[t.id,t]));
+  const assigned=d.assignments||{};
+  const tractors=new Set(Object.keys(assigned));
+  ((LV.fleetDoc&&LV.fleetDoc.tractors)||[]).forEach(t=>tractors.add(t.id));
+  rows.forEach(t=>{if(t.assigned_tractor&&(t.state==='assigned'||t.state==='active'))tractors.add(t.assigned_tractor);});
+  const fleetById=Object.fromEntries(((LV.fleetDoc&&LV.fleetDoc.tractors)||[]).map(t=>[t.id,t]));
+  const trRows=[...tractors].sort().map(id=>{
+    const t=byId[assigned[id]]||rows.find(x=>x.assigned_tractor===id&&(x.state==='assigned'||x.state==='active'));
+    const f=fleetById[id];
+    const doing=t?liveStateChip(t.state)+(t.state==='active'?` <span class="lv-hint">${(+t.progress_pct||0).toFixed(0)}% done</span>`
+        :t.state==='assigned'?` <span class="lv-hint">${(+t.transit_progress_pct||0).toFixed(0)}% of the way</span>`:'')
+      :(f&&f.charging?'<span class="lv-chip">⚡ Charging</span>':'<span class="lv-chip">— No task assigned</span>');
+    return `<tr><td style="font-family:var(--mono)">${lvEsc(id)}</td>
+      <td>${t?lvEsc(t.name)+' <span class="lv-hint" style="font-family:var(--mono)">'+lvEsc(t.id)+'</span>':'—'}</td>
+      <td>${doing}</td><td style="font-family:var(--mono)">${t?liveHM(t.deadline):'—'}</td></tr>`;
+  }).join('');
+  const chips=LIVE_TASK_KEY.map(k=>`<span class="lv-chip"><span class="lv-sw" style="background:${k.color};color:${(k.state==='completed'||k.state==='missed')?'#fff':'#111'}" aria-hidden="true">${k.symbol}</span>${counts[k.state]||0} ${k.label.toLowerCase()}</span>`).join('');
+  const physical=d.execution==='physical';
+  const who=physical
+    ?(d.physical_source==='stub'?'the GPU-free stand-in simulator':d.physical_source==='isaac'?'Isaac Sim':'the simulator')+' reports each tractor\'s progress'
+    :'no simulator is reporting, so tasks advance on HARVEST\'s own clock';
+  body.innerHTML=`
+    <div style="color:var(--text2)">Farm time <strong style="font-family:var(--mono)">${lvEsc(liveHM(d.clock))}</strong>
+      <span class="lv-hint">on ${lvEsc(d.day||'')} · ${lvEsc(who)}</span></div>
+    <div class="lv-chips">${chips}</div>
+    <div style="overflow-x:auto"><table class="task-table"><thead><tr><th>Tractor</th><th>Assigned task</th><th>State</th><th>Deadline (farm time)</th></tr></thead>
+      <tbody>${trRows||'<tr><td colspan="4" style="color:var(--text3)">No tractors reported.</td></tr>'}</tbody></table></div>
+    <div class="lv-hint" style="margin-top:8px">The task list is refreshed on its own, every few seconds. It is not locked to the picture frame by frame, so a colour change may appear in one a moment before the other.</div>`;
+  // Why is nothing moving?  From the task data — a still picture is not a fault.
+  const busy=(counts.assigned||0)+(counts.active||0);
+  let note='';
+  if(!busy){
+    const clock=String(d.clock||'');
+    const upcoming=rows.filter(t=>t.state==='pending'&&t.earliest_start&&String(t.earliest_start)>clock)
+      .sort((a,b)=>String(a.earliest_start)<String(b.earliest_start)?-1:1)[0];
+    const waiting=rows.filter(t=>t.state==='pending'||t.state==='deferred').length;
+    if(!rows.length)note='No tasks are scheduled for this farm day, so the tractors are parked.';
+    else if(upcoming)note='The farm is idle right now: no task is assigned. The next task window opens at '+liveHM(upcoming.earliest_start)+' farm time ('+upcoming.name+').';
+    else if(waiting)note='The farm is idle right now: '+waiting+' task(s) are waiting for a tractor to become available or charged.';
+    else note='Nothing is assigned: today\'s tasks are finished ('+(counts.completed||0)+' completed, '+(counts.missed||0)+' missed). A still picture is expected.';
+  }
+  idle.textContent=note;idle.style.display=note?'block':'none';
+  liveTaskAge();
+}
+function liveTaskAge(){
+  if(!LV.tasksDoc||!LV.on)return;
+  const s=(performance.now()-LV.tasksAt)/1000;
+  lvEl('lv-task-age').textContent=LV.tasksErr
+    ?('task data last refreshed '+liveAgo(s*1000)+' ago · retrying')
+    :('task data refreshed '+liveAgo(s*1000)+' ago · independent of the picture');
+}
+setInterval(liveTaskAge,1000);
+
+/* static parts of the Live Farm sidebar */
+lvEl('lv-key').innerHTML=LIVE_TASK_KEY.map(k=>`<li><span class="lv-sw" style="background:${k.color};color:${(k.state==='completed'||k.state==='missed')?'#fff':'#111'}" aria-hidden="true">${k.symbol}</span><span><strong>${k.label}</strong> — ${k.note}</span></li>`).join('');
+lvEl('lv-beacons').innerHTML=LIVE_BEACONS.map(b=>`<span class="lv-chip"><span class="lv-sw" style="background:${b[1]};width:12px;height:12px;border-radius:50%" aria-hidden="true"></span>${b[0]}</span>`).join(' ');
+
+/* tabs are keyboard-operable */
+document.querySelectorAll('.vtab').forEach(t=>{
+  t.setAttribute('role','button');t.setAttribute('tabindex','0');
+  t.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();t.click();}});
+});
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Operations: the Start-here guide, three exercises and what a run showed.
+
+   An exercise only MOVES EXISTING CONTROLS, after showing what it will
+   change, and can be undone.  It never starts a run, never touches the ROI
+   assumptions, and never states a result: every number in the summary is
+   read from the run the visitor just made.
+   ═══════════════════════════════════════════════════════════════════════ */
+const PARAM_META={grid:['Grid cap','kW'],pv:['Farm PV array','kW'],panel:['Tractor panel','W'],tr:['Tractors',''],
+  ch:['Chargers',''],cpwr:['Charger power','kW'],bat:['Battery','kWh'],tasks:['Task count',''],seed:['RNG seed','']};
+function fmtParam(k,v){const n=+v;return (Number.isInteger(n)?n:n.toFixed(1))+(PARAM_META[k][1]?' '+PARAM_META[k][1]:'');}
+function setParam(k,v){const el=document.getElementById('in-'+k);if(el)el.value=v;upd(k,v,PARAM_META[k][1]);}
+function setScenarios(ids){
+  active=new Set(ids);
+  SCS.forEach(s=>document.getElementById('p-'+s.id).classList.toggle('active',active.has(s.id)));
+  markRoiStale();
+}
+const scLabel=id=>(SCS.find(s=>s.id===id)||{}).label||id;
+
+/* Values are the shipped controls' own: grid cap slider 5–25 kW (config 10.5),
+   farm PV 0–20 kW (config 5), task count 5–60 (config 20). */
+const EXERCISES=[
+  {id:'grid',title:'A tight grid connection',
+   todo:'Compare Naive charging with Full smart at the same, reduced grid limit.',
+   check:'Which completes more tasks? Check peak grid power, downtime and cost. A lower bill can reflect less work completed.',
+   why:'Naive charges every idle tractor at full charger power and never looks at the grid limit. Full smart shares out what the connection allows, and can swap batteries and switch off deferrable loads.',
+   params:{grid:7},scenarios:['naive','full_smart']},
+  {id:'solar',title:'Make use of midday solar',
+   todo:'With a 10 kW farm PV array, compare Naive and Smart charging on the same day.',
+   check:'Compare PV share, energy cost and completed work.',
+   why:'Smart only charges with the power that the grid limit and the sun leave available at that moment. A tractor that waits for that power may not be ready when its next task is due — which is how waiting for sunlight can cost a deadline.',
+   params:{pv:10},scenarios:['naive','smart']},
+  {id:'busy',title:'A busy farm day',twoRuns:true,
+   todo:'Double the workload to 40 tasks while the fleet stays the same size, and compare with a run you saved first.',
+   check:'Look for missed or delayed work and changes in downtime. Here the workload changed, not the strategy.',
+   why:'The same tractors, chargers and grid connection now face twice the work. Keep the scenarios you already selected so the only difference is the workload.',
+   params:{tasks:40},scenarios:null},
+];
+const GD={open:null,applied:null,before:null,baseline:null,last:null};
+
+function exChanges(ex){
+  const rows=Object.entries(ex.params).map(([k,v])=>({label:PARAM_META[k][0],from:fmtParam(k,params[k]),to:fmtParam(k,v),same:+params[k]===+v}));
+  if(ex.scenarios){
+    const from=[...active].map(scLabel).join(', ')||'none',to=ex.scenarios.map(scLabel).join(', ');
+    rows.push({label:'Scenarios',from,to,same:from===to});
+  }
+  return rows;
+}
+function renderExercises(){
+  const host=document.getElementById('gd-cards');if(!host)return;
+  host.innerHTML=EXERCISES.map(ex=>{
+    let foot;
+    if(GD.open===ex.id){
+      const rows=exChanges(ex);
+      foot=`<div class="gd-prev" id="gd-prev-${ex.id}">
+        <strong>This would change:</strong>
+        <table>${rows.map(r=>`<tr><td>${r.label}</td><td>${r.same?'<span class="same">already '+r.to+'</span>':r.from+' →'}</td><td class="to">${r.same?'':r.to}</td></tr>`).join('')}</table>
+        <div class="same" style="margin-bottom:8px">Unchanged: RNG seed ${fmtParam('seed',params.seed)}, fleet of ${fmtParam('tr',params.tr)} tractor(s)${ex.params.tasks==null?', '+fmtParam('tasks',params.tasks)+' tasks':''}, the same farm day${ex.scenarios?'':', your selected scenarios'}. ROI assumptions are not touched and nothing is run.</div>
+        <div class="gd-row"><button class="lv-btn on" type="button" id="gd-apply-${ex.id}" onclick="exApply('${ex.id}')">Apply these settings</button>
+          <button class="lv-btn" type="button" onclick="exCancel()">Cancel</button></div></div>`;
+    }else if(GD.applied===ex.id){
+      foot=`<div class="gd-applied" role="status">Settings applied. Nothing has been run — press RUN SIMULATION when you are ready.</div>
+        <div class="gd-row"><button class="lv-btn" type="button" onclick="exRestore()">Restore previous settings</button>
+          <button class="lv-btn" type="button" onclick="guideFocusControls()">Show the controls</button></div>`;
+    }else{
+      foot=`<div class="gd-row"><button class="lv-btn" type="button" onclick="exPreview('${ex.id}')">Load example</button></div>`;
+    }
+    const steps=ex.twoRuns?`<div><span class="gd-k">Two runs — do them in this order</span>
+        <ol><li>Run the simulation with your current settings.</li>
+        <li>Press <strong>Keep this run as the baseline</strong> above the results.</li>
+        <li>Load this example and run again. The two runs are compared for you.</li></ol>
+        <div class="xs-note" id="gd-baseline-note">${GD.baseline?'Baseline saved: run of '+GD.baseline.time+' with '+fmtParam('tasks',GD.baseline.params.tasks)+' tasks.':'No baseline saved yet.'}</div></div>`:'';
+    return `<div class="gd-card" id="gd-card-${ex.id}">
+      <h3>${ex.title}</h3>
+      <div><span class="gd-k">What to do</span><br>${ex.todo}</div>
+      <div><span class="gd-k">What to check</span><br>${ex.check}</div>
+      <div class="xs-note">${ex.why}</div>${steps}${foot}</div>`;
+  }).join('');
+}
+function exPreview(id){GD.open=id;renderExercises();const b=document.getElementById('gd-apply-'+id);if(b)b.focus();}
+function exCancel(){GD.open=null;renderExercises();}
+function exApply(id){
+  const ex=EXERCISES.find(e=>e.id===id);if(!ex)return;
+  // Remember what was there the FIRST time, so Restore returns to the visitor's own settings.
+  if(!GD.before)GD.before={params:Object.assign({},params),active:[...active]};
+  Object.entries(ex.params).forEach(([k,v])=>{if(+params[k]!==+v)setParam(k,v);});
+  if(ex.scenarios)setScenarios(ex.scenarios);
+  GD.applied=id;GD.open=null;
+  renderExercises();
+}
+function exRestore(){
+  if(!GD.before)return;
+  Object.entries(GD.before.params).forEach(([k,v])=>{if(+params[k]!==+v)setParam(k,v);});
+  setScenarios(GD.before.active);
+  GD.before=null;GD.applied=null;GD.open=null;
+  renderExercises();
+}
+
+/* ── guide visibility (remembered) ── */
+function setGuide(show){
+  const g=document.getElementById('guide');
+  g.style.display=show?'flex':'none';
+  try{localStorage.setItem('hguide',show?'1':'0');}catch(_){ }
+  if(show){if(currentView!=='ops')switchView('ops');g.scrollIntoView({block:'start',behavior:'auto'});}
+}
+function guideFocusControls(){
+  if(currentView!=='ops')switchView('ops');
+  const box=document.getElementById('ops-controls'),first=document.getElementById('in-grid');
+  box.scrollIntoView({block:'start',behavior:'auto'});
+  box.style.outline='2px solid var(--amber)';box.style.outlineOffset='4px';
+  setTimeout(()=>{box.style.outline='';box.style.outlineOffset='';},2500);
+  if(first)first.focus({preventScroll:true});
+}
+
+/* ── after a run: baseline, staleness, and what was observed ── */
+function opsMarkStale(){
+  const el=document.getElementById('ops-stale');
+  if(el&&GD.last)el.style.display='block';
+}
+function opsAfterRun(results,timestamp){
+  GD.last={time:(timestamp||'').slice(11)||new Date().toLocaleTimeString(),params:Object.assign({},params),
+           scenarios:[...active],results:results,exercise:GD.applied};
+  document.getElementById('ops-stale').style.display='none';
+  renderRunBar();renderExerciseSummary();
+}
+function renderRunBar(){
+  const bar=document.getElementById('ops-runbar');
+  if(!GD.last){bar.style.display='none';return;}
+  bar.style.display='flex';
+  const isBase=GD.baseline&&GD.baseline===GD.last;
+  bar.innerHTML=`<span>This run: <strong>${GD.last.time}</strong> · ${fmtParam('tasks',GD.last.params.tasks)} tasks · grid cap ${fmtParam('grid',GD.last.params.grid)}</span>
+    <button class="lv-btn" type="button" onclick="keepBaseline()" ${isBase?'disabled title="This run is already the baseline"':''}>Keep this run as the baseline</button>
+    <span class="lv-hint">${GD.baseline?('Baseline: run of '+GD.baseline.time+', '+fmtParam('tasks',GD.baseline.params.tasks)+' tasks'):'No baseline saved'}</span>
+    ${GD.baseline?'<button class="link-btn" type="button" onclick="clearBaseline()">Clear baseline</button>':''}`;
+}
+function keepBaseline(){if(!GD.last)return;GD.baseline=GD.last;renderRunBar();renderExercises();renderExerciseSummary();}
+function clearBaseline(){GD.baseline=null;renderRunBar();renderExercises();renderExerciseSummary();}
+function opsShowChart(id){
+  const el=document.getElementById(id);if(!el)return;
+  (el.closest('.ccard,.cwide,.sc-table')||el).scrollIntoView({block:'center',behavior:'auto'});
+}
+const xsNum=(v,d)=>(v==null||v===''||!isFinite(+v))?null:+(+v).toFixed(d);
+const xsShow=(v,d,pre,post)=>{const n=xsNum(v,d);return n===null?'n/a':(pre||'')+n.toFixed(d)+(post||'');};
+/* "B is higher/lower than A by X" — stated, never judged; ties and gaps said plainly. */
+function xsDiff(a,b,d,unit,nameB){
+  const x=xsNum(a,d),y=xsNum(b,d);
+  if(x===null||y===null)return 'not reported';
+  if(x===y)return 'no difference';
+  return nameB+' '+(y>x?'higher':'lower')+' by '+Math.abs(y-x).toFixed(d)+(unit?' '+unit:'');
+}
+const xsDelayed=r=>Array.isArray(r&&r.tasks)?r.tasks.filter(t=>t.phase==='DELAYED'||t.is_delayed).length:null;
+const xsLink=(id,text)=>`<button class="link-btn" type="button" onclick="opsShowChart('${id}')">${text}</button>`;
+function renderExerciseSummary(){
+  const box=document.getElementById('ops-exsum');
+  const run=GD.last,ex=run&&EXERCISES.find(e=>e.id===run.exercise);
+  if(!run||!ex){box.style.display='none';box.innerHTML='';return;}
+  box.style.display='block';
+  const roi='<div class="xs-note">ROI &amp; Investment is calculated from the Operations run you select by running it — this one, until a setting changes. Loading an example never edits the ROI assumptions.</div>';
+  if(ex.twoRuns){box.innerHTML=xsBusy(run,ex)+roi;return;}
+  const [ia,ib]=ex.scenarios,na=scLabel(ia),nb=scLabel(ib);
+  const a=run.results.find(r=>r.scenario===na),b=run.results.find(r=>r.scenario===nb);
+  if(!a||!b){
+    box.innerHTML=`<h3>${ex.title} — what this run showed</h3>This exercise compares <strong>${na}</strong> and <strong>${nb}</strong>, and this run did not include both. Select both scenarios and run again.`+roi;
+    return;
+  }
+  const rows=[];
+  const done=r=>(r.completed_tasks==null||r.total_tasks==null)?'n/a':r.completed_tasks+' of '+r.total_tasks;
+  rows.push(['Tasks completed',done(a),done(b),xsDiff(a.completed_tasks,b.completed_tasks,0,'task(s)',nb),xsLink('c-tasks','task chart')]);
+  rows.push(['Tasks missed',xsShow(a.missed_tasks,0),xsShow(b.missed_tasks,0),xsDiff(a.missed_tasks,b.missed_tasks,0,'task(s)',nb),xsLink('c-tasks','task chart')]);
+  if(ex.id==='grid'){
+    const cap=run.params.grid,over=r=>(xsNum(r.peak_grid_kw,1)!==null&&r.peak_grid_kw>cap+0.05)?' — above the '+fmtParam('grid',cap)+' limit':'';
+    rows.push(['Peak grid power',xsShow(a.peak_grid_kw,1,'',' kW')+over(a),xsShow(b.peak_grid_kw,1,'',' kW')+over(b),xsDiff(a.peak_grid_kw,b.peak_grid_kw,1,'kW',nb),xsLink('kpi-overview','KPI overview')]);
+    rows.push(['Tractor downtime',xsShow(a.tractor_downtime_pct,1,'',' %'),xsShow(b.tractor_downtime_pct,1,'',' %'),xsDiff(a.tractor_downtime_pct,b.tractor_downtime_pct,1,'percentage points',nb),xsLink('c-tasks','task chart')]);
+  }else{
+    rows.push(['PV share of demand',xsShow(a.pv_self_use_share_pct,1,'',' %'),xsShow(b.pv_self_use_share_pct,1,'',' %'),xsDiff(a.pv_self_use_share_pct,b.pv_self_use_share_pct,1,'percentage points',nb),xsLink('c-energy','energy chart')]);
+    rows.push(['PV energy used',xsShow(a.total_pv_used_kwh,1,'',' kWh'),xsShow(b.total_pv_used_kwh,1,'',' kWh'),xsDiff(a.total_pv_used_kwh,b.total_pv_used_kwh,1,'kWh',nb),xsLink('c-energy','energy chart')]);
+    const da=xsDelayed(a),db=xsDelayed(b);
+    rows.push(['Tasks delayed',da===null?'n/a':String(da),db===null?'n/a':String(db),xsDiff(da,db,0,'task(s)',nb),xsLink('c-tasks','task chart')]);
+  }
+  rows.push(['Energy cost',xsShow(a.total_cost_eur,2,'€'),xsShow(b.total_cost_eur,2,'€'),xsDiff(a.total_cost_eur,b.total_cost_eur,2,'€',nb),xsLink('c-cost','cost chart')]);
+  const ca=xsNum(a.total_cost_eur,2),cb=xsNum(b.total_cost_eur,2),ta=xsNum(a.completed_tasks,0),tb=xsNum(b.completed_tasks,0);
+  let reading='Compare cost only alongside completed tasks: a lower bill can reflect less work completed.';
+  if(ca!==null&&cb!==null&&ta!==null&&tb!==null){
+    const cheap=cb<ca?[nb,tb,na,ta]:ca<cb?[na,ta,nb,tb]:null;
+    if(ta===tb&&!cheap)reading='Both scenarios completed the same number of tasks at the same cost in this run.';
+    else if(cheap&&cheap[1]<cheap[3])reading=`${cheap[0]} had the lower bill but also completed fewer tasks (${cheap[1]} against ${cheap[3]}) — part of that saving is work that was not done.`;
+    else if(cheap&&cheap[1]===cheap[3])reading=`Both completed ${ta} tasks; ${cheap[0]} did so at the lower cost in this run.`;
+    else if(cheap)reading=`${cheap[0]} completed more tasks (${cheap[1]} against ${cheap[3]}) and had the lower bill in this run.`;
+  }
+  box.innerHTML=`<h3>${ex.title} — what this run showed</h3>
+    <div>${ex.id==='grid'?'Grid limit '+fmtParam('grid',run.params.grid):'Farm PV array '+fmtParam('pv',run.params.pv)} · same tasks, same RNG seed (${fmtParam('seed',run.params.seed)}) for both scenarios.</div>
+    <div style="overflow-x:auto"><table class="xs-table"><thead><tr><th>Measure</th><th>${na}</th><th>${nb}</th><th>Observed difference</th><th>Where to look</th></tr></thead>
+    <tbody>${rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')}</tbody></table></div>
+    <div>${reading}</div>`+roi;
+}
+function xsBusy(run,ex){
+  const base=GD.baseline;
+  if(!base||base===run){
+    return `<h3>${ex.title} — what this run showed</h3>There is no saved baseline to compare this run with${base===run?' (this run is the baseline)':''}.
+      To compare: restore the previous settings, run, press <strong>Keep this run as the baseline</strong>, then load this example and run again.`;
+  }
+  const other=Object.keys(PARAM_META).filter(k=>k!=='tasks'&&+base.params[k]!==+run.params[k]).map(k=>PARAM_META[k][0]);
+  const common=run.results.filter(r=>base.results.some(b=>b.scenario===r.scenario));
+  if(!common.length)return `<h3>${ex.title} — what this run showed</h3>The baseline and this run have no scenario in common, so they cannot be compared. Select the same scenarios and run again.`;
+  const pair=(x,y,d,post)=>xsShow(x,d,'',post)+' → '+xsShow(y,d,'',post);
+  const rows=common.map(r=>{
+    const b=base.results.find(x=>x.scenario===r.scenario),db=xsDelayed(b),dr=xsDelayed(r);
+    const done=q=>(q.completed_tasks==null||q.total_tasks==null)?'n/a':q.completed_tasks+' of '+q.total_tasks;
+    return `<tr><td>${r.scenario}</td><td>${done(b)} → ${done(r)}</td><td>${pair(b.missed_tasks,r.missed_tasks,0,'')}</td>
+      <td>${(db===null?'n/a':db)+' → '+(dr===null?'n/a':dr)}</td><td>${pair(b.tractor_downtime_pct,r.tractor_downtime_pct,1,' %')}</td></tr>`;
+  }).join('');
+  return `<h3>${ex.title} — what this run showed</h3>
+    <div>Baseline run of ${base.time} (${fmtParam('tasks',base.params.tasks)} tasks) → this run (${fmtParam('tasks',run.params.tasks)} tasks). Fleet: ${fmtParam('tr',base.params.tr)} → ${fmtParam('tr',run.params.tr)} tractor(s).</div>
+    <div style="overflow-x:auto"><table class="xs-table"><thead><tr><th>Scenario</th><th>Completed</th><th>Missed</th><th>Delayed</th><th>Downtime</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div>${+base.params.tasks===+run.params.tasks?'The task count is the same in both runs, so this is not a workload comparison.':'Each scenario is compared with itself: what changed between the two runs is the workload, not the strategy.'}
+      ${other.length?' <strong>Other settings also differ from the baseline ('+other.join(', ')+'), so this is not a like-for-like comparison.</strong>':''}
+      ${xsLink('c-tasks','See the task chart')} for this run.</div>`;
+}
+
+renderExercises();
+(function(){let hidden=false;try{hidden=localStorage.getItem('hguide')==='0';}catch(_){ }
+  if(hidden)document.getElementById('guide').style.display='none';})();
 </script>
 </body>
 </html>

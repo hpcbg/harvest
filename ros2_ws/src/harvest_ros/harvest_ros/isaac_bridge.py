@@ -223,6 +223,7 @@ class HarvestIsaacBridge(Node):
                 # unhappy about.  Diagnostics renders them; the bridge has no
                 # opinion about any of it.
                 "visualization": sim.get("visualization") or {},
+                "preview": sim.get("preview") or {},
                 "robot_model": sim.get("robot_model") or {},
                 "physics": sim.get("physics"),
                 "problems": sim.get("problems") or [],
