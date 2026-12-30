@@ -11,6 +11,21 @@ farm's grid connection. It coordinates an electric tractor fleet (ZETRABOT class
 generation, the grid tariff and farm loads. It evaluates those decisions over a
 simulated farm day and over a multi-year investment horizon.
 
+[![The whole simulated kiwi plantation seen from above: four blocks of trellised rows around a yard with a shed and charging bays, three labelled tractors and six task markers](docs/media/live-farm/whole-orchard-mujoco.jpg)](docs/media/live-farm/whole-orchard-mujoco.jpg)
+
+*The representative Pilot 6 kiwi plantation during a running day. Engine: MuJoCo CPU;
+picture: Browser 3D; farm profile: Pilot 6 grid.*
+
+```bash
+./run_harvest_dashboard.sh        # needs Docker + Compose; open the URL it prints, click Start simulation
+```
+
+Nothing is simulated until you click. Two choices on the page are independent: the
+**simulator** (Lightweight CPU, MuJoCo CPU or Isaac Sim) moves the tractors, and the
+**view** (Browser 3D, Farm map, onboard cameras or the Isaac camera) draws them. More
+under [Live Farm](#live-farm-kiwi-plantation-zetrabot-and-three-simulation-engines) and
+[Quick start](#quick-start).
+
 The same decision layer reaches field devices over Modbus TCP and OPC-UA, publishes
 semantic digital twins in FIWARE / NGSI-LD, speaks ROS 2, drives a physical NVIDIA
 Isaac Sim digital twin, and is validated against real ZETRABOT field telemetry.
@@ -21,7 +36,7 @@ Isaac Sim digital twin, and is validated against real ZETRABOT field telemetry.
 | **Farm operations** | Agricultural task scheduling with priorities, deadlines, transit, PTO work, preemption and delay handling |
 | **Decision architecture** | Multi-agent control (tractor / charger / load agents), forecasting, autonomous replanning under disruptions |
 | **Interoperability** | `FleetInterface` control boundary, Modbus / OPC-UA `DeviceIO`, FIWARE / NGSI-LD, ROS 2 |
-| **Physical simulation** | NVIDIA Isaac Sim 6.0.1 digital twin (plus a GPU-free stand-in) that physically executes HARVEST's schedule |
+| **Physical simulation** | A kiwi plantation on three engines (kinematic CPU, MuJoCo CPU physics, NVIDIA Isaac Sim 6.0.1) that executes HARVEST's schedule, with onboard tractor cameras, an articulated trailer and simulation-only driving datasets |
 | **Field validation** | Real ZETRABOT mission replay, KPI analysis with data provenance, real-vs-model energy comparison |
 | **Economics** | Long-term ROI: electric vs diesel, farm PV, roof PV, charging infrastructure, reliability; NPV / IRR / payback |
 | **Deployment** | Host Python or one-command Docker stacks, interactive Operations / ROI / Diagnostics dashboard, end-to-end validation |
@@ -242,7 +257,7 @@ one click starts a simulation on the engine this computer can run:
 | Engine | Shown as | Needs |
 |---|---|---|
 | **Lightweight CPU** | Kinematic simulation | nothing beyond `requirements.txt` — no GPU, ROS 2, Isaac or MuJoCo |
-| **MuJoCo CPU** | CPU rigid-body physics (headless) | `requirements-mujoco.txt` |
+| **MuJoCo CPU** | CPU rigid-body physics (headless) | one-time `./scripts/setup_mujoco.sh` |
 | **Isaac Sim** | PhysX vehicle physics, RTX camera | NVIDIA GPU + Isaac Sim 6 |
 
 **Automatic** picks Isaac Sim, then MuJoCo, then Lightweight, and says why before
@@ -260,6 +275,63 @@ double-click-to-centre and follow. HARVEST remains the single authority for task
 progress and farm time on every engine. Details, the engine comparison, sources and
 assumptions: [docs/live-farm-simulation.md](docs/live-farm-simulation.md).
 
+| | |
+|---|---|
+| [![View along a trellised kiwi row in Browser 3D](docs/media/live-farm/kiwi-row-browser3d.jpg)](docs/media/live-farm/kiwi-row-browser3d.jpg)<br>*Kiwi row. Browser 3D.* | [![Close-up of the ZETRABOT-inspired tractor with a mower](docs/media/live-farm/zetrabot-closeup-browser3d.jpg)](docs/media/live-farm/zetrabot-closeup-browser3d.jpg)<br>*ZETRABOT-inspired model with a mower. Lightweight CPU, Browser 3D.* |
+| [![The depot with its shed and charging bays](docs/media/live-farm/depot-browser3d.jpg)](docs/media/live-farm/depot-browser3d.jpg)<br>*Charging depot. Browser 3D.* | [![The plantation with elevated solar panels over part of one block](docs/media/live-farm/agrivoltaics-browser3d.jpg)](docs/media/live-farm/agrivoltaics-browser3d.jpg)<br>*Agrivoltaics study profile. Lightweight CPU, Browser 3D.* |
+| [![Two-dimensional farm map with rows, tracks, tractors and tasks](docs/media/live-farm/farm-map.jpg)](docs/media/live-farm/farm-map.jpg)<br>*Farm map, for browsers without WebGL.* | [![The same plantation rendered by Isaac Sim](docs/media/live-farm/isaac-whole-farm.jpg)](docs/media/live-farm/isaac-whole-farm.jpg)<br>*The same farm. Isaac Sim 6.0.1, its own RTX camera.* |
+| [![The Live Farm page during a session; the simulator selector and the label on the picture both read MuJoCo CPU](docs/media/live-farm/mujoco-session-browser3d.jpg)](docs/media/live-farm/mujoco-session-browser3d.jpg)<br>*A MuJoCo CPU day on the Live Farm page; the engine is named on the picture.* | [![Follow view of a tractor in Isaac Sim](docs/media/live-farm/isaac-zetrabot.jpg)](docs/media/live-farm/isaac-zetrabot.jpg)<br>*Follow view. Isaac Sim 6.0.1, RTX camera.* |
+
+These are captures of real sessions, not mock-ups.
+
+#### Enabling MuJoCo (once)
+
+```bash
+./scripts/setup_mujoco.sh            # creates .venv-mujoco in the project and tests it with a real worker
+./scripts/setup_mujoco.sh --check    # diagnosis only: interpreter, version, result, what to repair
+```
+
+It installs nothing system-wide and leaves your own `.venv` alone. Later launches find
+`.venv-mujoco` by themselves; **Recheck availability** on the page picks it up without a
+restart. `HARVEST_MUJOCO_PYTHON` overrides the search. If MuJoCo is unavailable the page
+gives the reason and offers Lightweight CPU, but never switches by itself.
+
+#### Onboard cameras and the articulated trailer
+
+Choose **Camera → Onboard camera (on the tractor)**, or **Onboard** beside a tractor in
+the fleet list, then the tractor and the mount: front RGB, rear RGB or a hitch close-up.
+The mounts are fixed to the chassis; their calibration is an estimate, not a factory one.
+*Follow tractor* remains the external chase view.
+
+| Front RGB | Rear RGB |
+|---|---|
+| [![Front camera looking down a kiwi row between two trellises](docs/media/live-farm/onboard-front-browser3d.jpg)](docs/media/live-farm/onboard-front-browser3d.jpg)<br>*Browser 3D rendering of MuJoCo CPU state.* | [![Rear camera over the deck; the bin trailer behind is turned at an angle](docs/media/live-farm/onboard-rear-browser3d.jpg)](docs/media/live-farm/onboard-rear-browser3d.jpg)<br>*Browser 3D rendering of MuJoCo CPU state, in a turn.* |
+| [![Front camera rendered by Isaac Sim, looking at the start of a kiwi block](docs/media/live-farm/onboard-front-isaac.jpg)](docs/media/live-farm/onboard-front-isaac.jpg)<br>*Native Isaac Sim 6.0.1 capture (RTX), chassis-mounted camera.* | [![Rear camera rendered by Isaac Sim, with the coupled bin trailer and the depot behind](docs/media/live-farm/onboard-rear-isaac.jpg)](docs/media/live-farm/onboard-rear-isaac.jpg)<br>*Native Isaac Sim 6.0.1 capture (RTX), trailer coupled.* |
+
+The bin trailer pivots on the tractor's tow pin. MuJoCo and Isaac Sim compute it with a
+physics joint, Lightweight with a rolling-constraint model:
+
+[![Four moments of a right turn, from above and from the rear camera: the trailer stays behind while the tractor turns, and the angle between them grows](docs/media/live-farm/trailer-turn-mujoco.jpg)](docs/media/live-farm/trailer-turn-mujoco.jpg)
+
+*A right turn into a row, from above and through the rear camera at the same moments.
+Engine: MuJoCo CPU; picture: Browser 3D; profile: Pilot 6 grid.*
+
+#### Driving datasets (simulation only)
+
+```bash
+./scripts/setup_mujoco.sh --dataset                                    # once: also installs the recorder's packages
+PY=.venv-mujoco/bin/python
+$PY -m harvest_integrations.dataset record --engine mujoco --seed 7   # writes under datasets/ (git-ignored)
+$PY -m harvest_integrations.dataset validate datasets/<episode>
+$PY -m harvest_integrations.dataset sheet    datasets/<episode> --out sheet.jpg
+```
+
+An episode holds synchronized front/rear PNG frames, a JSONL manifest with measured
+state, commanded inputs and hitch angle in separate groups, and the calibration. The CPU
+path renders in software, without a GPU or OpenGL; Isaac Sim records with its own
+cameras. No driver has been trained or validated with it. Format, options and gaps:
+[docs/onboard-cameras-and-datasets.md](docs/onboard-cameras-and-datasets.md).
+
 ### NVIDIA Isaac Sim digital twin
 
 HARVEST drives an optional physical layer: **real NVIDIA Isaac Sim 6.0.1** on the
@@ -269,12 +341,16 @@ watched there **in any browser** with camera controls, or over NVIDIA's native
 loop anywhere. Tractors are PhysX
 vehicles (chassis, four wheels, velocity-driven joints) that **physically drive** to
 chargers and to task work zones drawn in the field, reporting measured poses and
-progress back over ROS 2 (`harvest-sim/1.1` contract).
+progress back over ROS 2 (`harvest-sim/1.2` contract).
 
 Task creation, assignment, progression and completion stay in HARVEST: the live task
 service calls HARVEST's own scheduler, and **Isaac contains no second scheduler**. The
 vehicle is a **functional ZETRABOT-style proxy**, not an exact CAD model; a real
 ZETRABOT USD can replace it by editing `robot_models.yaml` only.
+
+> **From an earlier release.** Figures 10–13 show the first Isaac Sim scene, a plain
+> field. The task loop they document still works this way; the farm is now the
+> plantation shown above.
 
 The two animations below are **real Isaac Sim 6.0.1 recordings**, not the `isaac-demo`
 stand-in. The frames were saved on the simulation host from the spectator camera that
@@ -382,9 +458,10 @@ begun (its tasks wait, unconsumed), so Operations, ROI and Diagnostics can be ex
 first, on a machine with or without a GPU. Reloading, opening more tabs or running the
 launcher again never starts the simulator. One click does:
 
-[![Live Farm before the simulation is started: an example image of the farm, clearly labelled EXAMPLE IMAGE, behind a card titled Start the farm simulation with a single Start simulation button; the task list below shows six pending tasks and says the farm day has not started.](images/live-farm-start.png)](images/live-farm-start.png)
+[![Live Farm before the simulation is started: a Browser 3D preview of the configured plantation labelled Preview, simulation stopped, with the simulator and farm selectors and a Start simulation button](docs/media/live-farm/stopped-preview-browser3d.jpg)](docs/media/live-farm/stopped-preview-browser3d.jpg)
 
-*Stopped: an example image, labelled as one, and the one action that matters.*
+*Stopped: a preview of the configured farm, labelled as one, and the one action that
+matters.*
 
 [![Live Farm while Isaac Sim is starting: the card lists the startup stages, with Checking this computer and Starting Isaac Sim ticked, Isaac Sim is loading in progress with the elapsed seconds, and the remaining stages waiting; it says You can leave this tab open.](images/live-farm-starting.png)](images/live-farm-starting.png)
 
@@ -413,17 +490,12 @@ to the actual Isaac Sim camera on the simulation thread — not by scaling the i
 and each is shown as *Applying…* until the simulator acknowledges it. Pause, Snapshot
 and Fullscreen stay local to your own screen.
 
-[![Live Farm following a tractor in real Isaac Sim: a close view of a white tractor proxy with a coloured roof stripe at a bright green task zone with a beam; the camera selector reads Follow tractor_1 and the status beside it names the task and that it is working.](images/live-farm-follow.png)](images/live-farm-follow.png)
-
-*Follow tractor, real Isaac Sim 6.0.1: the camera tracks the vehicle's measured pose
-while it travels, works and charges, keeping the zoom and orbit you chose.*
-
 **Who may start it.** By default the dashboard is published on this computer only
 (`127.0.0.1`), and whoever can open it may start the simulation and move the camera.
 Published to a network (`HARVEST_BIND_ADDRESS=0.0.0.0 ./run_harvest_dashboard.sh`),
 everyone can watch, and control needs the operator token from the file the launcher
 names (*Operator sign-in* on the page). The browser never talks to the host directly:
-the dashboard forwards four fixed operations over a Unix socket to a small
+the dashboard forwards a few fixed operations over a Unix socket to a small
 unprivileged controller on the host — no Docker socket, no extra port, no shell. See
 [docs/integrations.md](docs/integrations.md#simulator-control).
 
@@ -431,17 +503,6 @@ Beside the picture the tab explains *why a tractor moved and whether its task
 finished*: a five-step "follow one task" guide, the task colour key (the scene's own
 colours, with a symbol and a word for each), what the beams and the tractor colours
 mean, and the current task assigned to each tractor.
-
-The figures above and below are **real captures of the Live Farm tab showing real
-Isaac Sim 6.0.1** (fast demonstration profile, RTX 4090). Below, the whole-farm view
-an earlier release shipped as its only view: three tractors have arrived and are
-working, so their zones are bright green with a beam, and the task list — refreshed
-independently of the picture — agrees: 3 working, 3 pending.
-
-[![Live Farm tab with a live Isaac Sim picture: a green field with three tractor proxies working inside three bright-green task zones marked by beams, three grey pending zones and two yellow charging pads; the status line reads Live, 0.0 seconds ago; the sidebar shows the farm connection, source and mode, the follow-one-task guide and the task colour key; below the picture the task list shows three tractors each working on a task](./images/live-farm-isaac.png)](./images/live-farm-isaac.png)
-
-*Live Farm with real Isaac Sim 6.0.1: the simulator's own camera in the browser, the
-colour key that explains it, and HARVEST's task assignments.*
 
 **How the picture gets there.** Isaac Sim runs on the host; the dashboard usually runs
 in a container. The simulator captures its own viewport about five times a second,
@@ -462,6 +523,9 @@ dashboard, whose relay serves the newest frame to every viewer:
 | `GET /api/simulator/status` | read-only: your role, whether control is reachable, the simulator's process state and observed startup stage, session id, the actions you may take, the applied camera state and what the scene offers (tractor and task ids) |
 | `POST /api/simulator/start` | body `{}` only. `202` for a new launch, `200` with the current state for a duplicate, a reason when unavailable; never waits for Isaac |
 | `POST /api/simulator/camera` | the session id and exactly one operation (`preset` [+ `target_id`], `yaw`, `pitch` or `zoom`); `202` + a command id, confirmed by the next status |
+| `POST /api/simulator/recheck` | body `{}`: refresh which engines are available, only while stopped; starts nothing |
+| `POST /api/simulator/onboard` | Isaac Sim only: ask for, or release, one native onboard capture (known tractor and mount ids) |
+| `GET /api/simulator/onboard`, `…/onboard.jpg` | the newest native onboard frame and what it shows; reading never starts a capture |
 | `POST /api/simulator/restart-day` | body `{"confirm": "new_farm_day"}`: Run another farm day |
 | `GET /api/visualization` | JSON, always: mode, preview state and reason, session, sequence, age, size, the two relative paths below, and whether a native viewer is configured |
 | `GET /api/visualization/stream.mjpg` | `multipart/x-mixed-replace`: the newest frame at once, then each newer one; `503` + `Retry-After` when there is no fresh frame |
@@ -472,24 +536,19 @@ the dashboard's own origin, `Content-Type: application/json` and the CSRF token 
 the status document; they are size- and rate-limited and answer no cross-origin
 preflight.
 
-**The view never blurs what it is showing.** There are four kinds of content, each
+**The view never blurs what it is showing.** Each kind of content is
 labelled where it appears:
 
 | what | where | how it is labelled |
 |---|---|---|
 | **Live image** | Live Farm picture | "Live · 0.4 s ago" — only after this browser has received a frame *and* the source is fresh; otherwise "Last frame · 12 s old" over a greyed frame |
-| **Example image** | behind the Start / starting / failure card | "EXAMPLE IMAGE · not the farm running now" |
-| **Recorded example** | its own dashed panel on Live Farm | "RECORDING · NOT THE FARM RUNNING NOW"; a still until you press play; never shown in place of a lost camera |
+| **Preview** | the stopped view | "Preview · simulation stopped": the configured farm, drawn in your browser |
+| **Browser 3D / Farm map** | the view selector | "View: … · Engine: …": drawn in your browser from the state the engine reports |
 | **Stand-in telemetry** | Live Farm task list in `isaac-demo` | "GPU-free stand-in · telemetry only." — tasks and tractors are live, there is no camera |
 | **Calculated scenario results** | Operations and ROI tabs | computed by the HARVEST simulator from the sliders; never sent to the running farm |
 
-Without a GPU the same tab is still useful. In `isaac-demo` it says exactly what is
-running, and keeps the task list live (a real capture of that mode):
-
-[![Live Farm tab in the GPU-free isaac-demo mode: the picture area is dark and reads GPU-free stand-in, telemetry only, with buttons for a recorded example and Operations; the task list below shows three tractors working on three tasks with progress percentages; a dashed panel underneath holds a recorded example marked Recording, not the farm running now](./images/live-farm-standin.png)](./images/live-farm-standin.png)
-
-*Live Farm with the GPU-free stand-in: no camera, stated plainly; live task and tractor
-telemetry; the recorded example kept in a separate, labelled panel.*
+Without a GPU, use **Lightweight CPU** with Browser 3D or the Farm map: the same farm,
+tasks and controls. If an engine cannot start, the page gives the cause.
 
 Settings (`HARVEST_ISAAC_PREVIEW`, `_FPS`, `_QUALITY`, `_SIZE`; on by default, `=0`
 opts out), the measured cost, reverse-proxy notes, the GPU smoke test and
@@ -891,14 +950,20 @@ numbers above are what the currently committed configuration reproduces.
   deployment; Modbus / OPC-UA control runs against the bundled device simulator.
 - **Isaac Sim** uses a **functional proxy vehicle**, not an exact ZETRABOT model.
 - **Live Farm** is a **preview**: about 5 frames a second at 960×540, no sound, and
-  **one shared camera** — a camera change is seen by everyone watching, and there are
-  no per-viewer views. The task list is refreshed on its own and is not frame-locked to
+  **one shared Isaac camera** — a camera change is seen by everyone watching. Browser 3D,
+  the Farm map and their onboard views are per viewer. The task list is refreshed on its own and is not frame-locked to
   the picture. Watching needs **no authentication** — anyone who can reach the port can
   watch, which is why the default launch publishes it on this computer only; starting
   the simulator and moving the camera need a local or signed-in operator. The operator
   token is a single shared secret, not per-user accounts, and travels in clear text
   unless you put TLS in front of the dashboard. Full-rate viewing remains NVIDIA's
   native WebRTC client.
+- **Onboard cameras and datasets** are simulation only: estimated calibration, flat
+  ground, no reversing, and no battery drain from driving (the state of charge is
+  therefore exported as missing, not as a label). In Isaac Sim the time offset between a
+  recorded state and its image is not measured.
+- **Towing**: a few sequences of trailer tasks leave the pair where it cannot turn; the
+  tractor then stops and says why, and the task stays open.
 - **MARL** agents are **rule-based**. The learned-policy (PPO) hooks exist, but no
   trained policy is shipped.
 - **Forecasting:** `ForecastBundle` headroom forecasts are available but not yet used
@@ -916,6 +981,7 @@ numbers above are what the currently committed configuration reproduces.
 | Launcher modes, fleet API, FleetInterface, DeviceIO, FIWARE, ROS 2, Isaac, Diagnostics | [docs/integrations.md](docs/integrations.md) |
 | Real ZETRABOT telemetry: replay, signal dictionary, KPIs, provenance, validation, AWS | [docs/telemetry.md](docs/telemetry.md) · [AWS scaffold](harvest_integrations/aws/README.md) |
 | Live Farm: simulation engines, kiwi plantation, ZETRABOT model, farm profiles, views and controls, assets | [docs/live-farm-simulation.md](docs/live-farm-simulation.md) |
+| Onboard cameras, trailer hitch, driving datasets: calibration, format, validation, gaps | [docs/onboard-cameras-and-datasets.md](docs/onboard-cameras-and-datasets.md) |
 | Isaac Sim layer: contract, robot models, WebRTC, walkthrough | [harvest_integrations/simulators/isaac/README.md](harvest_integrations/simulators/isaac/README.md) |
 | Simulation model: scenarios, consumers, task lifecycle, KPIs | [docs/simulation-model.md](docs/simulation-model.md) |
 | Prediction module (backends, NN training, ForecastBundle), MARL engine, dynamic events | [docs/prediction-and-marl.md](docs/prediction-and-marl.md) |

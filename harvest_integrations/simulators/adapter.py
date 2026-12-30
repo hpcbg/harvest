@@ -59,6 +59,13 @@ class SimulatorAdapter:
         """Per-entity measured state, in the telemetry ``entities`` shape."""
         raise NotImplementedError
 
+    def controls(self) -> Dict[str, Any]:
+        """tractor id -> the control inputs the engine applied in its LAST
+        step, with units in the key names.  ``{}`` when the engine has none to
+        observe (a kinematic engine moves poses; it commands no actuator) --
+        a consumer must treat that as missing, never as zero."""
+        return {}
+
     def routes(self) -> Dict[str, Any]:
         """tractor id -> ``{"points": [[x, y], ...], "ok": bool}`` planned routes."""
         return {}

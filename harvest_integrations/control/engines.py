@@ -6,7 +6,10 @@ argument or environment variable ever comes from a request.
 
 Capability checks are INEXPENSIVE by design: they look for an install, a
 driver, a Python module.  None of them boots an engine, loads a GPU context or
-touches the network, so they are safe to run from a status poll.
+touches the network.  The MuJoCo check (control/mujoco_env.py) runs a short
+subprocess, so its result is kept until someone asks again ("Recheck
+availability", a start) or the candidate environments change on disk -- a
+status poll never spawns it.
 """
 from __future__ import annotations
 
@@ -18,6 +21,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from . import mujoco_env
 
 AUTO = "auto"
 ENGINE_IDS = ("isaac", "mujoco", "lightweight")
@@ -47,11 +52,10 @@ UNAVAILABLE = {
     "no_gpu": "No NVIDIA GPU was found.",
     "no_docker": "Docker is needed for the ROS 2 bridge and was not found.",
     "launcher_missing": "The Isaac Sim launcher script is missing from this checkout.",
-    "mujoco_not_installed": "The MuJoCo Python package is not installed "
-                            "(pip install -r requirements-mujoco.txt).",
-    "mujoco_too_old": "The installed MuJoCo is older than 3.0.",
-    "mujoco_broken": "MuJoCo is installed but failed its self-check.",
 }
+UNAVAILABLE.update({code: text for code, (text, _repair) in mujoco_env.REASONS.items()})
+#: What to do about it, where there is something to do: code -> sentence.
+REPAIR = {code: repair for code, (_text, repair) in mujoco_env.REASONS.items()}
 
 _ISAAC_ROOTS = ("/data/isaac-sim/isaac-sim-6.0.1", "/isaac-sim", "~/isaacsim",
                 "~/.local/share/ov/pkg/isaac-sim-4.5.0", "/opt/isaac-sim")
@@ -89,32 +93,6 @@ def gpu_present() -> bool:
     return out.returncode == 0 and "GPU" in out.stdout
 
 
-def _mujoco_probe(python: str) -> Tuple[bool, str, str]:
-    """(available, reason, version) for the MuJoCo module of ``python``.
-
-    The probe imports the module and steps a two-body model once on the CPU --
-    a few tens of milliseconds, no window, no OpenGL context.
-    """
-    code = ("import mujoco,sys;m=mujoco.MjModel.from_xml_string("
-            "'<mujoco><worldbody><body><freejoint/><geom size=\".1\"/></body></worldbody></mujoco>');"
-            "d=mujoco.MjData(m);mujoco.mj_step(m,d);print(mujoco.__version__)")
-    try:
-        out = subprocess.run([python, "-c", code], capture_output=True, text=True, timeout=30,
-                             env={**os.environ, "MUJOCO_GL": "disable"})
-    except (OSError, subprocess.SubprocessError):
-        return (False, "mujoco_not_installed", "")
-    if out.returncode != 0:
-        missing = "No module named" in out.stderr
-        return (False, "mujoco_not_installed" if missing else "mujoco_broken", "")
-    version = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ""
-    try:
-        if int(version.split(".")[0]) < 3:
-            return (False, "mujoco_too_old", version)
-    except ValueError:
-        return (False, "mujoco_broken", version)
-    return (True, "", version)
-
-
 class EngineRegistry:
     """What can run here, why not, and the fixed command line for each engine."""
 
@@ -125,7 +103,8 @@ class EngineRegistry:
                  local_python: Optional[str] = None,
                  mujoco_python: Optional[str] = None,
                  overrides: Optional[Dict[str, Dict[str, Any]]] = None,
-                 cache_s: float = 20.0) -> None:
+                 cache_s: float = 20.0,
+                 mujoco_prober: Optional[Callable[..., Dict[str, Any]]] = None) -> None:
         self.repo = Path(repo)
         self.env = dict(os.environ if env is None else env)
         self.dashboard_url = dashboard_url or (
@@ -134,20 +113,29 @@ class EngineRegistry:
         self.isaac_argv = list(isaac_argv) if isaac_argv else [
             str(self.repo / "scripts" / "run_isaac_sim.sh")]
         self.local_python = local_python or sys.executable
-        venv = self.repo / ".venv" / "bin" / "python"
-        self.mujoco_python = (mujoco_python or self.env.get("HARVEST_MUJOCO_PYTHON")
-                              or (str(venv) if venv.is_file() else self.local_python))
+        #: Finds, checks and remembers the ONE interpreter that both the
+        #: availability check and the MuJoCo worker use.
+        self.mujoco = mujoco_env.MujocoEnvironment(
+            self.repo, self.env, controller_python=self.local_python, explicit=mujoco_python,
+            **({"prober": mujoco_prober} if mujoco_prober else {}))
         #: Tests and fixtures may pin an engine's availability / argv.
         self.overrides = overrides or {}
         self._cache_s = cache_s
-        self._cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+        self._cache: Optional[Tuple[float, List[Dict[str, Any]], Any]] = None
         self._lock = threading.Lock()
+        self._check_lock = threading.Lock()
 
     # -------------------------------------------------------------- checks --
-    def _check(self, engine: str) -> Dict[str, Any]:
+    @property
+    def mujoco_python(self) -> Optional[str]:
+        """The interpreter that passed the MuJoCo check (None when none did)."""
+        return self.mujoco.discover().get("python")
+
+    def _check(self, engine: str, refresh: bool = False) -> Dict[str, Any]:
         out: Dict[str, Any] = {"id": engine, "label": LABELS[engine], "motion": MOTION[engine],
                                "views": list(VIEWS[engine]), "available": False,
-                               "reason": None, "message": None, "version": None}
+                               "reason": None, "message": None, "version": None,
+                               "repair": None, "source": None, "checked_unix": None}
         override = self.overrides.get(engine) or {}
         if "available" in override:
             out["available"] = bool(override["available"])
@@ -157,8 +145,10 @@ class EngineRegistry:
             out["available"] = True
             out["version"] = "bundled"
         elif engine == "mujoco":
-            ok, reason, version = _mujoco_probe(self.mujoco_python)
-            out.update(available=ok, reason=reason or None, version=version or None)
+            found = self.mujoco.public(refresh)
+            out.update(available=found["available"], reason=found["reason"],
+                       version=found["version"], source=found["source_label"],
+                       checked_unix=found["checked_unix"])
         else:
             if not (os.path.isfile(self.isaac_argv[0]) and os.access(self.isaac_argv[0], os.X_OK)):
                 out["reason"] = "launcher_missing"
@@ -174,17 +164,28 @@ class EngineRegistry:
                 out["version"] = root.name if root else None
         if out["reason"]:
             out["message"] = UNAVAILABLE.get(out["reason"], "Not available on this computer.")
+            out["repair"] = REPAIR.get(out["reason"])
         return out
 
     def capabilities(self, refresh: bool = False) -> List[Dict[str, Any]]:
         """Every engine, in preference order, with why it can or cannot run."""
+        signature = None if "available" in (self.overrides.get("mujoco") or {}) \
+            else self.mujoco.signature()
         with self._lock:
             if (not refresh and self._cache is not None
-                    and time.monotonic() - self._cache[0] < self._cache_s):
+                    and time.monotonic() - self._cache[0] < self._cache_s
+                    and self._cache[2] == signature):
                 return self._cache[1]
-        result = [self._check(engine) for engine in PREFERENCE]
-        with self._lock:
-            self._cache = (time.monotonic(), result)
+        # Serialised: two polls arriving together must not run two checks.
+        with self._check_lock:
+            with self._lock:
+                if (not refresh and self._cache is not None
+                        and time.monotonic() - self._cache[0] < self._cache_s
+                        and self._cache[2] == signature):
+                    return self._cache[1]
+            result = [self._check(engine, refresh) for engine in PREFERENCE]
+            with self._lock:
+                self._cache = (time.monotonic(), result, signature)
         return result
 
     def resolve(self, requested: str, refresh: bool = False) -> Dict[str, Any]:
@@ -225,7 +226,12 @@ class EngineRegistry:
             return list(override)
         if engine == "isaac":
             return list(self.isaac_argv)
-        python = self.mujoco_python if engine == "mujoco" else self.local_python
+        python = self.local_python
+        if engine == "mujoco":
+            # The interpreter that PASSED the check -- never another one.
+            python = self.mujoco_python
+            if not python:
+                raise RuntimeError("MuJoCo is not available on this computer")
         return [python, "-m", "harvest_integrations.simulators.runner",
                 "--engine", engine, "--url", self.dashboard_url,
                 "--run-dir", str(run_dir), "--launch-id", launch_id, "--profile", profile]

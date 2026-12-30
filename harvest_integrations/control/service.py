@@ -207,6 +207,8 @@ class SimulatorControl:
         if operator and controller["reachable"]:
             if process in ("stopped", "failed"):
                 actions.append("start")
+                # Look again at what can run here (no farm day is started).
+                actions.append("recheck")
             if camera and process == "running" and simulator["managed"]:
                 actions.append("camera")
             if (process == "running" and simulator["managed"]
@@ -238,7 +240,11 @@ class SimulatorControl:
                 "choices": [{"id": AUTO, "label": LABELS[AUTO]}] + [
                     {"id": e["id"], "label": e["label"], "available": e["available"],
                      "motion": e.get("motion"), "message": e.get("message"),
-                     "version": e.get("version"), "views": e.get("views")}
+                     "version": e.get("version"), "views": e.get("views"),
+                     # Why not, what to do about it and which environment was
+                     # checked -- sentences and labels, never a path.
+                     "reason": e.get("reason"), "repair": e.get("repair"),
+                     "source": e.get("source"), "checked_unix": e.get("checked_unix")}
                     for e in choices["engines"]],
                 "automatic": choices.get("automatic"),
                 "selected": simulator["requested_engine"] or AUTO,
@@ -269,6 +275,23 @@ class SimulatorControl:
         self._forget()
         return reply
 
+    def recheck(self) -> Dict[str, Any]:
+        """Ask the host to look again at which engines can run (a bounded
+        check; nothing is launched).  Refused while a session is running or
+        starting -- its engine is already decided."""
+        status = (self.controller_status(max_age_s=0.0).get("status") or {})
+        if status.get("process") in ("running", "starting"):
+            return {"ok": False, "reason": "session_active",
+                    "message": "Stop the simulation before rechecking the engines."}
+        reply = self._request("choices", {"refresh": True}, timeout=60.0)
+        if reply.get("ok"):
+            with self._lock:
+                self._choices = {"engines": reply.get("engines") or [],
+                                 "automatic": reply.get("automatic"),
+                                 "preference": reply.get("preference") or []}
+                self._choices_at = time.monotonic()
+        return reply
+
     def stop(self, launch_id: str) -> Dict[str, Any]:
         """Stop ONE managed session, by its launch id."""
         reply = self._request("stop", {"launch_id": launch_id}, timeout=45.0)
@@ -279,6 +302,10 @@ class SimulatorControl:
         reply = self._request("camera", operation, timeout=3.0)
         self._forget()
         return reply
+
+    def onboard(self, operation: Dict[str, Any]) -> Dict[str, Any]:
+        """Native onboard capture in Isaac Sim: request, release or renew."""
+        return self._request("onboard", operation, timeout=3.0)
 
 
 __all__ = ["BIND_ENV", "CONTROL_REASONS", "ENABLE_ENV", "ENGINE_CHOICES", "SCHEMA", "STAGE_ORDER",

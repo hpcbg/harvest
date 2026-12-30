@@ -73,6 +73,8 @@ def dispatch(manager: SimulatorManager, message: Any) -> Dict[str, Any]:
         if set(args) - {"launch_id"} or not isinstance(args.get("launch_id", ""), str):
             return {"ok": False, "reason": "bad_request"}
         return manager.stop(launch_id=args.get("launch_id"))
+    if operation == "onboard":
+        return manager.onboard(args)
     return manager.camera(args)
 
 

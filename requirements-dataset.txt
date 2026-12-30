@@ -1,0 +1,5 @@
+# Onboard-camera dataset recording and its example reader (optional).
+# The recorder renders on the CPU with numpy; images are written and read with Pillow.
+numpy
+Pillow
+PyYAML

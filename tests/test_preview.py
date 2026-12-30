@@ -938,16 +938,13 @@ class TestVisualizationHttp(unittest.TestCase):
             self._json()
         self.assertIs(server._FLEET_RUNTIME, runtime_before)
 
-    # -- recorded example ----------------------------------------------------
-    def test_recorded_example_is_served_from_an_allowlist(self):
+    # -- the recorded example is gone ----------------------------------------
+    def test_recorded_example_routes_and_field_are_removed(self):
         _, _, doc = self._json()
-        self.assertTrue(doc["recorded_example"]["available"])
-        for key, magic in (("animation_path", b"GIF8"), ("still_path", b"\xff\xd8")):
-            with urllib.request.urlopen(f"{self.base}/{doc['recorded_example'][key]}",
-                                        timeout=5) as resp:
-                self.assertEqual(resp.status, 200)
-                self.assertEqual(resp.read()[:len(magic)], magic)
-        for path in ("/media/../server.py", "/media/config.yaml",
+        self.assertNotIn("recorded_example", doc)
+        self.assertNotIn("media/", json.dumps(doc))
+        for path in ("/media/isaac-sim-task-cycle.gif", "/media/isaac-sim-farm-overview.jpg",
+                     "/media/../server.py", "/media/config.yaml",
                      "/media/isaac-sim-webrtc-stream.png", "/images/isaac-sim-task-cycle.gif"):
             with self.subTest(path=path):
                 conn, resp = self._get(path)

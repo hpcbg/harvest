@@ -102,6 +102,7 @@ except ImportError:
     _FARM_AVAILABLE = False
 
 _CONTROL = None
+_ONBOARD_RENEWED = 0.0          # when the native onboard capture's lease was last renewed
 _CONTROL_LOCK = threading.Lock()
 
 
@@ -163,9 +164,13 @@ def _farm_layout(profile: Optional[str] = None) -> Dict[str, Any]:
         for asset, items in farm_inventory.instances(layout).items() if items}
     document["surfaces"] = farm_inventory.surfaces(layout)
     document["collision"] = farm_inventory.collision_shapes(layout)
-    from harvest_integrations.farm.vehicle import IMPLEMENTS, VEHICLE     # noqa: PLC0415
+    from harvest_integrations.farm.vehicle import IMPLEMENTS, TRAILER, VEHICLE     # noqa: PLC0415
+    from harvest_integrations.farm import sensors as farm_sensors       # noqa: PLC0415
     document["vehicle"] = VEHICLE
     document["implements"] = IMPLEMENTS
+    document["trailer"] = TRAILER
+    # The onboard camera mounts, with this profile's overrides if it has any.
+    document["sensors"] = farm_sensors.manifest(cfg)
     document["tasks_static"] = [
         {"id": str(t.get("id")), "name": t.get("name"), "implement": t.get("implement"),
          "location": [float((t.get("location") or {}).get("x", 0.0)),
@@ -270,16 +275,8 @@ _PREVIEW_BOUNDARY = "harvestframe"
 #: socket can never hold a handler thread (or a viewer slot) indefinitely.
 _PREVIEW_WRITE_TIMEOUT_S = 5.0
 
-#: Recorded examples the Live Farm view may show, by explicit name -> file.
-#: An allowlist, not a directory: nothing else under images/ is reachable.
-_MEDIA = {
-    "/media/isaac-sim-task-cycle.gif": ("images/isaac-sim-task-cycle.gif", "image/gif"),
-    "/media/isaac-sim-farm-overview.jpg": ("images/isaac-sim-farm-overview.jpg", "image/jpeg"),
-}
-
-
 #: Locally packaged viewer code and farm assets, by explicit name -> file.
-#: An allowlist again: no directory is served, and nothing is fetched from a
+#: An allowlist: no directory is served, and nothing is fetched from a
 #: network at run time.
 _WEB = {
     "/web/farmview.js": ("web/farmview.js", "application/javascript; charset=utf-8"),
@@ -402,11 +399,6 @@ def _visualization_document() -> Dict[str, Any]:
         "snapshot_path": "api/visualization/frame.jpg",
         "native": native,
         "farm": evidence,
-        "recorded_example": {
-            "available": all((BASE_DIR / rel).is_file() for rel, _ in _MEDIA.values()),
-            "animation_path": "media/isaac-sim-task-cycle.gif",
-            "still_path": "media/isaac-sim-farm-overview.jpg",
-        },
     }
 
 
@@ -940,7 +932,7 @@ class Handler(BaseHTTPRequestHandler):
         control = _get_control()
         action = path[len("/api/simulator/"):]
         if control is None or action not in ("start", "stop", "restart-day", "camera",
-                                             "session"):
+                                             "session", "recheck", "onboard"):
             self._simulator_reply(404, {"error": "unknown endpoint"})
             return
         peer = self.client_address[0]
@@ -976,7 +968,8 @@ class Handler(BaseHTTPRequestHandler):
             self._simulator_reply(refused[0], {"error": refused[1],
                                                "message": messages[refused[1]]})
             return
-        bucket = {"session": "session", "camera": "camera"}.get(action, "start")
+        bucket = {"session": "session", "camera": "camera", "onboard": "camera",
+                  "recheck": "recheck"}.get(action, "start")
         if action == "camera" and isinstance(self.headers.get("X-HARVEST-Gesture"), str):
             bucket = "camera"
         if not control.access.limiter.allow(peer, bucket):
@@ -1027,6 +1020,48 @@ class Handler(BaseHTTPRequestHandler):
                          "message": reply.get("message"),
                          "next_action": reply.get("next_action"),
                          "session_id": reply.get("session_id")})
+                return
+
+            if action == "onboard":
+                # Native capture of ONE fixed camera mount in Isaac Sim, or its
+                # release.  IDs only; the controller checks them against the
+                # running scene and the sensor manifest.  A browser can never
+                # renew a lease by itself (that is done here, while frames are
+                # being fetched).
+                ok = isinstance(payload, dict) and isinstance(payload.get("session_id"), str) and (
+                    (set(payload) == {"session_id", "release"} and payload["release"] is True)
+                    or (set(payload) == {"session_id", "tractor", "mount"}
+                        and all(isinstance(payload[k], str) and 0 < len(payload[k]) <= 64
+                                for k in ("tractor", "mount"))))
+                if not ok:
+                    self._simulator_reply(400, {"error": "bad_request",
+                                                "message": "Send a session id with a tractor and a mount, or release."})
+                    return
+                reply = control.onboard(payload)
+                if reply.get("accepted"):
+                    self._simulator_reply(202, {"accepted": True, "tractor": reply.get("tractor"),
+                                                "mount": reply.get("mount"),
+                                                "released": bool(reply.get("released"))})
+                else:
+                    self._simulator_reply(409, {"accepted": False,
+                                                "error": reply.get("reason") or "controller_error",
+                                                "message": reply.get("message"),
+                                                "session_id": reply.get("session_id")})
+                return
+
+            if action == "recheck":
+                # Look again at which engines can run on the host.  Takes no
+                # arguments, launches nothing, and is refused during a session.
+                if payload != {}:
+                    self._simulator_reply(400, {"error": "bad_request", "message": "Send {}."})
+                    return
+                reply = control.recheck()
+                document = self._simulator_document(control)
+                document["rechecked"] = bool(reply.get("ok"))
+                if not reply.get("ok"):
+                    document["refusal"] = {"reason": reply.get("reason"),
+                                           "message": reply.get("message")}
+                self._simulator_reply(200 if reply.get("ok") else 409, document)
                 return
 
             if action == "stop":
@@ -1164,6 +1199,69 @@ class Handler(BaseHTTPRequestHandler):
         _, frame = current
         self._preview_reply(200, frame.jpeg, "image/jpeg")
 
+    # ── Native onboard capture (Isaac Sim), read-only ────────────────────────
+    _ONBOARD_MAX_AGE_S = 3.0
+    _ONBOARD_MAX_BYTES = 2 * 1024 * 1024
+
+    def _onboard_meta(self):
+        """The feed's own description of its newest frame, or None.  Read from
+        two fixed file names in the preview directory; nothing else is opened."""
+        relay = _get_preview()
+        directory = getattr(relay, "directory", None) if relay is not None else None
+        if directory is None:
+            return None, None
+        try:
+            raw = (Path(directory) / "onboard.json").read_bytes()
+            if len(raw) > 4096:
+                return None, None
+            meta = json.loads(raw.decode("utf-8"))
+        except (OSError, ValueError):
+            return None, None
+        if not isinstance(meta, dict) or meta.get("schema") != "harvest-onboard-feed/1":
+            return None, None
+        age = time.time() - float(meta.get("updated_unix") or 0)
+        public = {"state": "live" if meta.get("state") == "live" and age <= self._ONBOARD_MAX_AGE_S else "idle",
+                  "session_id": meta.get("session_id"), "tractor": meta.get("tractor"),
+                  "mount": meta.get("mount"), "seq": meta.get("seq"),
+                  "age_s": round(max(0.0, age), 2), "renderer": meta.get("renderer"),
+                  "calibration_version": meta.get("calibration_version"),
+                  "width_px": meta.get("width_px"), "height_px": meta.get("height_px"),
+                  "shared": True}
+        return public, Path(directory) / "onboard.jpg"
+
+    def _handle_onboard_state(self) -> None:
+        if not self._preview_allowed():
+            return
+        meta, _ = self._onboard_meta()
+        self._preview_reply(200, json.dumps(meta or {"state": "idle"}).encode("utf-8"),
+                            "application/json; charset=utf-8")
+
+    def _handle_onboard_frame(self) -> None:
+        """The newest natively rendered onboard frame, or 503 -- never a stale
+        one.  Fetching it is what keeps the capture's lease alive (renewed here
+        at most every 20 s), so a capture nobody watches is released."""
+        global _ONBOARD_RENEWED
+        if not self._preview_allowed():
+            return
+        meta, path = self._onboard_meta()
+        try:
+            data = path.read_bytes() if meta and meta["state"] == "live" else b""
+        except OSError:
+            data = b""
+        if not data or len(data) > self._ONBOARD_MAX_BYTES or data[:2] != b"\xff\xd8":
+            self._preview_reply(503, b"no fresh onboard frame\n", "text/plain; charset=utf-8",
+                                {"Retry-After": "1"})
+            return
+        control = _get_control()
+        if control is not None and time.monotonic() - _ONBOARD_RENEWED > 20.0:
+            _ONBOARD_RENEWED = time.monotonic()
+            try:
+                control.onboard({"session_id": str(meta.get("session_id") or ""), "renew": True})
+            except Exception:                                    # noqa: BLE001
+                pass
+        self._preview_reply(200, data, "image/jpeg", {
+            "X-HARVEST-Onboard": f"{meta.get('tractor')};{meta.get('mount')};{meta.get('seq')}"})
+
     def _handle_visualization_stream(self) -> None:
         """multipart/x-mixed-replace: the newest frame now, then only newer ones.
 
@@ -1272,14 +1370,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/visualization/frame.jpg":
             self._handle_visualization_frame()
 
-        elif path in _MEDIA:
-            # Recorded examples for the Live Farm view (explicit allowlist).
-            rel, mime = _MEDIA[path]
-            media = BASE_DIR / rel
-            if media.is_file():
-                self._send_file(media, mime)
-            else:
-                self._send_json({"error": "recorded example not found"}, 404)
+        elif path == "/api/simulator/onboard":
+            self._handle_onboard_state()
+
+        elif path == "/api/simulator/onboard.jpg":
+            self._handle_onboard_frame()
 
         elif path == "/chart.js":
             chart_file = BASE_DIR / "chart.umd.js"

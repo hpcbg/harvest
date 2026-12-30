@@ -12,11 +12,12 @@
    (X, Y, Z) = (x, z, -y) and a heading h is a rotation of +h about +Y.
 */
 import * as THREE from './vendor/three.module.min.js';
-import {TASK_STYLE, ACTIVITY_COLOR} from './farmview.js';
+import {TASK_STYLE, ACTIVITY_COLOR, localToWorld} from './farmview.js';
 
 const DEG = Math.PI / 180;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const toV3 = (x, y, z = 0) => new THREE.Vector3(x, z, -y);
+const FOV_DEFAULT = 48;
 const FOLIAGE = new Set(['leaf', 'leaf_light', 'leaf_dark', 'kiwi', 'cane']);
 const LOD_NEAR = 46, LOD_MID = 135;
 
@@ -101,13 +102,18 @@ export class Farm3DView {
     this._running = false; this._raf = 0; this._ready = false; this._dead = false;
     this.cam = {target: new THREE.Vector3(), yaw: -35, pitch: 32, dist: 120, follow: null, preset: 'whole_farm', arg: null, moved: false};
     this._goal = null;                                  // eased camera moves
+    /* An ONBOARD view: this browser looks through one fixed camera mount of
+       one tractor ({id, mount}).  Local to this browser, like every camera
+       here; the mount's pose and lens come from the sensor manifest and are
+       never moved by a gesture. */
+    this.onboard = null;
     this.renderer = new THREE.WebGLRenderer({antialias: true, powerPreference: 'high-performance'});
     this.canvas = this.renderer.domElement;
     this.canvas.className = 'fv-canvas'; this.canvas.setAttribute('aria-hidden', 'true');
     host.appendChild(this.canvas);
     this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.3, 2500);
+    this.camera = new THREE.PerspectiveCamera(FOV_DEFAULT, 16 / 9, 0.3, 2500);
     this._sky(); this._lights();
     this.world = new THREE.Group(); this.scene.add(this.world);         // static farm
     this.dynamic = new THREE.Group(); this.scene.add(this.dynamic);     // vehicles
@@ -263,7 +269,7 @@ export class Farm3DView {
     for (const id of this.store.tractorIds()) this._addTractor(id);
     this._ready = true;
     this.overlay.visible = this.overlays;
-    if (!this.cam.moved && !this.cam.follow) this.preset(this.cam.preset === 'free' ? 'whole_farm' : this.cam.preset, this.cam.arg, true);
+    if (!this.onboard && !this.cam.moved && !this.cam.follow) this.preset(this.cam.preset === 'free' ? 'whole_farm' : this.cam.preset, this.cam.arg, true);
     if (!this._running) this._frame();
   }
   /* One InstancedMesh per (asset variant, material).  rows: [x, y, z, yaw, sx, sy, sz, variant] */
@@ -308,6 +314,18 @@ export class Farm3DView {
       const g = this._assetGroup(M.lods.zetrabot_wheel[i]); g.position.copy(toV3(w.pos[0], w.pos[1], w.pos[2])); g.userData.left = w.pos[1] > 0; return g; }));
     const levels = [0, 1, 2].map(i => { const g = new THREE.Group(); g.add(body[i], ...wheels[i]); g.visible = i === 0; root.add(g); return g; });
     const implement = new THREE.Group(); root.add(implement);
+    /* Towed equipment is NOT a child of the tractor: the trailer is its own
+       body, placed each frame about its drawbar eye on the tractor's tow pin
+       at the heading the engine reported.  Only the pin belongs to the tractor. */
+    const TR = M.trailer, pin = this._assetGroup('hitch_pin');
+    let trailer = null, trailerWheels = [];
+    if (TR && this.bundle.parts.implement_trailer) {
+      pin.position.copy(toV3(TR.tow_pin_local[0], TR.tow_pin_local[1], TR.tow_pin_local[2])); pin.visible = false; root.add(pin);
+      trailer = new THREE.Group(); trailer.visible = false;
+      const body = this._assetGroup('implement_trailer'); body.position.copy(toV3(0, 0, V.hitch_rear_local[2])); trailer.add(body);
+      trailerWheels = [1, -1].map(side => { const g = this._assetGroup('trailer_wheel'); g.position.copy(toV3(TR.axle_local[0], side * TR.track_m / 2, TR.axle_local[2])); trailer.add(g); return g; });
+      this.dynamic.add(trailer);
+    }
     const proxy = new THREE.Mesh(new THREE.BoxGeometry(V.length_m + 0.5, V.frame_height_m, V.width_m + 0.4), new THREE.MeshBasicMaterial({visible: false}));
     proxy.position.y = V.frame_height_m / 2; proxy.userData = {type: 'tractor', id}; root.add(proxy);
     const ring = new THREE.Mesh(new THREE.RingGeometry(1.75, 2.0, 40), new THREE.MeshBasicMaterial({color: 0x8c949e, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false}));
@@ -320,7 +338,7 @@ export class Farm3DView {
     const route = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineDashedMaterial({color: 0xffffff, dashSize: 1.2, gapSize: 0.9}));
     trail.frustumCulled = route.frustumCulled = false;
     this.overlay.add(trail, route);
-    this.tractors.set(id, {root, levels, wheels, implement, proxy, ring, pick, label, trail, route, trailN: -1, spinL: 0, spinR: 0, last: null, impl: null, V});
+    this.tractors.set(id, {root, levels, wheels, implement, pin, trailer, trailerWheels, TR, proxy, ring, pick, label, trail, route, trailN: -1, spinL: 0, spinR: 0, last: null, impl: null, V});
   }
   _taskMark(t) {
     let m = this.taskMarks.get(t.id);
@@ -404,10 +422,43 @@ export class Farm3DView {
   }
   /* The picture changed shape (resize, fullscreen): an untouched whole-farm or
      top-down view is framed again; a view the visitor moved is left alone. */
-  refit() { const c = this.cam; if (!c.moved && !c.follow && (c.preset === 'whole_farm' || c.preset === 'top_down')) this.preset(c.preset, null, true); }
+  refit() { const c = this.cam; if (this.onboard) return; if (!c.moved && !c.follow && (c.preset === 'whole_farm' || c.preset === 'top_down')) this.preset(c.preset, null, true); }
   reset() { this.cam.moved = false; this.cam.follow = null; this.preset('whole_farm'); }
+  /* ── onboard cameras ── */
+  _mount(mountId) { const S = this.store.sensors() || (this.bundle && this.bundle.manifest.sensors); return (S && S.mounts[mountId]) || null; }
+  /* Put `cam` where mount `mountId` of tractor `id` is, for the pose being
+     drawn now.  Body frame (+x forward, +y left, +z up) -> world -> browser. */
+  _sensorCamera(cam, id, mountId) {
+    const m = this._mount(mountId), p = this.store.pose(id);
+    if (!m || !p) return null;
+    const R = m.rotation_body_from_camera, t = m.translation_m;
+    const at = localToWorld(p, t[0], t[1]);
+    const dir = k => { const w = localToWorld({x: 0, y: 0, h: p.h}, R[0][k], R[1][k]); return toV3(w[0], w[1], R[2][k]); };   // column k of R
+    const fwd = dir(2), down = dir(1);
+    cam.position.copy(toV3(at[0], at[1], t[2]));
+    cam.up.copy(down).multiplyScalar(-1);
+    cam.lookAt(cam.position.clone().add(fwd));
+    cam.fov = m.intrinsics.vfov_deg; cam.aspect = m.width_px / m.height_px; cam.near = m.near_m; cam.far = m.far_m;
+    cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+    return {mount: m, pose: p};
+  }
+  _leaveOnboard() {
+    if (!this.onboard) return;
+    this.onboard = null;
+    this.camera.up.set(0, 1, 0); this.camera.fov = FOV_DEFAULT; this.camera.aspect = this.w / this.h; this.camera.updateProjectionMatrix();
+    this.renderer.setScissorTest(false); this.renderer.setViewport(0, 0, this.w, this.h);
+    this.overlay.visible = this.overlays;
+  }
   preset(name, arg, instant) {
     const L = this.store.layout; if (!L) return false;
+    if (name === 'onboard') {
+      const want = arg || {};
+      if (!this._mount(want.mount) || !this.store.pose(want.id)) return false;
+      this.onboard = {id: want.id, mount: want.mount}; this._goal = null;
+      this._changed();
+      return true;
+    }
+    this._leaveOnboard();
     const b = L.bounds, c = this.cam, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
     let goal = null;
     const corners = [toV3(b[0], b[1]), toV3(b[2], b[1]), toV3(b[0], b[3]), toV3(b[2], b[3])];
@@ -437,11 +488,18 @@ export class Farm3DView {
     this._changed();
     return true;
   }
-  describe() { const c = this.cam; return {preset: c.preset, target: c.arg, follow: c.follow, adjusted: !!c.moved}; }
+  describe() {
+    const c = this.cam;
+    if (this.onboard) { const m = this._mount(this.onboard.mount) || {};
+      return {preset: 'onboard', target: this.onboard.id, follow: null, adjusted: false,
+        onboard: {id: this.onboard.id, mount: this.onboard.mount, label: m.label, rgb: true, fixed: true, renderer: 'browser3d'}}; }
+    return {preset: c.preset, target: c.arg, follow: c.follow, adjusted: !!c.moved, onboard: null};
+  }
   _changed() { if (this.hooks.onCamera) this.hooks.onCamera(this.describe()); }
   _manual(keepFollow) { this._goal = null; this.cam.moved = true; if (!keepFollow && this.cam.follow) { this.cam.follow = null; this.cam.preset = 'free'; this.cam.arg = null; } }
-  orbit(dyaw, dpitch) { this._manual(true); this.cam.yaw += dyaw; this.cam.pitch += dpitch; this._clampCam(); this._changed(); }
-  zoom(factor) { this._manual(true); this.cam.dist *= factor; this._clampCam(); this._changed(); }
+  /* A fixed mount is not moved by a gesture: orbit, zoom and pan do nothing onboard. */
+  orbit(dyaw, dpitch) { if (this.onboard) return; this._manual(true); this.cam.yaw += dyaw; this.cam.pitch += dpitch; this._clampCam(); this._changed(); }
+  zoom(factor) { if (this.onboard) return; this._manual(true); this.cam.dist *= factor; this._clampCam(); this._changed(); }
   /* Ground point under a screen position; null near the horizon. */
   groundAt(sx, sy) {
     this._place(); this.camera.updateMatrixWorld();
@@ -455,6 +513,7 @@ export class Farm3DView {
   /* Pan so the ground point grabbed at (x0, y0) is now under (x1, y1): the eye
      and the target move together; angle and zoom are untouched. */
   panGrab(x0, y0, x1, y1) {
+    if (this.onboard) return;
     const a = this.groundAt(x0, y0), b = this.groundAt(x1, y1);
     this._manual(false);
     if (a && b) { this.cam.target.x += a.x - b.x; this.cam.target.z += a.z - b.z; }
@@ -466,6 +525,7 @@ export class Farm3DView {
     this._clampCam(); this._changed();
   }
   focusAt(sx, sy) {
+    if (this.onboard) return false;
     const p = this.groundAt(sx, sy); if (!p) return false;
     this._manual(false); this.cam.target.x = p.x; this.cam.target.z = p.z; this._clampCam(); this._changed();
     return true;
@@ -558,15 +618,28 @@ export class Farm3DView {
       const lvl = this.lowCost ? (d < 25 ? 1 : 2) : d < 38 ? 0 : d < 110 ? 1 : 2;
       T.levels.forEach((g, i) => { g.visible = i === lvl; });
       for (const w of T.wheels[lvl]) w.rotation.z = -(w.userData.left ? T.spinL : T.spinR);
-      // the implement of the task it has been given (a static attachment: no work is animated)
+      // The implement of the task it has been given.  MOUNTED tools (mower,
+      // platform) are rigid with the tractor.  TOWED equipment is drawn only
+      // from the trailer state the engine reported -- never guessed.
       const task = stateTasks.find(t => t.assigned_tractor === id && (t.state === 'assigned' || t.state === 'active'));
       const cfg = task && (L.tasks_static || []).find(t => t.id === task.id);
-      const want = (cfg && cfg.implement && this.bundle.parts['implement_' + cfg.implement]) ? cfg.implement : null;
+      const named = (p.row && p.row.implement !== undefined && p.row.implement !== null) ? p.row.implement : (cfg && cfg.implement) || null;
+      const towed = !!(named && L.implements && L.implements[named] && L.implements[named].mount === 'towed');
+      const want = (named && !towed && this.bundle.parts['implement_' + named]) ? named : null;
       if (want !== T.impl) {
         T.impl = want; while (T.implement.children.length) T.implement.remove(T.implement.children[0]);
         if (want) { const g = this._assetGroup('implement_' + want); const V = T.V;
           if (want === 'platform') g.position.copy(toV3(-0.1, 0, V.deck_height_m)); else g.position.copy(toV3(V.hitch_rear_local[0], 0, V.hitch_rear_local[2]));
           T.implement.add(g); }
+      }
+      const tow = towed && p.trailer && p.trailer.attached ? p.trailer : null;
+      if (T.trailer) {
+        T.pin.visible = !!tow; T.trailer.visible = !!tow;
+        if (tow) {
+          const pin = localToWorld(p, T.TR.tow_pin_local[0], T.TR.tow_pin_local[1]);
+          T.trailer.position.copy(toV3(pin[0], pin[1], 0)); T.trailer.rotation.y = tow.yaw * DEG;
+          T.trailerWheels[0].rotation.z = -tow.spin[0]; T.trailerWheels[1].rotation.z = -tow.spin[1];
+        }
       }
       const act = p.row ? (p.row.blocked ? 'blocked' : p.row.activity) : null;
       T.ring.position.set(T.root.position.x, 0.07, T.root.position.z);
@@ -606,8 +679,17 @@ export class Farm3DView {
       else { c.follow = null; this.preset('whole_farm'); }
     }
     this._clampCam(); this._place();
+    // An onboard view replaces the observer's camera with the fixed mount.
+    // Sensor imagery carries no observer aids: no labels, rings, task discs,
+    // routes or trails (the overlay group), and no foliage cut-away.
+    let sensor = null;
+    if (this.onboard) {
+      sensor = this._sensorCamera(this.camera, this.onboard.id, this.onboard.mount);
+      if (!sensor) { const lost = this.onboard; this._leaveOnboard(); this.preset('whole_farm', null, true); if (this.hooks.onOnboardLost) this.hooks.onOnboardLost(lost); }
+    }
+    this.overlay.visible = this.overlays && !sensor;
     // foliage cut-away: towards the followed or selected tractor
-    const watch = c.follow || (this.selected && this.selected.type === 'tractor' && this.selected.id);
+    const watch = !sensor && (c.follow || (this.selected && this.selected.type === 'tractor' && this.selected.id));
     const wp = watch && this.store.pose(watch);
     if (wp) { this.focus.value.copy(toV3(wp.x, wp.y, 1.2)); this.eye.value.copy(this.camera.position); this.cutOn.value = 1; } else this.cutOn.value = 0;
     // level of detail per vegetation tile
@@ -618,14 +700,48 @@ export class Farm3DView {
       if (set.level !== lvl) { set.level = lvl; set.levels.forEach((ms, i) => { for (const m of ms) m.visible = i === lvl; }); }
     }
     // the sun's shadow box follows what is being looked at
-    const reach = clamp(c.dist * 1.1, 30, 220), sh = this.sun.shadow.camera;
-    this.sun.target.position.copy(c.target);
-    this.sun.position.copy(c.target).add(new THREE.Vector3(-0.45, 0.8, 0.35).multiplyScalar(reach * 2));
+    const reach = sensor ? 45 : clamp(c.dist * 1.1, 30, 220), sh = this.sun.shadow.camera;
+    const lookAt = sensor ? toV3(sensor.pose.x, sensor.pose.y, 0) : c.target;
+    this.sun.target.position.copy(lookAt);
+    this.sun.position.copy(lookAt).add(new THREE.Vector3(-0.45, 0.8, 0.35).multiplyScalar(reach * 2));
     if (sh.right !== reach) { sh.left = -reach; sh.right = reach; sh.top = reach; sh.bottom = -reach; sh.near = 1; sh.far = reach * 5; sh.updateProjectionMatrix(); }
+    if (sensor) {
+      // the mount's own aspect ratio, letterboxed: the picture is never stretched
+      const a = sensor.mount.width_px / sensor.mount.height_px, vw = Math.min(this.w, this.h * a), vh = vw / a;
+      this.renderer.setScissorTest(false); this.renderer.setClearColor(0x000000, 1); this.renderer.clear();
+      this.renderer.setViewport((this.w - vw) / 2, (this.h - vh) / 2, vw, vh);
+      this.renderer.setScissor((this.w - vw) / 2, (this.h - vh) / 2, vw, vh); this.renderer.setScissorTest(true);
+    }
     this.renderer.render(this.scene, this.camera);
     this._frames++;
     if (now - this._fpsAt >= 1000) { this.fps = this._frames * 1000 / (now - this._fpsAt); this._frames = 0; this._fpsAt = now; }
   }
   snapshotBlob() { this._frame(); return new Promise(res => this.canvas.toBlob(res, 'image/png')); }
+  /* One frame through a mount at the mount's OWN resolution, with nothing but
+     the scene in it: {width, height, canvas}.  Rendered off screen, so it does
+     not disturb what this browser is showing.  null when the tractor or the
+     mount is not there. */
+  renderMount(id, mountId) {
+    if (!this._ready) return null;
+    this._frame();                                           // poses and levels of detail are current
+    const cam = new THREE.PerspectiveCamera(), sensor = this._sensorCamera(cam, id, mountId);
+    if (!sensor) return null;
+    const w = sensor.mount.width_px, h = sensor.mount.height_px;
+    const target = new THREE.WebGLRenderTarget(w, h, {samples: 4, colorSpace: THREE.SRGBColorSpace});
+    const was = {overlay: this.overlay.visible, cut: this.cutOn.value};
+    this.overlay.visible = false; this.cutOn.value = 0;
+    this.renderer.setScissorTest(false);
+    this.renderer.setRenderTarget(target); this.renderer.render(this.scene, cam);
+    const px = new Uint8Array(w * h * 4); this.renderer.readRenderTargetPixels(target, 0, 0, w, h, px);
+    this.renderer.setRenderTarget(null); target.dispose();
+    this.overlay.visible = was.overlay; this.cutOn.value = was.cut;
+    const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+    const g = canvas.getContext('2d'), img = g.createImageData(w, h);
+    for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);   // GL rows are bottom-up
+    g.putImageData(img, 0, 0);
+    if (!this._running) this._frame();
+    return {width: w, height: h, canvas, mount: mountId, tractor: id};
+  }
+  mountBlob(id, mountId) { const r = this.renderMount(id, mountId); return r ? new Promise(res => r.canvas.toBlob(res, 'image/png')) : Promise.resolve(null); }
   stats() { const i = this.renderer.info.render; return {fps: +this.fps.toFixed(1), calls: i.calls, triangles: i.triangles}; }
 }

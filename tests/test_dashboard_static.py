@@ -49,6 +49,24 @@ class TestColourKeyMirrorsScene(unittest.TestCase):
             self.assertEqual(page[name].upper(), _hex(rgb), name)
 
 
+class TestNoRecordedExample(unittest.TestCase):
+    """Live Farm has no recorded clip or example still: the supported fallback
+    is the Lightweight CPU engine drawn by the browser's own farm views."""
+
+    def test_the_page_has_no_recorded_example_or_media_route(self):
+        # "lv-rec" was the panel's id; "lv-recheck" (Recheck availability) is unrelated.
+        self.assertIsNone(re.search(r"lv-rec(?![a-z])", OURS))
+        for gone in ("Recorded example", "recorded example", "recorded_example",
+                     "lv-example", "lv-exflag", "EXAMPLE IMAGE",
+                     "isaac-sim-task-cycle", "isaac-sim-farm-overview", "/media/", "media/",
+                     ".gif", "liveRecorded", "liveShowRecorded"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, OURS)
+
+    def test_the_no_camera_copy_names_the_supported_fallback(self):
+        self.assertIn("Lightweight CPU simulator", OURS)
+
+
 class TestViewerRules(unittest.TestCase):
     def test_no_frame_can_embed_a_simulator(self):
         for tag in ("<iframe", "<frame", "<embed", "<object", "<video"):
@@ -86,10 +104,11 @@ class TestViewerRules(unittest.TestCase):
         self.assertIn("liveUrl('api/simulator/'+action)", post)
         self.assertIn("X-HARVEST-CSRF", post)
         self.assertEqual(sorted(set(re.findall(r"simPost\('([a-z-]+)'", code))),
-                         ["camera", "restart-day", "session", "start", "stop"])
+                         ["camera", "onboard", "recheck", "restart-day", "session", "start", "stop"])
         # Nothing that runs by itself -- opening, polling, rendering, leaving,
         # timers -- can reach it.  Only handlers of explicit user actions do.
-        senders = ("simPost(", "simStart(", "simNewDay(", "simSignIn(", "camSend(",
+        senders = ("simPost(", "fvNativeAsk(", "fvNativeToggle(", "fvOnboardPick(", "fvResetClick(",
+                   "simRecheck(", "simStart(", "simNewDay(", "simSignIn(", "camSend(",
                    "camPreset(", "camSelect(", "camNudge(", "camFlush(",
                    "simStop(", "simStopClick(", "simStartWith(", "camPan(", "camPanKey(",
                    "camFocusAt(")
@@ -101,7 +120,8 @@ class TestViewerRules(unittest.TestCase):
                    # the browser's own farm views and the simulator / view bars
                    "fvInit", "fvSync", "fvMount", "fvSetView", "fvRefresh", "fvRenderBars",
                    "fvCamSelect", "fvReset", "fvSelect", "fvChoice", "fvFlags", "fvOverlays",
-                   "fvLowCost", "fvRenderSel", "fvRenderList")
+                   "fvLowCost", "fvRenderSel", "fvRenderList", "fvOnboard", "fvNativeStart",
+                   "fvNativeStop", "fvRenderCamSelect")
         for name in passive:
             body = self._function(OURS, name)
             body = body.split("{", 1)[1]

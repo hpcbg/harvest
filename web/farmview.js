@@ -42,6 +42,32 @@ const wrapDeg = a => ((a + 180) % 360 + 360) % 360 - 180;
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+/* The reported trailer at the moment a pose is drawn for.
+
+   The engine computes the trailer once per simulation step and reports it with
+   the tractor.  A pose drawn BETWEEN two reports blends the two reported
+   trailer headings by the same fraction as the tractor's own -- nothing is
+   eased, delayed or derived here, and with one report the trailer is exactly
+   as reported.  `angle` is the signed hitch angle that goes with the drawn
+   heading (tractor heading - trailer yaw; positive in a left turn). */
+export function trailerOf(rowA, rowB, k, heading) {
+  const b = rowB && rowB.trailer;
+  if (!b || b.attachment !== 'attached' || typeof b.yaw_deg !== 'number') {
+    return b ? {attached: false, attachment: b.attachment, reason: b.reason || null, implement: b.implement} : null;
+  }
+  const a = rowA && rowA.trailer && rowA.trailer.attachment === 'attached' && typeof rowA.trailer.yaw_deg === 'number' ? rowA.trailer : b;
+  const yaw = a.yaw_deg + wrapDeg(b.yaw_deg - a.yaw_deg) * k;
+  const sa = a.wheel_spin_rad || [0, 0], sb = b.wheel_spin_rad || sa;
+  return {attached: true, attachment: 'attached', implement: b.implement, source: b.source || null,
+    yaw, angle: wrapDeg(heading - yaw), reported: b.hitch_angle_deg, atLimit: !!b.at_limit, reason: b.reason || null,
+    spin: [lerp(sa[0], sb[0], k), lerp(sa[1], sb[1], k)]};
+}
+/* Tractor-local (forward, left) -> world, for a drawn pose. */
+export function localToWorld(p, fwd, left) {
+  const r = p.h * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+  return [p.x + c * fwd - s * left, p.y + s * fwd + c * left];
+}
+
 /* ───────────────────────────── FarmStore ───────────────────────────── */
 export class FarmStore {
   constructor({url, fetcher}) {
@@ -191,19 +217,25 @@ export class FarmStore {
     const t = performance.now() / 1000 - this.clockOffset - this.renderDelay();
     const last = buf[buf.length - 1];
     if (t >= last.t) return {x: last.x, y: last.y, h: last.h, row: last.row, odo,
-      source: this.stale ? 'held' : 'live'};
+      source: this.stale ? 'held' : 'live', trailer: trailerOf(last.row, last.row, 1, last.h)};
     for (let i = buf.length - 2; i >= 0; i--) {
       const a = buf[i];
       if (t >= a.t) {
         const b = buf[i + 1], k = (t - a.t) / Math.max(1e-6, b.t - a.t);
         const seg = Math.hypot(b.x - a.x, b.y - a.y);
-        return {x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), h: a.h + wrapDeg(b.h - a.h) * k,
-          row: b.row, source: 'live', odo: odo - this._tail(buf, i + 1) - seg * (1 - k)};
+        const h = a.h + wrapDeg(b.h - a.h) * k;
+        return {x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), h,
+          row: b.row, source: 'live', odo: odo - this._tail(buf, i + 1) - seg * (1 - k),
+          trailer: trailerOf(a.row, b.row, k, h)};
       }
     }
     const first = buf[0];
-    return {x: first.x, y: first.y, h: first.h, row: first.row, source: 'live', odo};
+    return {x: first.x, y: first.y, h: first.h, row: first.row, source: 'live', odo,
+      trailer: trailerOf(first.row, first.row, 1, first.h)};
   }
+  /* The onboard camera mounts (farm/sensors.py), as the layout carries them. */
+  sensors() { return (this.layout && this.layout.sensors) || null; }
+  trailerSpec() { return (this.layout && this.layout.trailer) || null; }
   _tail(buf, from) { let d = 0; for (let i = from + 1; i < buf.length; i++) d += Math.hypot(buf[i].x - buf[i - 1].x, buf[i].y - buf[i - 1].y); return d; }
 
   tasks() {
@@ -225,7 +257,8 @@ export class FarmStore {
     const fleet = this.state && this.state.fleet && this.state.fleet.tractors && this.state.fleet.tractors[id];
     const tasks = (this.state && this.state.tasks && this.state.tasks.rows) || [];
     const task = tasks.find(t => t.assigned_tractor === id && (t.state === 'assigned' || t.state === 'active'));
-    return {id, source: p.source || 'unknown', x: p.x, y: p.y,
+    return {id, source: p.source || 'unknown', x: p.x, y: p.y, trailer: p.trailer || null,
+      blockedReason: row.blocked ? (row.blocked_reason || null) : null,
       activity: row.blocked ? 'blocked' : (row.activity || (p.source === 'preview' ? 'parked' : 'idle')),
       speed: row.speed_mps, soc: fleet ? fleet.soc_pct : null, charging: !!(fleet && fleet.charging) || !!row.charging,
       task: task || null, distance: row.distance_to_task_m};
@@ -250,6 +283,7 @@ export class MapView {
     host.appendChild(this.canvas);
     this.ctx = this.canvas.getContext('2d');
     this.cam = {x: 0, y: 0, scale: 1, follow: null, preset: 'whole_farm'};
+    this.onboard = null;                           // {id, mount}: shown as a frustum, never as a picture
     this.overlays = true; this.selected = null; this.hover = null;
     this.lowCost = false;
     this._static = null; this._staticKey = '';
@@ -299,6 +333,18 @@ export class MapView {
   reset() { this._moved = false; this.preset('whole_farm'); }
   preset(name, target) {
     const L = this.store.layout; if (!L) return false;
+    if (name === 'onboard') {
+      // A map is not a camera image.  The map follows the tractor and draws
+      // the mount's field of view; the page explains that RGB needs the 3D view.
+      const S = this.store.sensors(), want = target || {};
+      if (!S || !S.mounts[want.mount] || !this.store.pose(want.id)) return false;
+      this.onboard = {id: want.id, mount: want.mount};
+      this.cam.follow = want.id; this.cam.preset = 'onboard'; this.cam.target = want.id;
+      this.cam.scale = Math.max(this.cam.scale, Math.min(this.w, this.h) / 40);
+      this._clampCam(); this._changed();
+      return true;
+    }
+    this.onboard = null;
     this.cam.follow = null; this.cam.preset = name; this.cam.target = target || null;
     if (name === 'whole_farm' || name === 'top_down') { this._moved = false; this._fit(L.bounds, 0.06); }
     else if (name === 'charging_depot') { const y = L.yard && L.yard.rect; if (y) this._fit(y, 0.25); }
@@ -315,7 +361,8 @@ export class MapView {
     this._changed();
     return true;
   }
-  describe() { return {preset: this.cam.preset, target: this.cam.target, follow: this.cam.follow, adjusted: !!this._moved}; }
+  describe() { return {preset: this.cam.preset, target: this.cam.target, follow: this.cam.follow, adjusted: !!this._moved,
+    onboard: this.onboard ? {id: this.onboard.id, mount: this.onboard.mount, rgb: false} : null}; }
   _changed() { if (this.hooks.onCamera) this.hooks.onCamera(this.describe()); }
   zoomAt(factor, sx, sy) {
     const before = this.toWorld(sx, sy);
@@ -324,7 +371,7 @@ export class MapView {
     this._moved = true; this._changed();
   }
   panBy(dxPx, dyPx) {          // the grabbed point follows the pointer; leaves follow where it is
-    if (this.cam.follow) { this.cam.follow = null; this.cam.preset = 'free'; }
+    if (this.cam.follow) { this.cam.follow = null; this.cam.preset = 'free'; this.onboard = null; }
     this.cam.x -= dxPx / this.cam.scale; this.cam.y += dyPx / this.cam.scale;
     this._clampCam(); this._moved = true; this._changed();
   }
@@ -460,8 +507,51 @@ export class MapView {
       for (const p of L.parcels) if ((p.rows || []).length) tag(p.name, (p.rect[0] + p.rect[2]) / 2, p.rect[3] - 3 / Math.max(1, s / 4));
       if (s > 5) for (const b of (L.depot && L.depot.bays) || []) tag(b.id.replace('charger_', 'Bay '), b.pad[0], b.pad[1] - b.size[1] / 2 - 2.2);
       else if (L.depot && L.depot.bays && L.depot.bays.length) { const bs = L.depot.bays; tag('Charging bays', bs.reduce((a, b) => a + b.pad[0], 0) / bs.length, bs[0].pad[1] - bs[0].size[1] / 2 - 2.6); }
-      if (s > 3) for (const e of L.equipment || []) tag(e.label || e.kind, e.pos[0], e.pos[1] + 2.4);
+      // Equipment drawn over rows (the agrivoltaic canopy) has no single position:
+      // it is labelled above the first row it covers.
+      if (s > 3) for (const e of L.equipment || []) {
+        const r0 = !e.pos && e.rows && e.rows.length ? (L.rows || []).find(r => r.id === e.rows[0] || r.id === (e.rows[0] && e.rows[0].id)) : null;
+        const at = e.pos || (r0 ? [(r0.x0 + r0.x1) / 2, r0.y] : null);
+        if (at) tag(e.label || e.kind, at[0], at[1] + 2.4);
+      }
     }
+  }
+  /* The towed trailer, about its drawbar eye on the tractor's pin, at the
+     reported heading: the same numbers Browser 3D and Isaac use. */
+  _trailer(ctx, p, id) {
+    const T = this.store.trailerSpec(); if (!T) return;
+    const s = this.cam.scale, pin = localToWorld(p, T.tow_pin_local[0], 0), c = this.toScreen(pin[0], pin[1]);
+    ctx.save(); ctx.translate(c[0], c[1]); ctx.rotate(-p.trailer.yaw * Math.PI / 180);
+    if (p.source !== 'live') ctx.globalAlpha = 0.78;
+    ctx.strokeStyle = '#3a3f44'; ctx.lineWidth = Math.max(1.5, 0.08 * s);
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(T.body_front_m * s, 0); ctx.stroke();                      // drawbar
+    ctx.fillStyle = '#17191a';
+    const wl = T.wheel_radius_m * 2 * s, ww = T.wheel_width_m * s, half = T.track_m / 2 * s;
+    for (const sy of [-1, 1]) ctx.fillRect(T.axle_local[0] * s - wl / 2, sy * half - ww / 2, wl, ww);         // wheels
+    const x0 = T.body_rear_m * s, bl = (T.body_front_m - T.body_rear_m) * s, bw = T.deck_width_m * s;
+    ctx.fillStyle = '#8a5a2b'; ctx.fillRect(x0, -bw / 2, bl, bw);
+    ctx.strokeStyle = this.store.fleetColor(id); ctx.lineWidth = Math.max(1.2, 0.08 * s); ctx.strokeRect(x0, -bw / 2, bl, bw);
+    ctx.fillStyle = '#7fb04a'; ctx.fillRect(x0 + bl * 0.06, -bw * 0.4, bl * 0.4, bw * 0.8); ctx.fillRect(x0 + bl * 0.54, -bw * 0.4, bl * 0.4, bw * 0.8);
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(c[0], c[1], Math.max(2.2, 0.09 * s), 0, 6.283);                                  // the pin
+    ctx.fillStyle = p.trailer.atLimit ? '#E61F1F' : '#f5d76e'; ctx.fill(); ctx.strokeStyle = '#111'; ctx.lineWidth = 1; ctx.stroke();
+  }
+  /* Where the selected onboard camera is and what it sees: a wedge on the map. */
+  _frustum(ctx) {
+    const S = this.store.sensors(), p = this.store.pose(this.onboard.id), m = S && S.mounts[this.onboard.mount];
+    if (!p || !m) return;
+    const at = localToWorld(p, m.translation_m[0], m.translation_m[1]), c = this.toScreen(at[0], at[1]);
+    const dir = (p.h + m.yaw_deg) * Math.PI / 180, half = m.hfov_deg / 2 * Math.PI / 180;
+    const reach = Math.max(40, Math.min(m.pitch_deg < -25 ? 6 : 18, m.far_m) * this.cam.scale);
+    ctx.save();
+    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.arc(c[0], c[1], reach, -(dir + half), -(dir - half)); ctx.closePath();
+    ctx.fillStyle = 'rgba(255,214,102,.22)'; ctx.fill(); ctx.strokeStyle = '#ffd666'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(c[0], c[1], 3.5, 0, 6.283); ctx.fillStyle = '#ffd666'; ctx.fill();
+    const text = (m.label || this.onboard.mount) + ' · field of view';
+    ctx.font = '600 10px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tx = c[0] + Math.cos(dir) * (reach + 14), ty = c[1] - Math.sin(dir) * (reach + 14), w = ctx.measureText(text).width + 8;
+    ctx.fillStyle = 'rgba(16,18,16,.82)'; ctx.fillRect(tx - w / 2, ty - 8, w, 16); ctx.fillStyle = '#ffd666'; ctx.fillText(text, tx, ty + 0.5);
+    ctx.restore();
   }
   _tractor(ctx, p, id, V) {
     const s = this.cam.scale, c = this.toScreen(p.x, p.y), color = this.store.fleetColor(id);
@@ -495,7 +585,7 @@ export class MapView {
     if (!L) { ctx.fillStyle = '#101210'; ctx.fillRect(0, 0, this.w, this.h); return; }
     if (this.cam.follow) {
       const p = this.store.pose(this.cam.follow);
-      if (p) { this.cam.x = p.x; this.cam.y = p.y; } else { this.cam.follow = null; this.cam.preset = 'whole_farm'; this._fit(L.bounds, 0.06); this._changed(); }
+      if (p) { this.cam.x = p.x; this.cam.y = p.y; } else { this.cam.follow = null; this.onboard = null; this.cam.preset = 'whole_farm'; this._fit(L.bounds, 0.06); this._changed(); }
     }
     this._drawStatic();
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(this._static, 0, 0); ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -533,8 +623,10 @@ export class MapView {
     for (const id of ids) {
       const p = this.store.pose(id); if (!p) continue;
       if (sel && sel.type === 'tractor' && sel.id === id) { const c = this.toScreen(p.x, p.y); ctx.beginPath(); ctx.arc(c[0], c[1], Math.max(16, V.length_m * s) * 0.62 + 10, 0, 6.283); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke(); }
+      if (p.trailer && p.trailer.attached) this._trailer(ctx, p, id);
       this._tractor(ctx, p, id, V);
     }
+    if (this.onboard) this._frustum(ctx);
     // scale bar and north arrow
     const metres = [1, 2, 5, 10, 20, 50, 100, 200].find(m => m * s >= 60) || 200, bw = metres * s;
     ctx.fillStyle = 'rgba(16,18,16,.72)'; ctx.fillRect(10, this.h - 30, bw + 16, 22);

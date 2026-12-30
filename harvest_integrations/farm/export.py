@@ -30,7 +30,8 @@ from . import assets as asset_lib
 from . import inventory
 from .conventions import FRAME
 from .meshes import Mesh
-from .vehicle import IMPLEMENTS, VEHICLE
+from . import sensors as sensor_manifest
+from .vehicle import IMPLEMENTS, TRAILER, VEHICLE
 
 ASSET_SCHEMA = "harvest-farm-assets/1"
 ASSET_DIR = Path(__file__).resolve().parent / "assets"
@@ -371,6 +372,8 @@ def build_manifest(meshes: Dict[str, Mesh], fingerprint: str, glb_bytes: int) ->
         "vehicle": {**VEHICLE, "wheels": [{"id": w[0], "pos": [w[1], w[2], w[3]]}
                                           for w in asset_lib.wheel_positions()]},
         "implements": IMPLEMENTS,
+        "trailer": TRAILER,
+        "sensors": sensor_manifest.manifest(),
         "provenance": asset_lib.PROVENANCE,
     }
 

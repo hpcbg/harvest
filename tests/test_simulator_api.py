@@ -116,7 +116,7 @@ class TestStatus(ApiCase):
         self.assertEqual(doc["control"], {"configured": True, "reachable": True,
                                           "reason": None, "message": None})
         self.assertEqual((doc["role"], doc["can_control"]), ("local_operator", True))
-        self.assertEqual(doc["actions"], ["start"])
+        self.assertEqual(doc["actions"], ["start", "recheck"])
         self.assertEqual(doc["simulator"]["process"], "stopped")
         self.assertIn("preview", doc)
         self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
@@ -309,7 +309,7 @@ class TestViewersAndSignIn(ApiCase):
         session = cookie.split(";")[0]
         doc = self.status({"Cookie": session})
         self.assertEqual((doc["role"], doc["can_control"]), ("operator", True))
-        self.assertEqual(doc["actions"], ["start"])
+        self.assertEqual(doc["actions"], ["start", "recheck"])
         self.assertFalse(doc["sign_in_available"])
         good = {**headers, "Cookie": session, "X-HARVEST-CSRF": doc["csrf"]}
         self.assertEqual(self.post("start", {}, headers=good)[0], 202)

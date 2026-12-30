@@ -67,6 +67,9 @@ _PIVOT_DEG = 20.0               # beyond this, turn on the spot before driving
 #: nothing.
 _MIN_TURN_RADIUS_M = 15.0
 _CREEP_MPS = 0.6                # never crawl slower than this while driving
+_TOW_YAW_GAIN = 0.12            # trim added per control step per deg/s of yaw-rate error
+_TOW_YAW_TRIM_DPS = 170.0       # bound of that trim (a wheel differential, not a turn rate)
+_TOW_TURN_RADIUS_M = 4.0        # farm/vehicle.py TRAILER["min_turn_radius_m"]
 
 
 class RobotModelError(RuntimeError):
@@ -636,6 +639,8 @@ class TractorRobot:
         self._pose = (0.0, 0.0)
         self._heading_deg = 0.0
         self._speed_mps = 0.0
+        self._yaw_rate_dps: Optional[float] = None
+        self._yaw_correction_dps = 0.0
         self._spawn = (0.0, 0.0)
         self.last_command = DriveCommand()
         self.attach_error = ""
@@ -736,9 +741,10 @@ class TractorRobot:
             quat = orientations.numpy()[0]
             self._pose = (float(pos[0]), float(pos[1]))
             self._heading_deg = _yaw_from_quat(*[float(q) for q in quat])
-            linear, _ = self.articulation.get_velocities()
+            linear, angular = self.articulation.get_velocities()
             vel = linear.numpy()[0]
             self._speed_mps = float(math.hypot(float(vel[0]), float(vel[1])))
+            self._yaw_rate_dps = math.degrees(float(angular.numpy()[0][2]))
         except Exception as exc:                     # noqa: BLE001
             self.attach_error = f"pose read failed: {type(exc).__name__}: {exc}"
 
@@ -754,9 +760,16 @@ class TractorRobot:
     def speed_mps(self) -> float:
         return self._speed_mps
 
+    @property
+    def yaw_rate_dps(self) -> Optional[float]:
+        """Measured yaw rate of the chassis (deg/s, counter-clockwise positive)."""
+        return self._yaw_rate_dps
+
     # -- control ------------------------------------------------------------
     def drive_towards(self, target: Optional[Tuple[float, float]], *,
-                      arrival_radius_m: float, speed_mps: float) -> DriveCommand:
+                      arrival_radius_m: float, speed_mps: float,
+                      towing: bool = False, pivot_only: bool = False,
+                      yaw_guard: Optional[Any] = None) -> DriveCommand:
         """Steer toward ``target``; brake inside ``arrival_radius_m``.
 
         Deliberately simple closed-loop steering, and simple is the right
@@ -765,6 +778,8 @@ class TractorRobot:
         close it is, stop when arrived.  Path planning belongs upstream of
         Isaac if HARVEST ever needs it, not here.
         """
+        if not towing:
+            self._yaw_correction_dps = 0.0
         if target is None:
             self.last_command = DriveCommand(0.0, 0.0, "no target")
             return self._apply(self.last_command)
@@ -800,7 +815,31 @@ class TractorRobot:
         # omega * R -- which made a 5-degree heading error clamp the tractor to
         # 0.55 m/s and crawl across an 800 m farm.  v >= omega * R is a lower
         # bound on speed, not an upper one.)
-        if abs(error) > _PIVOT_DEG:
+        if towing:
+            # WITH A TRAILER ON THE HITCH THERE IS NO TURNING ON THE SPOT: the
+            # drawbar would fold.  Always roll forwards, slowly when misaligned,
+            # and bound the yaw by the tow path's turning radius instead of the
+            # (much wider) high-speed one -- at towing speed a skid-steer can
+            # hold it.
+            alignment = max(0.0, math.cos(math.radians(error)))
+            approach = min(1.0, distance / 6.0 + 0.25)
+            speed = max(_CREEP_MPS, min(top, top * alignment * approach))
+            feasible_yaw = min(self.model.max_yaw_rate_dps,
+                               math.degrees(speed / (0.7 * _TOW_TURN_RADIUS_M)))
+            yaw_rate = max(-feasible_yaw, min(feasible_yaw, wanted_yaw))
+            if yaw_guard is not None:                    # the hitch-angle bound
+                yaw_rate = yaw_guard(yaw_rate, self._speed_mps)
+            # CLOSED LOOP ON THE MEASURED YAW RATE.  At towing speed the tyres
+            # scrub so hard that the open-loop wheel differential produced
+            # almost no rotation (measured: 12 deg/s asked, 0.2 deg/s delivered,
+            # and the pair drove straight off the farm).
+            error_dps = yaw_rate - (self._yaw_rate_dps or 0.0)
+            self._yaw_correction_dps = max(-_TOW_YAW_TRIM_DPS, min(
+                _TOW_YAW_TRIM_DPS, self._yaw_correction_dps + _TOW_YAW_GAIN * error_dps))
+            command = DriveCommand(speed, yaw_rate + self._yaw_correction_dps, "towing")
+        elif pivot_only or abs(error) > _PIVOT_DEG:
+            if pivot_only and abs(error) <= 1.5:
+                wanted_yaw = 0.0
             yaw_rate = max(-self.model.max_yaw_rate_dps,
                            min(self.model.max_yaw_rate_dps, wanted_yaw))
             command = DriveCommand(0.0, yaw_rate, "turning")

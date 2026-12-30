@@ -31,7 +31,7 @@ class StoppedStackTests(unittest.TestCase):
     def test_opens_stopped_with_the_clock_held_and_reading_starts_nothing(self):
         first = self.stack.status()
         self.assertEqual(first["simulator"]["process"], "stopped")
-        self.assertEqual(first["actions"], ["start"])
+        self.assertEqual(first["actions"], ["start", "recheck"])
         self.assertTrue(first["tasks"]["held"])
         clock = self.stack.get("/api/tasks")["clock"]
         for _ in range(4):                                  # refreshes, other tabs, polling
@@ -133,7 +133,7 @@ class SessionTests(unittest.TestCase):
         stopped = self.stack.wait(lambda: (lambda d: d if d["simulator"]["process"] == "stopped"
                                            and d["tasks"]["held"] else None)(self.stack.status()),
                                   15, "stopped with the clock held")
-        self.assertEqual(stopped["actions"], ["start"])
+        self.assertEqual(stopped["actions"], ["start", "recheck"])
         self.assertTrue(stopped["tasks"]["held"])
         self.assertFalse(self.stack.state().get("entities"))
 

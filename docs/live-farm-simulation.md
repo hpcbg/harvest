@@ -32,6 +32,7 @@ restarts the day inside the running session.
 | ![Stopped preview, Browser 3D](media/live-farm/stopped-preview-browser3d.jpg) Stopped preview (Browser 3D, off-grid profile) | ![ZETRABOT model](media/live-farm/zetrabot-closeup-browser3d.jpg) ZETRABOT-inspired model with a mower, Lightweight CPU session |
 | ![Kiwi row](media/live-farm/kiwi-row-browser3d.jpg) Orchard-row view | ![Depot](media/live-farm/depot-browser3d.jpg) Charging depot |
 | ![Farm map](media/live-farm/farm-map.jpg) Farm map (no WebGL needed) | ![Isaac Sim](media/live-farm/isaac-whole-farm.jpg) The same farm in the real Isaac Sim camera |
+| ![MuJoCo session](media/live-farm/mujoco-session-browser3d.jpg) MuJoCo CPU day, Browser 3D | ![Agrivoltaics](media/live-farm/agrivoltaics-browser3d.jpg) Agrivoltaics study profile, Lightweight CPU, Browser 3D |
 | ![Isaac row](media/live-farm/isaac-kiwi-row.jpg) Isaac Sim, orchard-row preset | ![Isaac vehicle](media/live-farm/isaac-zetrabot.jpg) Isaac Sim, follow view |
 
 These are screenshots of real sessions on the development machine (the Isaac ones
@@ -44,11 +45,11 @@ captures: [map](media/live-farm/mobile-farm-map.jpg),
 | | Lightweight CPU | MuJoCo CPU | Isaac Sim |
 |---|---|---|---|
 | Shown as | Kinematic simulation | CPU rigid-body physics | PhysX vehicle physics, RTX camera |
-| Needs | nothing beyond `requirements.txt` | `requirements-mujoco.txt` (headless, no OpenGL) | NVIDIA GPU, Isaac Sim 6, the ROS 2 bridge container |
+| Needs | nothing beyond `requirements.txt` | one-time `./scripts/setup_mujoco.sh` (headless, no OpenGL) | NVIDIA GPU, Isaac Sim 6, the ROS 2 bridge container |
 | Motion | positions advanced along planned routes at a set speed | rigid chassis on four driven wheels; contact with ground and obstacles | PhysX wheeled vehicle driven by the same goals |
 | What HARVEST sets | the pose (it is kinematic, and says so) | bounded wheel-velocity commands only | drive commands; routes from the shared planner |
 | What is read back | — | position, heading, velocity, contacts | pose, speed, docking, from PhysX |
-| Blocked route | cannot happen (no collision) | tractor stays blocked; the task cannot complete | tractor stops; the task does not complete (no "blocked" flag yet) |
+| Blocked route | stops when the planner finds no way (trailer clearance, goal off the tracks); it does not simulate contact | tractor stays blocked; the task cannot complete | tractor stops with a reason while towing; without a trailer it stops but has no `blocked` flag yet; the task does not complete either way |
 | Views | Browser 3D, Farm map | Browser 3D, Farm map | Browser 3D, Farm map, Isaac camera |
 
 **Automatic** prefers Isaac Sim, then MuJoCo, then Lightweight, using cheap
@@ -64,6 +65,31 @@ is accepted only from the engine and launch of the current session, in order.
 Reports from a stopped, superseded or different engine are refused and counted
 (`refused` in `/api/simulator/state`); a failed session is suspended rather than
 continued on a clock.
+
+### Setting up MuJoCo
+
+```bash
+./scripts/setup_mujoco.sh              # once; creates or reuses .venv-mujoco in the project
+./scripts/setup_mujoco.sh --check      # diagnose only
+./scripts/setup_mujoco.sh --recreate   # rebuild that environment (only one this script made)
+python3 -m harvest_integrations.control mujoco-check    # the same diagnosis, on its own
+```
+
+The setup installs `requirements-mujoco.txt` there and then imports MuJoCo,
+compiles a model, steps it and runs the real HARVEST worker. Nothing is installed
+system-wide, and never from a browser request.
+
+The interpreter is looked for on the **host**, in this order: `HARVEST_MUJOCO_PYTHON`,
+`.venv-mujoco`, `.venv`, the interpreter running the controller. The first that passes
+is used for both the check and the worker. A wrong `HARVEST_MUJOCO_PYTHON` is an error,
+not a reason to try the next one.
+
+The page distinguishes a bad interpreter, missing permission, a timeout, MuJoCo or one
+of its dependencies not installed, an unsupported version, a native library that does
+not load and a failed physics step. Results are cached, so status polling runs no
+checks; **Recheck availability** (operators, only while stopped) refreshes them without
+starting anything. The controller keeps the environment variables it was started with:
+after changing one, run `./run_harvest_dashboard.sh stop` and launch again.
 
 ### MuJoCo approximations
 
@@ -97,8 +123,13 @@ cutting, pruning or harvesting process is simulated in any engine.
 | Isaac camera | Isaac Sim's RTX camera, relayed as MJPEG | **shared**: one camera, every viewer sees it; pause, snapshot and fullscreen are local |
 
 The label on the picture names both, e.g. *View: Farm map · Engine: MuJoCo CPU*.
-Switching views keeps the mission, the selection and the session. Recorded
-examples stay in their own panel marked *RECORDING · NOT THE FARM RUNNING NOW*.
+Switching views keeps the mission, the selection and the session.
+
+Live Farm shows no recording and no example image. Without a GPU, Isaac Sim or
+WebGL the supported fallback is the **Lightweight CPU** engine with the
+**Farm map**; while stopped, the picture area shows a preview of the configured
+plantation. If no engine can start, the page states the cause the controller
+reported instead of substituting a picture.
 
 ### Controls
 
@@ -119,6 +150,14 @@ accounted for), the target is clamped to the farm plus 15 m, and each gesture is
 sent as bounded `pan` / `focus` commands through the same validated camera
 pipeline and applied on the Kit thread. Only operators can move the shared
 camera.
+
+**Onboard cameras** look through fixed mounts on a tractor, in Browser 3D or as a
+native Isaac capture; the towed bin trailer articulates in every engine and view. See
+[onboard-cameras-and-datasets.md](onboard-cameras-and-datasets.md).
+
+The **battery** percentage comes from the farm's device simulation, which changes it
+only while a tractor charges or supplies power. Driving and field work draw nothing
+from it, so a constant value during a drive is expected, and is not a measurement.
 
 ## Farm profiles
 
@@ -225,6 +264,10 @@ the shared inventory.
 * `GET /api/simulator/state` — time-stamped dynamic state with a sequence number.
 * `POST /api/simulator/camera` — adds `{"pan": [dx, dy]}` (ground metres) and
   `{"focus": [x, y]}`, and the `orchard_row` preset.
+* `POST /api/simulator/recheck` — `{}`; operators, only while stopped.
+* `POST /api/simulator/onboard` — `{"session_id", "tractor", "mount"}` or
+  `{"session_id", "release": true}`; operators, Isaac sessions only.
+  `GET /api/simulator/onboard` and `…/onboard.jpg` read the newest frame.
 
 Loopback binding by default, operator sign-in for remote access, CSRF checks,
 the private controller socket and process-ownership checks are unchanged. Engine
@@ -237,13 +280,33 @@ adopts it. Stop it where it was started; Start returns when it exits. This is
 shown differently from an unreachable controller ("Simulation control is
 unavailable").
 
+## Removed / deprecated
+
+The **Recorded example** panel (a GIF with Play / Stop), the *EXAMPLE IMAGE*
+still behind the start and failure cards, and the "See a recorded example"
+buttons were removed from Live Farm. With them went:
+
+- `GET /media/isaac-sim-task-cycle.gif` and `GET /media/isaac-sim-farm-overview.jpg`
+  — now `404`, like any unknown path. The dashboard was their only consumer.
+- the `recorded_example` object (`available`, `animation_path`, `still_path`)
+  in `GET /api/visualization`. It was never part of the documented response
+  (see [integrations.md](integrations.md)) and only the dashboard read it, so
+  it was removed without a deprecation period; a client that read it should
+  treat a missing key as "not available". The schema id stays
+  `harvest-visualization/1.0`; every documented field is unchanged.
+
+The image files themselves remain in `images/` for the README. Telemetry
+replay, the Snapshot button and dataset export are unrelated and unchanged.
+
 ## Troubleshooting
 
 | Symptom | Cause / what to do |
 |---|---|
 | Automatic chose Lightweight CPU | The line under the selector says why (no GPU, Isaac Sim not found, MuJoCo not installed). |
-| MuJoCo is "unavailable here" | `pip install -r requirements-mujoco.txt` into `.venv`, or set `HARVEST_MUJOCO_PYTHON`. |
+| MuJoCo is "unavailable here" | The page gives the reason. Usually: `./scripts/setup_mujoco.sh`, then **Recheck availability**. |
+| A tractor with the trailer stops | The selection card gives the reason, for example no clearance or a turn too tight for the pair. The task stays open. |
 | Start is disabled | The chosen engine cannot run here; choose another or Automatic. |
+| No engine can start | Choose Lightweight CPU (it needs no GPU, Isaac Sim or MuJoCo). If that fails too, the card gives the actual cause and Diagnostics has the detail; no recording is shown in its place. |
 | Farm map instead of Browser 3D | WebGL is unavailable or was lost; the note on the view says so. The map shows the same live farm. |
 | Isaac shows a plain field | The Isaac log line `farm: …` gives the reason (profile unknown, or the scene does not match the layout). |
 | Clock stays held ~15 s after Start | Normal: the device simulator is recreated for a clean farm day before tasks may advance. |

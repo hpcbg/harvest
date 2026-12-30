@@ -540,12 +540,24 @@ class LiveTaskService:
                     # Strong emphasis only for the few tasks that matter now --
                     # a field of eighty equally-bright markers is unreadable.
                     "emphasis": state in ("assigned", "active"),
+                    # Which implement the profile gives this task (an id from
+                    # farm/vehicle.py IMPLEMENTS, or None).  A towed one makes
+                    # the simulator couple a trailer; nothing else depends on it.
+                    "implement": self._implement_of(task.task_id),
                 }
             assignments = {
                 tid: tr.current_task_id
                 for tid, tr in self._tractors.items() if tr.current_task_id}
             return {"tasks": tasks, "assignments": assignments,
                     "work_radius_m": self.work_radius_m}
+
+    def _implement_of(self, task_id: str) -> Optional[str]:
+        table = getattr(self, "_implements", None)
+        if table is None:
+            table = self._implements = {
+                str(t.get("id")): (str(t["implement"]) if t.get("implement") else None)
+                for t in (self._raw.get("tasks") or []) if isinstance(t, dict)}
+        return table.get(str(task_id))
 
     def _visualisation_order(self) -> List[Any]:
         """Active work first, then what is coming, then history."""

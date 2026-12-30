@@ -219,7 +219,7 @@ class SimulatorBrowserTest(unittest.TestCase):
             "document.getElementById('lv-fvflag').textContent.includes('Preview')")
         self.assertEqual(self.text("#lv-fvflag"), "Preview · simulation stopped")
         self.assertTrue(self.page.is_visible("#lv-fvflag"))
-        self.assertFalse(self.page.is_visible("#lv-exflag"))
+        self.assertEqual(self.js("document.querySelectorAll('#lv-exflag,#lv-example,#lv-rec,[id^=lv-rec-]').length"), 0)
         self.assertFalse(self.page.is_visible("#lv-img"))
         self.assertIn("Isaac Sim", self.text("#lv-why"))       # what would run, before launch
         self.assertFalse(self.page.is_visible("#lv-cam"))
@@ -285,7 +285,7 @@ class SimulatorBrowserTest(unittest.TestCase):
         self.assertNotIn("%", text, "no invented percentages")
         self.live()                                         # the real feed, by itself
         self.assertTrue(self.page.is_visible("#lv-cam"))
-        self.assertFalse(self.page.is_visible("#lv-exflag"))
+        self.assertEqual(self.js("document.querySelectorAll('#lv-exflag,#lv-example,#lv-rec,[id^=lv-rec-]').length"), 0)
         self.assertTrue(self.page.is_visible("#lv-fxflag"))  # ...and labelled as the fixture
         self.assertEqual(self.writes(), [START])
         self.assertEqual(self.launches(), 1)
@@ -358,6 +358,42 @@ class SimulatorBrowserTest(unittest.TestCase):
         self.assertEqual(self.launches(), 0)
         self.page.click("#vtab-ops")                        # the page stays usable
         self.assertTrue(self.page.is_visible("#ops-main"))
+
+    def test_no_recording_is_requested_stopped_failed_gpu_free_or_reconnecting(self):
+        # The recorded clip and the example still are gone: whatever state Live
+        # Farm is in, the page asks for no /media/ file and no GIF.
+        def recordings():
+            return [u for _m, _p, _d, u in self.requests
+                    if "/media/" in u or ".gif" in u.lower() or "isaac-sim-" in u]
+        self.open()                                         # stopped
+        self.kind("sim-stopped")
+        self.page.wait_for_timeout(1500)
+        self.assertEqual(recordings(), [])
+        self.sim_env["FAKE_SIM_EXIT"] = "3"                 # a start that fails
+        self.page.click("#lv-start")
+        self.kind("sim-failed")
+        self.page.wait_for_timeout(1500)
+        self.assertEqual(recordings(), [])
+        self.assertNotIn("recorded example", self.page.inner_text("#live-main").lower())
+        self.page.reload()                                  # reload in the failed state
+        self.kind("sim-failed")
+        self.page.wait_for_timeout(1500)
+        self.assertEqual(recordings(), [])
+        self.gpu = False                                    # GPU-free host, second tab
+        second = self.open(page=self.new_page())
+        second.wait_for_function("!!SIM.doc")
+        second.wait_for_timeout(1500)
+        second.close()
+        self.assertEqual(recordings(), [])
+        self.gpu = True
+        del self.sim_env["FAKE_SIM_EXIT"]                   # a good start, then reconnection
+        self.page.click("#lv-start")
+        self.live()
+        self.page.reload()
+        self.live()
+        self.assertEqual(recordings(), [])
+        self.assertTrue(self.requests, "requests were recorded")
+        self.assertEqual(self.js("document.querySelectorAll('[id^=lv-rec],#lv-example,#lv-exflag').length"), 0)
 
     def test_crash_offers_start_again_and_only_a_click_restarts(self):
         self.sim_env["FAKE_SIM_CRASH_AFTER_S"] = "2.5"

@@ -24,8 +24,21 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from harvest_integrations.farm import trailer as trailer_model
+from harvest_integrations.farm.vehicle import IMPLEMENTS, TRAILER
+
 from .contract import (DEFAULT_DOCK_RADIUS_M, DEFAULT_SPEED_MPS, activity,
                        physical_state)
+
+
+def towed(implement: Optional[str]) -> bool:
+    """True for an implement that hangs on the tow pin and articulates."""
+    return bool(implement) and (IMPLEMENTS.get(str(implement)) or {}).get("mount") == "towed"
+
+
+#: Steps a tractor may stand still short of its goal before it is reported as
+#: blocked ("goal_out_of_reach"): two seconds at the engines' 30 Hz.
+STALL_STEPS = 60
 
 
 @dataclass
@@ -63,6 +76,21 @@ class SimEntity:
     route_reason: Optional[str] = None
     speed_mps: float = 0.0
     travelled_m: float = 0.0
+    yaw_rate_dps: Optional[float] = 0.0          # None: undefined this step
+    # ---- the implement of the current task (farm/vehicle.py IMPLEMENTS) ------
+    implement: Optional[str] = None
+    #: "none" (nothing towed), "aligning" (turning to face the route before
+    #: coupling) or "attached".
+    tow_state: str = "none"
+    trailer: Optional[Any] = None                # farm.trailer.TrailerState
+    tow_path: Optional[List[List[float]]] = None  # [[x, y, heading_deg], ...]
+    tow_plan: Optional[Dict[str, Any]] = None    # what the path was checked for
+    blocked: bool = False
+    blocked_reason: Optional[str] = None
+    #: Steps spent standing still short of the goal, and the goal it was for.
+    stalled_steps: int = 0
+    stalled_goal: Optional[Tuple[float, float]] = None
+    state_ts: float = 0.0                        # when this state was computed
 
 
 class FieldKinematics:
@@ -70,7 +98,13 @@ class FieldKinematics:
 
     def __init__(self, speed_mps: float = DEFAULT_SPEED_MPS,
                  dock_radius_m: float = DEFAULT_DOCK_RADIUS_M,
-                 router: Optional[Callable[[List[float], List[float]], Dict[str, Any]]] = None):
+                 router: Optional[Callable[[List[float], List[float]], Dict[str, Any]]] = None,
+                 tow: Optional[Dict[str, Any]] = None):
+        #: Towing support, when the engine can plan for it:
+        #: ``{"shapes": [collision shapes], "plan": f(start, goal, clearance_m)}``
+        #: (``clearance_m`` 0 = the normal route map).  Without it a towed
+        #: implement is reported as not coupled -- never faked.
+        self.tow = tow
         self.speed_mps = speed_mps
         self.dock_radius_m = dock_radius_m
         #: ``router(start, goal) -> {"ok", "points", ...}`` (farm.routes.RouteMap.plan).
@@ -100,6 +134,12 @@ class FieldKinematics:
             ent.charging = bool(goal.get("charging"))
             ent.extras["soc_pct"] = goal.get("soc_pct")
             ent.activity_kind = str(goal.get("activity") or "idle")
+            implement = goal.get("implement") if ent.activity_kind == "task" else None
+            if implement != ent.implement:
+                # The implement belongs to the task.  Uncoupling is immediate
+                # (fetching and returning a trailer is not simulated).
+                ent.implement = implement
+                self._uncouple(ent)
             task_id = goal.get("task_id")
             if task_id != ent.task_id:
                 # A new assignment (or none): the stopwatch restarts.  Driven
@@ -153,17 +193,136 @@ class FieldKinematics:
     # -- physics --------------------------------------------------------------
     def step(self, dt_s: float) -> None:
         self.sim_time_s += max(0.0, dt_s)
+        now = time.time()
         for ent in self.entities.values():
             if ent.kind != "tractor":
                 continue
+            before = ent.heading_deg
             self._advance_motion(ent, dt_s)
+            if dt_s > 1e-9:
+                rate = ((ent.heading_deg - before + 180.0) % 360.0 - 180.0) / dt_s
+                # A kinematic corner turns the heading at once: that is not a
+                # yaw rate anything could have, so it is reported as missing.
+                ent.yaw_rate_dps = rate if abs(rate) <= 360.0 else None
+            self.advance_trailer(ent)
+            ent.state_ts = now
             self._advance_work(ent)
+
+    # -- towing ---------------------------------------------------------------
+    def _uncouple(self, ent: SimEntity) -> None:
+        ent.tow_state, ent.trailer, ent.tow_path, ent.tow_plan = "none", None, None, None
+        if ent.blocked_reason and ent.blocked_reason.startswith("trailer_"):
+            ent.blocked, ent.blocked_reason = False, None
+            ent.route, ent.route_goal = None, None            # plan again, untowed
+
+    def advance_trailer(self, ent: SimEntity) -> None:
+        """Carry the coupled trailer to the tractor's new pose: once per step,
+        from the pose this step produced (the constrained single-axle model)."""
+        if ent.tow_state != "attached" or ent.trailer is None:
+            return
+        trailer_model.step(ent.trailer, ent.pose, ent.heading_deg)
+        if ent.trailer.at_limit and not ent.blocked:
+            # Folded to the limit: stop, say so, and never count it as arrived.
+            ent.blocked, ent.blocked_reason = True, "trailer_jackknife"
+            ent.moving, ent.speed_mps = False, 0.0
+
+    def _couple(self, ent: SimEntity) -> bool:
+        """Face the first leg of the route, couple the trailer and plan a path
+        the pair can drive.  Returns False when the tractor has to stay put."""
+        shapes = self.tow["shapes"]
+        route = self.tow["plan"](list(ent.pose), list(ent.target), 0.0)
+        ent.route_goal = list(ent.target)
+        points = route.get("points") or [list(ent.pose)]
+        if ent.tow_state != "attached":
+            # Not coupled yet, so the tractor may still turn where it stands
+            # (kinematic: at once, like every corner of this engine).
+            if len(points) > 1 and math.hypot(points[1][0] - points[0][0],
+                                              points[1][1] - points[0][1]) > 1e-6:
+                ent.heading_deg = math.degrees(math.atan2(points[1][1] - points[0][1],
+                                                          points[1][0] - points[0][0]))
+            gap, _who = trailer_model.clearance(trailer_model.footprint_circles(
+                ent.pose, ent.heading_deg, ent.heading_deg), shapes)
+            if gap < 0.0:
+                ent.tow_state = "aligning"
+                return self._tow_blocked(ent, "trailer_no_room_to_couple", points)
+            ent.trailer = trailer_model.attach(ent.pose, ent.heading_deg)
+            ent.tow_state = "attached"
+        path, used = trailer_model.plan_with_replans(
+            lambda clearance: self.tow["plan"](list(ent.pose), list(ent.target), clearance),
+            ent.heading_deg, shapes=shapes, goal=list(ent.target),
+            arrive_radius_m=ent.work_radius_m if ent.activity_kind == "task" else 0.0,
+            pose=list(ent.pose),
+            plan_from=lambda start, clearance: self.tow["plan"](
+                list(start), list(ent.target), clearance))
+        ent.tow_plan = path.summary()
+        if not path.ok:
+            return self._tow_blocked(ent, path.reason or "trailer_turn_too_tight",
+                                     (used.get("points") or points))
+        ent.tow_path = path.points
+        ent.route = [[p[0], p[1]] for p in path.points]
+        ent.route_index, ent.route_ok, ent.route_reason = 1, True, None
+        ent.blocked, ent.blocked_reason = False, None
+        return True
+
+    def _tow_blocked(self, ent: SimEntity, reason: str, points: List[List[float]]) -> bool:
+        ent.blocked, ent.blocked_reason = True, reason
+        ent.route_ok, ent.route_reason = False, trailer_model.REASONS.get(reason, reason)
+        ent.route = [list(p[:2]) for p in points]
+        ent.route_index, ent.tow_path = 1, None
+        ent.moving, ent.speed_mps = False, 0.0
+        return False
+
+    def _follow_tow(self, ent: SimEntity, dt_s: float) -> None:
+        """Drive the checked tow path: arcs no tighter than the trailer allows,
+        the heading turning continuously along them (nothing pivots)."""
+        if ent.route_goal != ent.target or (ent.tow_path is None and not ent.blocked):
+            if not self._couple(ent):
+                return
+        if ent.blocked or ent.tow_path is None:
+            ent.moving, ent.speed_mps = False, 0.0
+            return
+        path = ent.tow_path
+        arrival = ent.work_radius_m if ent.activity_kind == "task" else 0.0
+        dist_goal = math.hypot(ent.target[0] - ent.pose[0], ent.target[1] - ent.pose[1])
+        if ent.route_index >= len(path) or (
+                arrival > 0.0 and dist_goal <= arrival and self.route_remaining(ent) <= arrival):
+            ent.moving, ent.speed_mps = False, 0.0
+            return
+        budget = min(self.speed_mps, float(TRAILER["tow_speed_mps"])) * dt_s
+        moved = 0.0
+        while budget > 1e-9 and ent.route_index < len(path):
+            a, b = path[ent.route_index - 1], path[ent.route_index]
+            dx, dy = b[0] - ent.pose[0], b[1] - ent.pose[1]
+            seg = math.hypot(dx, dy)
+            if seg <= 1e-6:
+                ent.route_index += 1
+                continue
+            step = min(budget, seg)
+            ent.pose[0] += dx / seg * step
+            ent.pose[1] += dy / seg * step
+            # heading: blended between the two samples the tractor is between
+            whole = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+            k = 1.0 - (seg - step) / whole
+            ent.heading_deg = a[2] + ((b[2] - a[2] + 180.0) % 360.0 - 180.0) * max(0.0, min(1.0, k))
+            moved += step
+            budget -= step
+            if step >= seg - 1e-9:
+                ent.route_index += 1
+            if arrival > 0.0 and self.route_remaining(ent) <= arrival and math.hypot(
+                    ent.target[0] - ent.pose[0], ent.target[1] - ent.pose[1]) <= arrival:
+                break
+        ent.travelled_m += moved
+        ent.speed_mps = moved / dt_s if dt_s > 1e-9 else 0.0
+        ent.moving = moved > 1e-6
 
     def _advance_motion(self, ent: SimEntity, dt_s: float) -> None:
         if not ent.target:
             ent.moving = False
             ent.speed_mps = 0.0
             ent.route, ent.route_goal = None, None
+            return
+        if self.tow is not None and towed(ent.implement):
+            self._follow_tow(ent, dt_s)
             return
         if self.router is not None:
             self._follow_route(ent, dt_s)
@@ -257,7 +416,30 @@ class FieldKinematics:
         if ent.activity_kind != "task" or not ent.task_id or not ent.target:
             ent.at_task = False
             return
+        goal = (float(ent.target[0]), float(ent.target[1]))
+        if ent.stalled_goal != goal:
+            # A new goal: whatever stopped the last one no longer applies.
+            ent.stalled_goal, ent.stalled_steps = goal, 0
+            if ent.blocked_reason == "goal_out_of_reach":
+                ent.blocked, ent.blocked_reason = False, None
+        if ent.blocked:
+            # Stopped short and saying why: that is not arriving, and the work
+            # stopwatch does not run -- a blocked task is never completed.
+            ent.at_task = False
+            return
         dist = math.hypot(ent.target[0] - ent.pose[0], ent.target[1] - ent.pose[1])
+        # The route ended outside the work radius (the goal is inside an
+        # obstacle, or beyond what the route network reaches): standing there
+        # is not arriving.  Say so instead of waiting silently for ever.
+        waiting = ent.tow_state == "aligning"
+        if dist > ent.work_radius_m and not ent.moving and not waiting:
+            ent.stalled_steps += 1
+            if ent.stalled_steps >= STALL_STEPS:
+                ent.blocked, ent.blocked_reason = True, "goal_out_of_reach"
+                ent.at_task = False
+                return
+        else:
+            ent.stalled_steps = 0
         if ent.start_distance_m is None:
             ent.start_distance_m = max(dist, ent.work_radius_m)
         span = max(1e-6, ent.start_distance_m - ent.work_radius_m)
@@ -321,12 +503,34 @@ class FieldKinematics:
                     "transit_progress_pct": round(ent.transit_progress_pct, 1),
                     "task_progress_pct": round(ent.task_progress_pct, 1),
                     "task_complete": ent.task_complete,
+                    # ---- harvest-sim/1.2 (additive) --------------------------
+                    "yaw_rate_dps": (None if ent.yaw_rate_dps is None
+                                     else round(ent.yaw_rate_dps, 2)),
+                    "implement": ent.implement,
+                    "blocked": ent.blocked,
+                    "blocked_reason": ent.blocked_reason,
+                    "state_ts": round(ent.state_ts, 3),
+                    "trailer": self.trailer_telemetry(ent),
                 })
             else:
                 row.update({"active": ent.active,
                             "power_kw": round(ent.power_kw, 3)})
             out[ent.id] = row
         return out
+
+    def trailer_telemetry(self, ent: SimEntity) -> Optional[Dict[str, Any]]:
+        """The ``trailer`` block for one tractor (None: nothing towed)."""
+        if not towed(ent.implement):
+            return None
+        if self.tow is None and ent.trailer is None:
+            return trailer_model.telemetry(None, ent.pose, ent.heading_deg, attachment="detached",
+                                           implement=str(ent.implement), timestamp=ent.state_ts,
+                                           reason="towing_not_simulated")
+        attachment = ent.tow_state if ent.tow_state in trailer_model.ATTACH_STATES else "detached"
+        return trailer_model.telemetry(
+            ent.trailer, ent.pose, ent.heading_deg, attachment=attachment,
+            implement=str(ent.implement), timestamp=round(ent.state_ts, 3),
+            reason=ent.blocked_reason if (ent.blocked_reason or "").startswith("trailer_") else None)
 
     def stats(self) -> Dict[str, Any]:
         return {

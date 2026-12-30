@@ -442,10 +442,6 @@
     .lv-stage img{-webkit-user-drag:none}
     .lv-stage.dragging{cursor:grabbing}
     .lv-stage.dragging.panning{cursor:move}
-    /* No picture yet: an example image, always labelled as one, under a card. */
-    .lv-stage img.lv-example{display:none;object-fit:cover;filter:saturate(.55) brightness(.5)}
-    .lv-stage.example:not(.has-image) img.lv-example{display:block}
-    .lv-flag.ex{left:auto;right:10px;top:10px;background:rgba(0,0,0,.78);letter-spacing:.04em}
     .lv-card{background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:var(--rl);padding:16px 20px;max-width:min(520px,94%);box-shadow:0 6px 28px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:9px;align-items:center;position:relative}
     .lv-card .le-t{color:var(--text);font-size:16px}
     .lv-card .le-s{color:var(--text2)}
@@ -496,10 +492,6 @@
     details.lv-more{border:1px solid var(--border);border-radius:var(--r);background:var(--bg3)}
     details.lv-more>summary{cursor:pointer;padding:8px 11px;font-size:11px;font-weight:600;color:var(--text2);user-select:none}
     details.lv-more>div{padding:0 11px 10px;font-size:11px;color:var(--text2);line-height:1.55}
-    .lv-rec{border:2px dashed var(--border2);background:var(--bg3)}
-    .lv-rec .lv-stage{background:#1b1b17}
-    .lv-rec .lv-stage img{display:block}
-    .lv-recbadge{font-size:10px;font-family:var(--mono);font-weight:700;letter-spacing:.06em;padding:3px 9px;border-radius:4px;background:var(--text2);color:var(--bg2)}
     @media(max-width:900px){
       header{flex-wrap:wrap;height:auto;padding:8px 12px;gap:8px}
       .shell{grid-template-rows:auto auto 1fr}
@@ -827,7 +819,14 @@
           <span id="lv-fcam-wrap" style="display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap">
             <label class="lv-lab" for="lv-fcam">Camera</label>
             <select id="lv-fcam" onchange="fvCamSelect(this.value)"></select>
-            <button class="lv-btn" type="button" id="lv-freset" onclick="fvReset()">Reset view</button>
+            <span id="lv-onb-wrap" style="display:none;gap:6px;align-items:center">
+              <label class="sr-only" for="lv-onb-tractor">Onboard camera: tractor</label>
+              <select id="lv-onb-tractor" onchange="fvOnboardPick()"></select>
+              <label class="sr-only" for="lv-onb-mount">Onboard camera: view</label>
+              <select id="lv-onb-mount" onchange="fvOnboardPick()"></select>
+              <button class="lv-btn" type="button" id="lv-onb-native" style="display:none" onclick="fvNativeToggle()"></button>
+            </span>
+            <button class="lv-btn" type="button" id="lv-freset" onclick="fvResetClick()">Reset view</button>
             <button class="lv-btn" type="button" id="lv-ffs" onclick="liveFullscreen(true)">Fullscreen</button>
             <label class="lv-check"><input type="checkbox" id="lv-overlays" checked onchange="fvOverlays(this.checked)"> Tasks and routes</label>
             <label class="lv-check" id="lv-lowcost-wrap"><input type="checkbox" id="lv-lowcost" onchange="fvLowCost(this.checked)"> Low detail</label>
@@ -839,10 +838,8 @@
           <div class="lv-flag fv2" id="lv-fvflag2"></div>
           <div class="fv-tip" id="lv-fvtip"></div>
           <img id="lv-img" alt="Live view of the farm from the simulator's camera">
-          <img id="lv-example" class="lv-example" alt="" aria-hidden="true">
           <div class="lv-flag" id="lv-flag"></div>
           <div class="lv-flag fx" id="lv-fxflag">TEST FIXTURE · not Isaac Sim</div>
-          <div class="lv-flag ex" id="lv-exflag">EXAMPLE IMAGE · not the farm running now</div>
           <div class="lv-empty" id="lv-empty">
             <div class="lv-card">
               <div class="le-t" id="lv-empty-t">Checking the farm camera…</div>
@@ -914,25 +911,6 @@
         </div>
         <div class="lv-day" id="lv-day" role="status"></div>
         <div id="lv-task-body" style="font-size:12px;color:var(--text3)">Loading task data…</div>
-      </section>
-
-      <section class="lv-panel lv-rec" id="lv-rec" aria-labelledby="lv-rec-title" style="display:none">
-        <div class="lv-head">
-          <span class="lv-title" id="lv-rec-title">Recorded example</span>
-          <span class="lv-recbadge">RECORDING · NOT THE FARM RUNNING NOW</span>
-        </div>
-        <p style="font-size:12px;color:var(--text2);line-height:1.55;margin-bottom:10px">
-          A short clip captured earlier from HARVEST's Isaac Sim farm: tractors travel to their
-          assigned zones, work, and the zones turn dark green. It is a fixed recording — it does
-          not follow the current farm, its tasks or the list above.</p>
-        <div class="lv-stage" id="lv-rec-stage" style="max-width:720px">
-          <img id="lv-rec-img" alt="Recorded example of the Isaac Sim farm (still image)">
-        </div>
-        <div class="lv-ctl">
-          <button class="lv-btn" type="button" id="lv-rec-play" onclick="liveRecorded(true)">Play recorded example</button>
-          <button class="lv-btn" type="button" id="lv-rec-stop" onclick="liveRecorded(false)" disabled title="Nothing is playing">Stop</button>
-          <span class="lv-hint" id="lv-rec-hint">Still image. Press play to watch the clip.</span>
-        </div>
       </section>
     </div><!-- /live-main -->
 
@@ -2302,14 +2280,12 @@ function exportRoiCSV(){
      POST /api/simulator/session      {"token":…}        Operator sign-in
    It never touches the Operations controls, results or the ROI run.
 
-   FOUR KINDS OF PICTURE, never blurred together:
+   THREE KINDS OF PICTURE, never blurred together:
      live image       frames from the simulator camera, received just now
-     recorded example a fixed clip, in its own dashed panel, click-to-play
      stand-in         the GPU-free simulator: telemetry only, no camera
      (Operations)     calculated scenario results live on the other tab
    ═══════════════════════════════════════════════════════════════════════ */
 const LIVE_STATUS_MS=2000, LIVE_TASKS_MS=3000, LIVE_BACKOFF_MAX_MS=30000, SIM_STATUS_MS=1000;
-const LIVE_EXAMPLE_STILL='media/isaac-sim-farm-overview.jpg';
 const LIVE_STREAM_MAX_RETRIES=3, LIVE_SNAPSHOT_MS=1000, LIVE_SNAPSHOT_MAX_FAILS=5;
 const LIVE_MAX_PART_BYTES=8*1024*1024, LIVE_CONNECT_TIMEOUT_MS=8000;
 
@@ -2331,7 +2307,7 @@ const LV={on:false,paused:false,suspended:false,epoch:0,
   tasksTimer:null,tasksCtl:null,tasksFails:0,tasksAt:0,tasksDoc:null,fleetDoc:null,tasksErr:'',
   playback:'idle',streamCtl:null,retryTimer:null,snapTimer:null,streamRetries:0,snapFails:0,connectAt:0,
   session:null,blob:null,blobUrl:null,hasImage:false,shownAt:0,frames:0,requests:0,
-  tick:null,kind:'',recPlaying:false,recReady:false};
+  tick:null,kind:''};
 /* Simulator control state.  `doc` is the last /api/simulator/status answer. */
 const SIM={doc:null,fails:0,timer:null,ctl:null,unsupported:false,
   starting:false,startAt:0,startErr:'',confirmDay:false,
@@ -2370,7 +2346,6 @@ function stopLiveFarm(){
   if(FV.view){FV.view.stop();if(FV.view.cancelGesture)FV.view.cancelGesture();}
   liveStopPlayback();
   if(!LV.paused)liveClearImage();    // a frame the visitor froze on purpose is kept
-  liveRecorded(false);
 }
 function liveSuspend(){if(LV.on){LV.suspended=true;stopLiveFarm();}}
 function liveResume(){if(LV.suspended){LV.suspended=false;if(currentView==='live'&&!document.hidden)startLiveFarm();}}
@@ -2581,26 +2556,6 @@ function liveFullscreen(enter){
 }
 document.addEventListener('fullscreenchange',()=>{if(LV.on)liveRender();});
 
-/* ── recorded example: separate panel, click to play, never automatic ── */
-function liveRecorded(play){
-  const img=lvEl('lv-rec-img'),doc=LV.doc,rec=doc&&doc.recorded_example;
-  if(!img||!rec||!rec.available){LV.recPlaying=false;return;}
-  if(play&&!LV.on)return;
-  LV.recPlaying=!!play;
-  if(play){img.src=liveUrl(rec.animation_path)+'?play='+Date.now();img.alt='Recorded example of the Isaac Sim farm (animation playing)';}
-  else if(LV.recReady||play===false){img.src=liveUrl(rec.still_path);img.alt='Recorded example of the Isaac Sim farm (still image)';}
-  lvEl('lv-rec-play').disabled=LV.recPlaying;
-  lvEl('lv-rec-play').title=LV.recPlaying?'The recording is playing':'';
-  lvEl('lv-rec-stop').disabled=!LV.recPlaying;
-  lvEl('lv-rec-stop').title=LV.recPlaying?'':'Nothing is playing';
-  lvEl('lv-rec-hint').textContent=LV.recPlaying?'Playing a recording — this is not the current farm.':'Still image. Press play to watch the clip.';
-}
-function liveShowRecorded(){
-  const panel=lvEl('lv-rec');
-  panel.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
-  lvEl('lv-rec-play').focus({preventScroll:true});
-}
-
 /* ── what to say ── */
 function liveAgo(ms){
   if(ms==null||!isFinite(ms))return 'unknown';
@@ -2676,6 +2631,22 @@ async function simStart(){                       // click: Start simulation / Tr
   }catch(e){SIM.starting=false;SIM.startErr='Could not reach the HARVEST server. Nothing was started.';}
   liveRender();simPoll();
 }
+/* click: Recheck availability.  Asks the host to look again at which engines
+   can run (a bounded check).  Starts nothing and changes no selection. */
+async function simRecheck(){
+  if(FV.rechecking||!simCan('recheck'))return;
+  FV.rechecking=true;FV.recheckNote='';liveRender();
+  try{
+    const {status,json}=await simPost('recheck',{});
+    if(status===200&&json&&json.simulator){
+      simApply(json);FV.sig.opts='';
+      const pick=lvEl('lv-engine').value,c=json.engines&&json.engines.choices.find(e=>e.id===pick);
+      FV.recheckNote='Checked just now'+(c&&c.id!=='auto'?': '+c.label+' is '+(c.available?'available'+(c.version?' ('+c.version+')':''):'still unavailable')+'.':'.');
+    }else FV.recheckNote=(json.refusal&&json.refusal.message)||json.message||'The check could not be run.';
+  }catch(e){FV.recheckNote='Could not reach the HARVEST server. Nothing was checked.';}
+  FV.rechecking=false;liveRender();
+}
+function fvUseLightweight(){FV.touched=true;FV.choice.engine='lightweight';FV.recheckNote='';SIM.startErr='';liveRender();}
 function simAskNewDay(show){SIM.confirmDay=!!show;liveRender();if(show){const b=lvEl('lv-day-yes');if(b)b.focus();}}
 async function simNewDay(){                      // click: confirmed "Run another farm day"
   if(SIM.starting||!simCan('restart_day'))return;
@@ -2986,7 +2957,17 @@ function camRender(m){
    overlays or the detail level is local: nothing is sent.  The engine and the
    farm profile are sent only with a Start click.
    ═══════════════════════════════════════════════════════════════════════ */
-const FV={init:false,mod:null,store:null,view:null,kind:null,gl:null,err:'',note:'',gl3Failed:false,
+/* Why a tractor stopped short (blocked_reason codes of the engines). */
+const FV_BLOCKED={trailer_fold_limit:'The turn would fold the bin trailer past its hitch limit.',
+  trailer_no_clearance:'There is not enough room for the tractor and its bin trailer to pass.',
+  trailer_turn_too_tight:'The route needs a tighter turn than a tractor with a bin trailer can make.',
+  trailer_no_room_to_couple:'There is no room behind the tractor to couple the bin trailer.',
+  trailer_off_path:'The pair left the path that was checked for clearance, so the tractor stopped.',
+  trailer_jackknife:'The bin trailer reached its hitch limit and the tractor stopped.',
+  goal_out_of_reach:'The route ends short of this place: it is inside an obstacle or beyond the farm tracks.',
+  obstacle_contact:'The tractor is touching an obstacle and is not getting anywhere.',
+  no_progress:'The tractor was told to move and is not getting anywhere.'};
+const FV={native:{on:false,timer:null,frames:0,last:0,note:''},init:false,mod:null,store:null,view:null,kind:null,gl:null,err:'',note:'',gl3Failed:false,
   sel:null,pref:null,userPicked:false,layoutFor:null,layoutErr:'',loading:null,mountToken:0,
   choice:{engine:null,profile:null},touched:false,confirmStop:false,stopping:false,
   overlays:true,lowCost:null,camDesc:null,sig:{}};
@@ -3044,7 +3025,10 @@ function fvWantView(){
 function fvHooks(){
   return {
     onSelect:sel=>{FV.sel=sel;if(FV.view)FV.view.setSelection(sel);fvRefresh(true);},
-    onCamera:d=>{FV.camDesc=d;fvRenderCamSelect();},
+    onCamera:d=>{FV.camDesc=d;if(FV.view&&!d.onboard)FV.onb=null;fvRenderCamSelect();},
+    // The tractor being looked through is no longer reported: close the onboard
+    // view rather than show another tractor's picture under its name.
+    onOnboardLost:o=>{FV.onb=null;FV.note=(o&&o.id?o.id:'That tractor')+' is no longer reported, so its onboard view was closed.';liveRender();},
     onLost:()=>{FV.gl3Failed=true;FV.note='The 3D view was lost (the browser dropped its graphics context), so the farm is shown as a map. Reload the page to try 3D again.';liveRender();},
   };
 }
@@ -3055,7 +3039,10 @@ function fvMount(kind){
   const ready=view=>{
     FV.view=view;view.setOverlays(FV.overlays);view.setLowCost(fvLowCostOn());view.setSelection(FV.sel);
     const d=FV.camDesc;
-    if(d&&d.preset&&d.preset!=='free'&&d.preset!=='whole_farm')view.preset(d.preset,d.target||d.follow);
+    // The same camera in the new view: an onboard selection survives a change
+    // between Browser 3D and the map (where it is drawn as a field of view).
+    if(FV.onb){const keep=FV.onb;if(!view.preset('onboard',keep))FV.onb=null;else FV.onb=keep;}
+    else if(d&&d.preset&&d.preset!=='free'&&d.preset!=='whole_farm'&&d.preset!=='onboard')view.preset(d.preset,d.target||d.follow);
     if(LV.on&&!LV.paused)view.start();
   };
   if(kind==='map'){ready(new FV.mod.MapView(host,FV.store,fvHooks()));}
@@ -3097,22 +3084,95 @@ function fvSetView(kind,byUser){
 }
 function fvCamSelect(value){
   if(!FV.view||!value)return;
+  if(value==='onboard'){fvOnboard();return;}
   const i=value.indexOf(':'),preset=i<0?value:value.slice(0,i),target=i<0?null:value.slice(i+1);
+  FV.onb=null;
   FV.view.preset(preset,target);
 }
-function fvReset(){if(FV.view)FV.view.reset();}
+/* Look through a fixed camera mount of one tractor.  Local to this browser:
+   nothing is sent, and other viewers keep their own cameras. */
+function fvOnboard(id,mount){
+  const st=FV.store,S=st&&st.sensors();
+  if(!FV.view||!S)return;
+  const ids=st.tractorIds();
+  id=id||(FV.onb&&FV.onb.id)||(FV.sel&&FV.sel.type==='tractor'&&FV.sel.id)||ids[0];
+  mount=mount||(FV.onb&&FV.onb.mount)||S.order[0];
+  if(!id||!ids.includes(id)||!S.mounts[mount])return;
+  const want={id,mount};
+  if(FV.view.preset('onboard',want)){FV.onb=want;FV.note='';FV.sel={type:'tractor',id};FV.view.setSelection(FV.sel);}
+  fvRefresh(true);liveRender();
+}
+function fvOnboardPick(){fvOnboard(lvEl('lv-onb-tractor').value,lvEl('lv-onb-mount').value);if(FV.native.on)fvNativeAsk(false);}
+function fvReset(){
+  FV.onb=null;
+  if(FV.view)FV.view.reset();
+}
+/* click: Reset view.  Also hands back a native capture this page asked for. */
+function fvResetClick(){if(FV.native.on)fvNativeAsk(true);fvReset();}
+/* NATIVE ISAAC CAPTURE.  The onboard picture is normally drawn by this browser
+   (Browser 3D rendering of the engine's state).  With Isaac Sim running, an
+   operator can ask the simulator itself to render the same fixed mount: a real
+   camera on the chassis, RTX-rendered, shared by everyone who watches it.
+   Asking and releasing are clicks; fetching the picture is read-only. */
+const fvNativeOffered=()=>!!(FV.onb&&FV.kind==='3d'&&simCan('camera')&&fvSession()&&fvSim().engine==='isaac');
+async function fvNativeAsk(release){
+  const sid=fvSim().session_id;if(!sid)return;
+  const body=release?{session_id:sid,release:true}:{session_id:sid,tractor:FV.onb.id,mount:FV.onb.mount};
+  try{
+    const {status,json}=await simPost('onboard',body);
+    if(status===202){FV.native.on=!release;FV.native.note='';if(release)fvNativeStop();else fvNativeStart();}
+    else FV.native.note=(json&&json.message)||'Isaac Sim did not accept the request.';
+  }catch(e){FV.native.note='Could not reach the HARVEST server.';}
+  liveRender();
+}
+function fvNativeToggle(){if(fvNativeOffered()||FV.native.on)fvNativeAsk(FV.native.on);}
+function fvNativeStart(){
+  fvNativeStop();
+  const host=lvEl('lv-farm');let img=document.getElementById('lv-onb-img');
+  if(!img){img=document.createElement('img');img.id='lv-onb-img';img.alt='Onboard camera picture rendered by Isaac Sim';
+    img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:3';host.appendChild(img);}
+  const tick=async()=>{
+    if(!FV.native.on)return;
+    // Not being looked at: fetch nothing, so the capture's lease runs out and
+    // the simulator stops rendering it.
+    if(!LV.on||document.hidden){FV.native.timer=setTimeout(tick,1000);return;}
+    try{
+      const r=await fetch(liveUrl('api/simulator/onboard.jpg?t='+Date.now()),{cache:'no-store',credentials:'same-origin'});
+      if(r.ok){
+        const head=(r.headers.get('X-HARVEST-Onboard')||'').split(';');
+        // Never show another tractor's or mount's picture under this label.
+        if(FV.onb&&head[0]===FV.onb.id&&head[1]===FV.onb.mount){
+          const url=URL.createObjectURL(await r.blob());const old=img.src;img.src=url;img.style.display='';
+          if(old&&old.startsWith('blob:'))URL.revokeObjectURL(old);FV.native.frames++;FV.native.last=Date.now();
+        }
+      }
+    }catch(_){ }
+    if(Date.now()-FV.native.last>10000){             // ended, or switched to another mount by someone else
+      FV.native.on=false;fvNativeStop();
+      FV.note='The native Isaac capture ended (released, unused for a while, or switched to another camera). Showing the Browser 3D rendering.';
+      liveRender();return;
+    }
+    FV.native.timer=setTimeout(tick,220);
+  };
+  FV.native.last=Date.now();tick();
+}
+function fvNativeStop(){
+  clearTimeout(FV.native.timer);FV.native.timer=null;
+  const img=document.getElementById('lv-onb-img');
+  if(img){if(img.src&&img.src.startsWith('blob:'))URL.revokeObjectURL(img.src);img.remove();}
+}
 function fvOverlays(on){FV.overlays=!!on;if(FV.view)FV.view.setOverlays(FV.overlays);}
 function fvLowCost(on){FV.lowCost=!!on;fvStored('lowcost',on?'1':'0');if(FV.view)FV.view.setLowCost(FV.lowCost);}
 function fvSelect(type,id,follow){
   FV.sel=type?{type,id}:null;
-  if(FV.view){FV.view.setSelection(FV.sel);if(follow&&type==='tractor')FV.view.preset('follow_tractor',id);if(follow&&type==='task')FV.view.preset('task_zone',id);}
+  if(FV.view){FV.view.setSelection(FV.sel);if(follow)FV.onb=null;if(follow&&type==='tractor')FV.view.preset('follow_tractor',id);if(follow&&type==='task')FV.view.preset('task_zone',id);}
   fvRefresh(true);
 }
 function fvChoice(){
   FV.touched=true;
   FV.choice.engine=lvEl('lv-engine').value||null;
   FV.choice.profile=lvEl('lv-profile').value||null;
-  SIM.startErr='';
+  SIM.startErr='';FV.recheckNote='';
   liveRender();
 }
 function fvRenderCamSelect(){
@@ -3120,7 +3180,8 @@ function fvRenderCamSelect(){
   if(!sel||!L||!fvBrowser())return;
   const tasks=FV.store.tasks(),ids=FV.store.tractorIds();
   const rows=(L.camera_targets||[]).filter(c=>c.kind==='orchard_row');
-  const sig=JSON.stringify([L.fingerprint,ids,tasks.map(t=>[t.id,t.state]),FV.kind]);
+  const S=FV.store.sensors(),mounts=S?S.order.map(k=>S.mounts[k]):[];
+  const sig=JSON.stringify([L.fingerprint,ids,tasks.map(t=>[t.id,t.state]),FV.kind,mounts.map(m=>m.id)]);
   if(sig!==FV.sig.cam&&document.activeElement!==sel){
     FV.sig.cam=sig;
     const opt=(v,l,dis)=>`<option value="${lvEsc(v)}"${dis?' disabled':''}>${lvEsc(l)}</option>`;
@@ -3128,10 +3189,18 @@ function fvRenderCamSelect(){
       +'<optgroup label="Orchard row">'+(rows.map(r=>opt('orchard_row:'+r.parcel,r.label)).join('')||opt('','No vine rows in this farm',true))+'</optgroup>'
       +'<optgroup label="Follow tractor">'+(ids.map(id=>opt('follow_tractor:'+id,'Follow '+id)).join('')||opt('','No tractors',true))+'</optgroup>'
       +'<optgroup label="Task zone">'+(tasks.map(t=>opt('task_zone:'+t.id,t.id+' · '+(t.name||'task'))).join('')||opt('','No tasks',true))+'</optgroup>'
+      // ONE entry however many tractors and mounts there are: which tractor and
+      // which mount are chosen in the two compact selectors beside this one.
+      +'<optgroup label="Onboard">'+((ids.length&&mounts.length)?opt('onboard','Onboard camera (on the tractor)'):opt('','No tractors or camera mounts',true))+'</optgroup>'
       +opt('free','Moved by hand',true);
+    lvEl('lv-onb-tractor').innerHTML=ids.map(id=>opt(id,id)).join('');
+    lvEl('lv-onb-mount').innerHTML=mounts.map(m=>opt(m.id,m.label+(m.training?'':' (inspection)'))).join('');
   }
   const d=(FV.view&&FV.view.describe())||{preset:'whole_farm'};
-  const want=d.preset==='free'?'free':(d.target||d.follow)?d.preset+':'+(d.target||d.follow):d.preset;
+  const onb=d.onboard||null,wrap=lvEl('lv-onb-wrap'),ot=lvEl('lv-onb-tractor'),om=lvEl('lv-onb-mount');
+  wrap.style.display=onb?'inline-flex':'none';
+  if(onb){if(document.activeElement!==ot&&ot.value!==onb.id)ot.value=onb.id;if(document.activeElement!==om&&om.value!==onb.mount)om.value=onb.mount;}
+  const want=onb?'onboard':d.preset==='free'?'free':(d.target||d.follow)?d.preset+':'+(d.target||d.follow):d.preset;
   if(document.activeElement!==sel&&sel.value!==want&&[...sel.options].some(o=>o.value===want))sel.value=want;
 }
 /* The Simulator / Farm bar, the reason line and the Stop confirmation. */
@@ -3173,7 +3242,12 @@ function fvRenderBars(m){
         whyHtml=lvEsc(a.reason||'Automatic chooses the best engine available on this computer.');
         if(a.available===false)startBlock='No simulation engine can run on this computer';
       }else if(choice&&choice.available===false){
-        whyHtml='<span class="w-bad"><strong>'+lvEsc(choice.label)+'</strong> cannot run on this computer: '+lvEsc(choice.message||'it is unavailable.')+'</span> Choose another simulator, or Automatic.';
+        // The selection stays where the operator put it.  Say why it cannot run
+        // and what repairs it; another engine is offered, never substituted.
+        whyHtml='<span class="w-bad"><strong>'+lvEsc(choice.label)+'</strong> cannot run on this computer: '+lvEsc(choice.message||'it is unavailable.')+'</span>'
+          +(choice.repair?' '+lvEsc(choice.repair):'')
+          +(choice.source?' <em>Checked: '+lvEsc(choice.source)+'.</em>':'')
+          +' Nothing else was selected for you.';
         startBlock=choice.label+' cannot run on this computer';
       }else if(choice){
         whyHtml='<strong>'+lvEsc(choice.label)+'</strong>'+(choice.motion?' · '+lvEsc(choice.motion):'')+' was selected.';
@@ -3183,6 +3257,7 @@ function fvRenderBars(m){
       if(can)whyHtml+=' Starting begins a new farm day with this farm’s tasks, tractor positions and energy inputs; your view, camera and selection, and the Operations and ROI results, are kept.';
     }
     if(SIM.startErr)whyHtml+=' <span class="w-bad">'+lvEsc(SIM.startErr)+'</span>';
+    if(FV.recheckNote)whyHtml+=' <span id="lv-recheck-note">'+lvEsc(FV.recheckNote)+'</span>';
     if(FV.note)whyHtml+=' '+lvEsc(FV.note);
     // buttons: rebuilt only when their state changes, so a click is never lost
     const failed=sim.process==='failed',alts=(failed&&sim.alternatives)||[];
@@ -3191,13 +3266,19 @@ function fvRenderBars(m){
     // A failure that trying again cannot fix (bad settings, nothing installed)
     // offers no retry of the SAME engine: choose another one, or an alternative.
     const dead=failed&&sim.retryable===false&&(!E||showEngine===(sim.requested_engine||sim.engine)||showEngine===sim.engine);
-    const bsig=JSON.stringify([sim.process,can,simCan('start'),simCan('stop'),starting,startBlock,FV.stopping,failed&&sim.retryable,alts,reach,dead,showEngine]);
+    const unavailable=!!(choice&&choice.available===false&&showEngine!=='auto');
+    const light=E&&E.choices.find(c=>c.id==='lightweight'&&c.available);
+    const bsig=JSON.stringify([sim.process,can,simCan('start'),simCan('stop'),starting,startBlock,FV.stopping,failed&&sim.retryable,alts,reach,dead,showEngine,simCan('recheck'),FV.rechecking,unavailable,!!light]);
     if(bsig!==FV.sig.btns){
       FV.sig.btns=bsig;
       let html='';
       if(can&&starting)html+='<button class="lv-primary" type="button" id="lv-start" disabled>Starting…</button>';
       else if(can&&startable&&simCan('start')&&!dead)html+=`<button class="lv-primary" type="button" id="lv-start" onclick="simStart()"${startBlock?' disabled title="'+lvEsc(startBlock)+'"':''}>${failed&&sim.retryable!==false&&sim.reason!=='exited_unexpectedly'?'Try again':'Start simulation'}</button>`;
       for(const a of alts)if(can&&simCan('start')&&a.id!==showEngine)html+=`<button class="lv-btn" type="button" onclick="simStartWith('${lvEsc(a.id)}')">Start with ${lvEsc(a.label)} instead</button>`;
+      // An explicit choice that cannot run keeps the selector where it is and
+      // offers the bundled engine as a deliberate, separate click.
+      if(can&&unavailable&&light&&!starting&&!session)html+=`<button class="lv-btn" type="button" id="lv-use-light" onclick="fvUseLightweight()">Use Lightweight CPU</button>`;
+      if(can&&simCan('recheck')&&!starting)html+=`<button class="lv-btn" type="button" id="lv-recheck" onclick="simRecheck()"${FV.rechecking?' disabled':''} title="Look again at which simulators can run on this computer. Nothing is started.">${FV.rechecking?'Checking…':'Recheck availability'}</button>`;
       if(simCan('stop'))html+=`<button class="lv-btn lv-danger" type="button" id="lv-stop" onclick="simStopClick()"${FV.stopping?' disabled':''}>${FV.stopping?'Stopping…':'Stop simulation'}</button>`;
       lvEl('lv-simbtns').innerHTML=html;
     }
@@ -3250,7 +3331,24 @@ function fvFlags(m,farm){
     else text=FV.store.live?'Live · reported positions':'Preview · no simulator connected';
   }
   f1.textContent=text;f1.className='lv-flag fv'+(cls?' '+cls:'')+(text?' show':'');
-  const label=farm?'View: '+FV_VIEW_LABEL[FV.kind]+(sim.engine_label&&fvSession()?' · Engine: '+sim.engine_label:''):'';
+  let label=farm?'View: '+FV_VIEW_LABEL[FV.kind]+(sim.engine_label&&fvSession()?' · Engine: '+sim.engine_label:''):'';
+  const onb=farm&&FV.view&&FV.view.describe().onboard;
+  // The native picture belongs to one session, one tractor, one mount: when any
+  // of them is gone, so is the picture (no request is sent for this).
+  if(FV.native.on&&(!onb||!fvSession()||fvSim().engine!=='isaac'||FV.kind!=='3d')){FV.native.on=false;fvNativeStop();}
+  const nb=lvEl('lv-onb-native');
+  if(nb){const show=FV.native.on||fvNativeOffered();nb.style.display=show?'':'none';
+    nb.textContent=FV.native.on?'Back to Browser 3D rendering':'Native Isaac capture';
+    nb.title=FV.native.on?'Stop the simulator rendering this camera':'Ask Isaac Sim itself to render this camera (shared by all viewers)';}
+  if(onb){
+    // Which tractor, which mount, and what is actually drawing the picture.
+    const S=FV.store.sensors(),m=S&&S.mounts[onb.mount];
+    label='Onboard · '+onb.id+' · '+(m?m.label:onb.mount)+(FV.native.on
+      ?' · fixed mount (simulation estimate) · Native Isaac capture (RTX), shared'+(FV.native.note?' · '+FV.native.note:'')
+      :onb.rgb
+      ?' · fixed mount (simulation estimate) · Browser 3D rendering'+(sim.engine_label&&fvSession()?' of '+sim.engine_label+' state':'')
+      :' · shown as a field of view on the map — a camera picture needs the Browser 3D view');
+  }
   f2.textContent=label;f2.className='lv-flag fv2'+(label?' show':'');
 }
 function fvModel(){
@@ -3315,12 +3413,15 @@ function fvRenderSel(){
     const where=d.source==='preview'?'Configured home position — nothing is running':d.source==='held'?'Held at the last reported position (reports have stopped)':'Reported by the simulator';
     html=`<h4><span class="lv-sw" style="background:${st.fleetColor(sel.id)}"></span>${lvEsc(sel.id)} · ZETRABOT
       <button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(sel.id)}',true)">Follow</button>
+      <button class="lv-btn" type="button" onclick="fvOnboard('${lvEsc(sel.id)}')">Onboard</button>
       <button class="lv-btn" type="button" onclick="fvSelect(null)">Clear</button></h4><dl>
       <dt>Activity</dt><dd>${lvEsc(d.activity)}${d.speed!=null&&d.source==='live'?' · '+(+d.speed).toFixed(1)+' m/s':''}</dd>
       <dt>Assignment</dt><dd>${t?lvEsc(t.id+' · '+(t.name||'')):'No task assigned'}</dd>
       <dt>Progress</dt><dd>${t?(t.state==='active'?'Working · '+(+t.progress_pct||0).toFixed(0)+'%':'On the way · '+(+t.transit_progress_pct||0).toFixed(0)+'%'+(d.distance!=null?' · '+(+d.distance).toFixed(0)+' m to go':'')):'—'}</dd>
+      ${d.trailer?`<dt>Trailer</dt><dd id="lv-sel-trailer">${d.trailer.attached?'Bin trailer coupled · hitch angle '+(+d.trailer.angle).toFixed(0)+'°'+(d.trailer.atLimit?' · AT THE HITCH LIMIT':'')+(d.trailer.source==='physics'?' · from physics':d.trailer.source==='constrained_model'?' · constrained model':''):(d.trailer.attachment==='aligning'?'Turning to face the route before coupling the bin trailer':'Bin trailer not coupled')}</dd>`:''}
+      ${d.blockedReason?`<dt>Blocked</dt><dd id="lv-sel-blocked" class="w-bad">${lvEsc(FV_BLOCKED[d.blockedReason]||d.blockedReason)} The task is not counted as done.</dd>`:''}
       <dt>Deadline</dt><dd>${t?hm(t.deadline):'—'}</dd>
-      <dt>Battery</dt><dd>${d.soc!=null?(+d.soc).toFixed(0)+'%':'not reported'}</dd>
+      <dt>Battery</dt><dd>${d.soc!=null?(+d.soc).toFixed(0)+'% <span style="opacity:.7;font-size:.85em" title="The device simulation changes a tractor\'s charge only while it charges or supplies power; driving and field work draw nothing from it. Not a measurement of this drive.">(device simulation: charging only; driving is not drawn from it)</span>':'not reported'}</dd>
       <dt>Charging</dt><dd>${d.charging?'Yes':'No'}</dd>
       <dt>Position</dt><dd>${d.x!=null?d.x.toFixed(1)+', '+d.y.toFixed(1)+' m · ':''}${where}</dd></dl>`;
   }else{
@@ -3348,7 +3449,7 @@ function fvRenderList(force){
   let html='<table class="lv-list"><caption class="sr-only">Tractors</caption><thead><tr><th>Tractor</th><th>Activity</th><th>Battery</th><th>Task</th><th>Position</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>';
   for(const id of st.tractorIds()){const d=st.describeTractor(id);
     html+=`<tr${on('tractor',id)}><td><span class="lv-sw" style="background:${st.fleetColor(id)}"></span> ${lvEsc(id)}</td><td>${lvEsc(d.activity)}</td><td>${d.soc!=null?(+d.soc).toFixed(0)+'%':'—'}${d.charging?' ⚡':''}</td><td>${d.task?lvEsc(d.task.id):'—'}</td><td>${d.x!=null?d.x.toFixed(0)+', '+d.y.toFixed(0)+' m'+(d.source==='preview'?' (home)':d.source==='held'?' (stale)':''):'—'}</td>
-      <td><button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(id)}')">Select</button> <button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(id)}',true)">Follow</button></td></tr>`;}
+      <td><button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(id)}')">Select</button> <button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(id)}',true)">Follow</button> <button class="lv-btn" type="button" onclick="fvOnboard('${lvEsc(id)}')">Onboard</button></td></tr>`;}
   html+='</tbody></table><table class="lv-list"><caption class="sr-only">Tasks</caption><thead><tr><th>Task</th><th>State</th><th>Tractor</th><th>Location</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>';
   for(const t of st.tasks()){const k=LIVE_TASK_KEY.find(x=>x.state===t.state)||LIVE_TASK_KEY[0],r=t.row||{};
     html+=`<tr${on('task',t.id)}><td>${lvEsc(t.id)} · ${lvEsc(t.name||'')}</td><td><span class="lv-sw" style="background:${k.color}"></span> ${k.symbol} ${lvEsc(k.label)}</td><td>${lvEsc(r.assigned_tractor||r.completed_by||'—')}</td><td>${t.x.toFixed(0)}, ${t.y.toFixed(0)} m</td>
@@ -3439,7 +3540,7 @@ function simModel(p,A){
 const LIVE_MODE_LABEL={isaac:'Isaac Sim — physical simulation','stand-in':'GPU-free stand-in · telemetry only',
   replay:'Recorded telemetry replay','test-fixture':'Test fixture — not Isaac Sim',none:'No simulator connected',unknown:'Unknown'};
 function liveModel(){
-  const A={ops:['Go to Operations',"switchView('ops')"],rec:['See a recorded example','liveShowRecorded()'],
+  const A={ops:['Go to Operations',"switchView('ops')"],
     diag:['Open Diagnostics',"switchView('diag')"],retry:['Retry now','liveRetry()'],
     simdiag:['See the simulator in Diagnostics',"diagFocus('Isaac')"]};
   if(!SERVED)return {kind:'file',pill:['not available','lv-off'],text:'The live farm needs the HARVEST server.',
@@ -3453,7 +3554,6 @@ function liveModel(){
   }
   const p=doc.preview||{},mode=doc.mode,now=performance.now();
   const fixture=p.source==='fixture';
-  const recOk=doc.recorded_example&&doc.recorded_example.available;
   const shownAge=LV.shownAt?now-LV.shownAt:null;
   const browserFresh=LV.hasImage&&shownAge!==null&&shownAge<=liveStaleAfterMs();
   if(LV.statusFails>=2)return {kind:'offline',pill:['no connection','lv-lost'],dim:true,flag:LV.hasImage?'Last frame · connection lost':'',
@@ -3499,23 +3599,23 @@ function liveModel(){
     return {kind:p.state,pill:[p.state==='error'?'camera fault':'preview off',p.state==='error'?'lv-lost':'lv-off'],
       text:p.message||'The browser preview is not available',title:p.message||'The browser preview is not available.',
       sub:(native?'A native viewer is configured for this run — see Advanced viewing. ':'')+'The fix is listed under For operators.',
-      actions:[A.diag].concat(recOk?[A.rec]:[])};
+      actions:[A.diag]};
   }
   // unavailable: say which kind of "no camera" this is
   if(mode==='stand-in')return {kind:'stand-in',pill:['stand-in','lv-off'],text:'GPU-free stand-in · telemetry only',
     title:'GPU-free stand-in · telemetry only.',
     sub:'The stand-in simulator moves the tractors and reports their progress, but it renders nothing, so there is no camera. The task list below is live.',
-    actions:recOk?[A.rec,A.ops]:[A.ops]};
+    actions:[A.ops]};
   if(mode==='replay')return {kind:'replay',pill:['recorded telemetry','lv-off'],text:'Recorded telemetry replay · no camera',
     title:'Recorded telemetry — no live camera is connected.',
     sub:'A replay of a recorded ZETRABOT mission is running. It is a recording, and no camera picture belongs to it.',
-    actions:recOk?[A.ops,A.rec]:[A.ops]};
+    actions:[A.ops]};
   return {kind:'none',pill:['no camera','lv-off'],text:p.message||'No live camera is connected',
     title:p.message||'No live camera is connected.',
     sub:mode==='unknown'&&doc.farm&&doc.farm.bridge_seen
       ?'The simulator bridge is running but no simulator is connected to it yet.'
-      :'You can still explore a full farm day in Operations, or look at a recorded example of the simulator.',
-    actions:[A.ops].concat(recOk?[A.rec]:[])};
+      :'To watch the farm without a GPU, an operator can start the Lightweight CPU simulator and use the Farm map or Browser 3D view. You can still explore a full farm day in Operations.',
+    actions:[A.ops]};
 }
 
 function liveRender(tickOnly){
@@ -3545,12 +3645,6 @@ function liveRender(tickOnly){
   lvEl('lv-fxflag').classList.toggle('show',!!m.fixture&&LV.hasImage);
   lvEl('lv-empty-t').textContent=m.title||'';
   lvEl('lv-empty-s').textContent=m.sub||'';
-  // No black rectangle: with no picture, an example image stands behind the
-  // card, always under its "EXAMPLE IMAGE" label.
-  const example=!LV.hasImage&&SERVED&&m.kind!=='loading'&&!farm;
-  stage.classList.toggle('example',example);
-  if(example&&!LV.exampleSet){LV.exampleSet=true;lvEl('lv-example').src=liveUrl(LIVE_EXAMPLE_STILL);}
-  lvEl('lv-exflag').classList.toggle('show',example);
   lvEl('lv-stages').innerHTML=(m.stages||[]).map(x=>`<li class="${lvEsc(x.state)}"><span class="m" aria-hidden="true">${x.state==='done'?'✓':x.state==='active'?'●':'○'}</span><span>${lvEsc(x.label)}${x.state==='done'?'<span class="sr-only"> — done</span>':x.state==='active'?'<span class="sr-only"> — in progress</span>':''}</span></li>`).join('');
   lvEl('lv-empty-n').textContent=m.note||'';
   lvEl('lv-empty-a').innerHTML=(m.actions||[]).map(a=>{const o=a[2]||{};
@@ -3574,7 +3668,7 @@ function liveRender(tickOnly){
     :m.kind==='fixture'?'Test-fixture frames (not a simulator)'
     :m.kind==='paused'?'Frozen on this screen (paused)'
     :(m.kind==='stale'||m.kind==='offline')&&LV.hasImage?'Last frame received — not current'
-    :LV.recPlaying?'None live — a recorded example is playing below':'None';
+    :'None';
   const simNow=fvSim(),engineOn=fvControl()&&fvSession()&&simNow.engine_label;
   const rows=[['Farm',engineOn?simNow.engine_label+(simNow.motion?' — '+simNow.motion:'')+(simNow.process==='external'?' (external)':'')
       :doc?(LIVE_MODE_LABEL[doc.mode]||'Unknown'):'—'],
@@ -3597,12 +3691,6 @@ function liveRender(tickOnly){
     :(n&&n.configured&&n.state==='failed')
       ?'A native WebRTC stream was requested for this run but failed to start; see Diagnostics.'
       :'No native viewer is configured for this run. An operator can add one with HARVEST_ISAAC_VIEW_MODE=webrtc; it is independent of this browser view.';
-  // recorded example: offered, never substituted
-  const rec=doc&&doc.recorded_example;
-  if(rec&&rec.available){
-    lvEl('lv-rec').style.display='block';
-    if(!LV.recReady){LV.recReady=true;lvEl('lv-rec-img').src=liveUrl(rec.still_path);}
-  }
   if(m.kind!==LV.kind){
     LV.kind=m.kind;
     lvEl('lv-announce').textContent=(m.title||m.text||'').replace(/ · .*$/,'');   // state changes only

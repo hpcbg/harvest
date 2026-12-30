@@ -52,6 +52,18 @@ def expectation(status: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return None
 
 
+_TRAILER_KEYS = ("schema", "implement", "attachment", "source", "hitch", "axle", "yaw_deg",
+                 "hitch_angle_deg", "wheel_spin_rad", "at_limit", "reason", "ts")
+
+
+def _trailer(block: Any) -> Optional[Dict[str, Any]]:
+    """The reported trailer block, reduced to its known keys (None if absent)."""
+    if not isinstance(block, dict) or block.get("attachment") not in (
+            "attached", "aligning", "detached"):
+        return None
+    return {key: block.get(key) for key in _TRAILER_KEYS}
+
+
 class SimStateStore:
     """The newest accepted report, and the rule for accepting one."""
 
@@ -140,7 +152,14 @@ class SimStateStore:
                         "task_id": row.get("task_id"),
                         "at_task": bool(row.get("at_task")),
                         "blocked": bool(row.get("blocked")),
+                        "blocked_reason": row.get("blocked_reason"),
                         "distance_to_task_m": row.get("distance_to_task_m"),
+                        # Additive (harvest-sim/1.2): what the engine measured or
+                        # computed in the SAME step as the pose above.
+                        "yaw_rate_dps": row.get("yaw_rate_dps"),
+                        "implement": row.get("implement"),
+                        "state_ts": row.get("state_ts"),
+                        "trailer": _trailer(row.get("trailer")),
                     }
             return {
                 "schema": SCHEMA,

@@ -26,16 +26,18 @@ launcher and nothing here renders.
 from __future__ import annotations
 
 import math
+import time
 from typing import Any, Dict, List, Optional, Sequence
 from xml.sax.saxutils import quoteattr
 
 from harvest_integrations.farm import inventory
+from harvest_integrations.farm import trailer as trailer_model
 from harvest_integrations.farm.routes import RouteMap
-from harvest_integrations.farm.vehicle import VEHICLE
+from harvest_integrations.farm.vehicle import TRAILER, VEHICLE
 
 from .adapter import SimulatorAdapter
 from .isaac import contract
-from .isaac.motion import FieldKinematics, SimEntity
+from .isaac.motion import FieldKinematics, SimEntity, towed
 
 TIMESTEP_S = 0.005
 #: Wheel torque limit.  Zetrack publishes 180 N.m peak per motor; the reduction
@@ -57,17 +59,64 @@ BLOCKED_AFTER_S = 5.0                  # commanded to move, no progress for this
 BLOCKED_PROGRESS_M = 0.25
 #: ... or turned this far (pivoting on the spot is not being stuck).
 BLOCKED_PROGRESS_DEG = 8.0
+#: The hitch: a passive yaw hinge (the pin) and a passive pitch hinge (the eye
+#: is free to nod, so the trailer rests on its own wheels and on the pin).
+HITCH_YAW_DAMPING = 6.0                # N.m.s/rad -- pin friction, ASSUMED
+HITCH_PITCH_RANGE_DEG = 12.0
+COUPLE_ALIGN_DEG = 6.0                 # facing the route this closely before coupling
+#: Towing speed through a bend: YAW_AUTHORITY times the trailer's minimum
+#: radius, with a margin (0.30 rad/s x 4 m = 1.2 m/s is the most it can hold).
+TOW_BEND_SPEED_MPS = 0.75
+TOW_LOOK_MIN_M = 2.4                # shortest look-ahead while towing: bends are entered on the line
+TOW_YAW_FEEDBACK = 0.8             # extra yaw command per rad/s of yaw-rate error while towing
 
 
 def _f(value: float) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
 
 
+def _trailer_xml(tid: str) -> List[str]:
+    """The bin trailer as a child body of tractor ``tid``: a real hinge at the
+    tow pin, its own mass and inertia, two freely spinning wheels.  Nothing
+    drives it and nothing sets its pose -- it goes where the hinge, its tyres'
+    friction and its inertia take it."""
+    T, R = TRAILER, VEHICLE["wheel_radius_m"]
+    pin = T["tow_pin_local"]
+    limit = T["max_hitch_angle_deg"]
+    wheel_z = T["axle_local"][2] - pin[2]
+    body_len = T["body_front_m"] - T["body_rear_m"]
+    body_x = (T["body_front_m"] + T["body_rear_m"]) / 2.0
+    deck_mass, bin_mass, bar_mass = 110.0, T["mass_kg"] - 110.0 - 15.0 - 2 * T["wheel_mass_kg"], 15.0
+    out = [
+        f'      <body name="{tid}:trailer" pos="{_f(pin[0])} {_f(pin[1])} {_f(pin[2] - R)}">',
+        f'        <joint name="{tid}:hitch:yaw" type="hinge" axis="0 0 1" range="{_f(-limit)} {_f(limit)}" '
+        f'damping="{_f(HITCH_YAW_DAMPING)}"/>',
+        f'        <joint name="{tid}:hitch:pitch" type="hinge" axis="0 1 0" '
+        f'range="{_f(-HITCH_PITCH_RANGE_DEG)} {_f(HITCH_PITCH_RANGE_DEG)}" damping="2"/>',
+        f'        <geom name="{tid}:trailer:drawbar" class="chassis" type="capsule" '
+        f'fromto="-0.06 0 0 {_f(T["body_front_m"])} 0 0.02" size="0.035" mass="{_f(bar_mass)}"/>',
+        f'        <geom name="{tid}:trailer:deck" class="chassis" pos="{_f(body_x)} 0 0.08" '
+        f'size="{_f(body_len / 2)} {_f(T["deck_width_m"] / 2)} 0.04" mass="{_f(deck_mass)}"/>',
+        f'        <geom name="{tid}:trailer:bins" class="chassis" pos="{_f(body_x)} 0 0.40" '
+        f'size="{_f(body_len / 2 - 0.06)} {_f(T["deck_width_m"] / 2 - 0.07)} 0.28" mass="{_f(bin_mass)}"/>',
+    ]
+    for wid, wy in (("wl", T["track_m"] / 2), ("wr", -T["track_m"] / 2)):
+        out += [
+            f'        <body name="{tid}:trailer:{wid}" pos="{_f(T["axle_local"][0])} {_f(wy)} {_f(wheel_z)}">',
+            f'          <joint name="{tid}:trailer:{wid}:spin" type="hinge" axis="0 1 0" damping="0.3"/>',
+            f'          <geom name="{tid}:trailer:{wid}:tyre" class="wheel" euler="90 0 0" '
+            f'size="{_f(T["wheel_radius_m"])} {_f(T["wheel_width_m"] / 2)}" mass="{_f(T["wheel_mass_kg"])}"/>',
+            "        </body>"]
+    out.append("      </body>")
+    return out
+
+
 def build_mjcf(layout: Dict[str, Any], tractors: Sequence[Dict[str, Any]],
                extra_obstacles: Sequence[Dict[str, Any]] = ()) -> str:
     """The MuJoCo model for one farm: ground, obstacles, vehicles.
 
-    ``tractors``: ``[{"id", "pose": [x, y], "heading_deg"}]``.
+    ``tractors``: ``[{"id", "pose": [x, y], "heading_deg", "trailer": bool}]``.
+    A tractor with ``trailer`` gets the bin trailer on a hinge (``_trailer_xml``).
     ``extra_obstacles`` are inventory-style shapes added to the world only
     (tests use them for things the route planner does not know about).
     Deterministic: the same inputs give the same text.
@@ -122,8 +171,18 @@ def build_mjcf(layout: Dict[str, Any], tractors: Sequence[Dict[str, Any]],
                 f'        <joint name="{tid}:{wid}:spin" type="hinge" axis="0 1 0" damping="1.5"/>',
                 f'        <geom name="{tid}:{wid}:tyre" class="wheel" euler="90 0 0"/>',
                 "      </body>"]
+        if t.get("trailer"):
+            out += _trailer_xml(tid)
         out.append("    </body>")
     out.append("  </worldbody>")
+    towing = [str(t["id"]) for t in tractors if t.get("trailer")]
+    if towing:
+        # The drawbar eye sits ON the tractor's pin: those two bodies overlap by
+        # design.  (MuJoCo already skips a parent and its child; this states it.)
+        # The trailer's wheels and bins still collide with everything else.
+        out.append("  <contact>")
+        out += [f'    <exclude body1="{tid}" body2="{tid}:trailer"/>' for tid in towing]
+        out.append("  </contact>")
     out.append("  <actuator>")
     limit = V["max_speed_mps"] / R * 1.6          # bounded command: a little above top speed, for turning
     for t in tractors:
@@ -167,8 +226,10 @@ class MujocoAdapter(SimulatorAdapter):
             "flat ground, one friction coefficient",
             "obstacles are coarse boxes and cylinders; a vine row is one thin wall",
             "work and charging are timed, not simulated",
+            "the bin trailer is a rigid body on a passive yaw + pitch hinge with two free "
+            "wheels (estimated mass and inertia); coupling and uncoupling are instantaneous",
         ], "timestep_s": TIMESTEP_S, "contacts": True, "blocked_detection": True,
-            "headless": True, "opengl": False})
+            "headless": True, "opengl": False, "trailer": "physics"})
         return out
 
     def validate(self, layout: Dict[str, Any], scene: Dict[str, Any]) -> List[str]:
@@ -186,15 +247,47 @@ class MujocoAdapter(SimulatorAdapter):
         self.kin.apply_command({"scene": scene, "scene_fingerprint": fingerprint,
                                 "goals": {}, "chargers": {}})
         self._bays = {b["id"]: float(b["heading_deg"]) for b in layout["depot"]["bays"]}
-        tractors = [{"id": e.id, "pose": list(e.pose), "heading_deg": 90.0}
+        self._layout = layout
+        self._shapes = list(inventory.collision_shapes(layout)) + list(self.extra_obstacles)
+        self._maps: Dict[float, RouteMap] = {0.0: self.route_map}
+        # Tells the shared telemetry that towing IS simulated here (by physics).
+        self.kin.tow = {"shapes": self._shapes, "plan": self._plan_clearance}
+        self._state = {}
+        self._wheel_limit = VEHICLE["max_speed_mps"] / VEHICLE["wheel_radius_m"] * 1.6
+        tractors = [{"id": e.id, "pose": list(e.pose), "heading_deg": 90.0, "trailer": False}
                     for e in self.kin.entities.values() if e.kind == "tractor"]
-        self.mjcf = build_mjcf(layout, tractors, self.extra_obstacles)
+        for t in tractors:
+            self._state[t["id"]] = {"v_cmd": 0.0, "blocked": False, "contact": None,
+                                    "progress_at": 0.0, "progress_pose": list(t["pose"]),
+                                    "contacts": 0, "max_speed": 0.0, "aligned": False,
+                                    "blocked_reason": None, "tow": self._tow_stats()}
+        self._compile(tractors)
+        self._read_back()
+
+    @staticmethod
+    def _tow_stats() -> Dict[str, float]:
+        return {"max_hitch_angle_deg": 0.0, "max_lateral_slip_mps": 0.0, "lateral_slip_m": 0.0,
+                "axle_travel_m": 0.0, "max_hitch_separation_m": 0.0, "couplings": 0}
+
+    def _plan_clearance(self, start: List[float], goal: List[float],
+                        clearance_m: float) -> Dict[str, Any]:
+        if clearance_m not in self._maps:
+            self._maps[clearance_m] = RouteMap(self._layout, clearance_m=clearance_m,
+                                               extra_obstacles=())
+        return self._maps[clearance_m].plan(start, goal)
+
+    def _compile(self, tractors: Sequence[Dict[str, Any]],
+                 carry: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+        """Build the model for ``tractors`` and index it.  ``carry`` is the
+        state of the model being replaced (``_snapshot``): every joint that
+        exists in both keeps its position and velocity, so coupling or
+        uncoupling a trailer never moves a vehicle."""
+        mujoco = self._mj
+        self.mjcf = build_mjcf(self._layout, tractors, self.extra_obstacles)
         self.model = mujoco.MjModel.from_xml_string(self.mjcf)
         self.data = mujoco.MjData(self.model)
-        m = self.model
-        self._index, self._state = {}, {}
-        self._geom_owner, self._obstacle_geoms = {}, {}
-        self._wheel_limit = VEHICLE["max_speed_mps"] / VEHICLE["wheel_radius_m"] * 1.6
+        m, d = self.model, self.data
+        self._index, self._geom_owner, self._obstacle_geoms = {}, {}, {}
         for gid in range(m.ngeom):
             name = m.geom(gid).name
             if name.startswith("obs:"):
@@ -204,14 +297,54 @@ class MujocoAdapter(SimulatorAdapter):
             joint = m.joint(f"{tid}:free")
             self._index[tid] = {
                 "qpos": int(joint.qposadr[0]), "qvel": int(joint.dofadr[0]),
-                "ctrl": {w: int(m.actuator(f"{tid}:{w}:drive").id) for w in ("fl", "fr", "rl", "rr")}}
-            for gname in ("chassis", "deck", "fl:tyre", "fr:tyre", "rl:tyre", "rr:tyre"):
+                "ctrl": {w: int(m.actuator(f"{tid}:{w}:drive").id) for w in ("fl", "fr", "rl", "rr")},
+                "trailer": None}
+            names = ["chassis", "deck", "fl:tyre", "fr:tyre", "rl:tyre", "rr:tyre"]
+            if t.get("trailer"):
+                names += ["trailer:drawbar", "trailer:deck", "trailer:bins",
+                          "trailer:wl:tyre", "trailer:wr:tyre"]
+                yaw = m.joint(f"{tid}:hitch:yaw")
+                self._index[tid]["trailer"] = {
+                    "yaw_q": int(yaw.qposadr[0]), "yaw_v": int(yaw.dofadr[0]),
+                    "body": int(m.body(f"{tid}:trailer").id),
+                    "wl": int(m.body(f"{tid}:trailer:wl").id),
+                    "wr": int(m.body(f"{tid}:trailer:wr").id),
+                    "spin": [int(m.joint(f"{tid}:trailer:{w}:spin").qposadr[0]) for w in ("wl", "wr")]}
+            for gname in names:
                 self._geom_owner[int(m.geom(f"{tid}:{gname}").id)] = tid
-            self._state[tid] = {"v_cmd": 0.0, "blocked": False, "contact": None,
-                                "progress_at": 0.0, "progress_pose": list(t["pose"]),
-                                "contacts": 0, "max_speed": 0.0, "aligned": False}
-        mujoco.mj_forward(self.model, self.data)
-        self._read_back()
+        for name, (qpos, qvel) in (carry or {}).items():
+            try:
+                joint = m.joint(name)
+            except KeyError:
+                continue
+            qa, va = int(joint.qposadr[0]), int(joint.dofadr[0])
+            d.qpos[qa:qa + len(qpos)] = qpos
+            d.qvel[va:va + len(qvel)] = qvel
+        mujoco.mj_forward(m, d)
+
+    def _snapshot(self) -> Dict[str, Any]:
+        """Every joint's position and velocity, by name."""
+        m, d, out = self.model, self.data, {}
+        sizes = {0: (7, 6), 1: (4, 3), 2: (1, 1), 3: (1, 1)}       # free, ball, slide, hinge
+        for j in range(m.njnt):
+            joint = m.joint(j)
+            nq, nv = sizes[int(joint.type[0])]
+            qa, va = int(joint.qposadr[0]), int(joint.dofadr[0])
+            out[joint.name] = (d.qpos[qa:qa + nq].copy(), d.qvel[va:va + nv].copy())
+        return out
+
+    def _sync_trailers(self) -> None:
+        """Make the model match who is coupled: a trailer is a body on a hinge,
+        so coupling and uncoupling rebuild the model (state carried over)."""
+        want = {ent.id: ent.tow_state == "attached" for ent in self.kin.entities.values()
+                if ent.kind == "tractor"}
+        have = {tid: idx["trailer"] is not None for tid, idx in self._index.items()}
+        if want == have:
+            return
+        carry = self._snapshot()
+        tractors = [{"id": tid, "pose": [0.0, 0.0], "heading_deg": 0.0, "trailer": want[tid]}
+                    for tid in self._index]
+        self._compile(tractors, carry)
 
     def apply_command(self, command: Dict[str, Any]) -> None:
         # Goals are applied; a scene message can never teleport a running vehicle.
@@ -228,9 +361,13 @@ class MujocoAdapter(SimulatorAdapter):
             for ent in self.kin.entities.values():
                 if ent.kind == "tractor":
                     self._control(ent, TIMESTEP_S)
+            self._sync_trailers()
             self._mj.mj_step(self.model, self.data)
             self.kin.sim_time_s += TIMESTEP_S
             self._read_back()
+        stamp = time.time()
+        for ent in self.kin.entities.values():
+            ent.state_ts = stamp
         self._contacts()
         for ent in self.kin.entities.values():
             if ent.kind == "tractor":
@@ -250,9 +387,45 @@ class MujocoAdapter(SimulatorAdapter):
             speed = math.hypot(float(d.qvel[v]), float(d.qvel[v + 1]))
             ent.speed_mps = speed
             ent.moving = speed > ARRIVE_STOP_MPS or abs(float(d.qvel[v + 5])) > 0.12
+            ent.yaw_rate_dps = math.degrees(float(d.qvel[v + 5]))
             st = self._state[tid]
             st["z"] = float(d.qpos[q + 2])
             st["max_speed"] = max(st["max_speed"], speed)
+            tr = idx["trailer"]
+            if tr is None:
+                continue
+            # The trailer, READ from physics: where the hinge and its tyres put it.
+            fold = -math.degrees(float(d.qpos[tr["yaw_q"]]))      # tractor heading - trailer yaw
+            body = d.xpos[tr["body"]]
+            mat = d.xmat[tr["body"]]
+            yaw = math.atan2(float(mat[3]), float(mat[0]))
+            left, right = d.xpos[tr["wl"]], d.xpos[tr["wr"]]
+            axle = (float(left[0] + right[0]) / 2.0, float(left[1] + right[1]) / 2.0)
+            state = ent.trailer
+            if state is None:
+                state = ent.trailer = trailer_model.TrailerState(hitch=[0.0, 0.0], yaw_rad=yaw)
+                st["axle_last"] = axle
+            state.hitch = [float(body[0]), float(body[1])]
+            state.yaw_rad = yaw
+            state.length_m = math.hypot(state.hitch[0] - axle[0], state.hitch[1] - axle[1])
+            state.spin_left_rad = float(d.qpos[tr["spin"][0]])
+            state.spin_right_rad = float(d.qpos[tr["spin"][1]])
+            state.at_limit = abs(fold) >= TRAILER["max_hitch_angle_deg"] - 0.5
+            st["fold_deg"] = fold
+            # measured: how far the axle went sideways (tyre slip) this step
+            last = st.get("axle_last", axle)
+            ax, ay = axle[0] - last[0], axle[1] - last[1]
+            across = -ax * math.sin(yaw) + ay * math.cos(yaw)
+            st["axle_last"] = axle
+            tow = st["tow"]
+            tow["lateral_slip_m"] += abs(across)
+            tow["axle_travel_m"] += math.hypot(ax, ay)
+            tow["max_lateral_slip_mps"] = max(tow["max_lateral_slip_mps"], abs(across) / TIMESTEP_S)
+            tow["max_hitch_angle_deg"] = max(tow["max_hitch_angle_deg"], abs(fold))
+            pin = trailer_model.hitch_point(ent.pose, ent.heading_deg)
+            tow["max_hitch_separation_m"] = max(
+                tow["max_hitch_separation_m"],
+                math.hypot(pin[0] - state.hitch[0], pin[1] - state.hitch[1]))
 
     def _contacts(self) -> None:
         d = self.data
@@ -285,9 +458,86 @@ class MujocoAdapter(SimulatorAdapter):
             st["progress_at"], st["progress_pose"] = now, list(ent.pose)
             st["progress_heading"] = ent.heading_deg
             st["blocked"] = False
+            if not ent.blocked:
+                st["blocked_reason"] = None
             return
         if now - st["progress_at"] >= BLOCKED_AFTER_S:
             st["blocked"] = True
+            st["blocked_reason"] = "obstacle_contact" if st.get("contact") else "no_progress"
+
+    # -- towing -------------------------------------------------------------------
+    def _tow_refuse(self, ent: SimEntity, reason: str) -> None:
+        ent.blocked, ent.blocked_reason = True, reason
+        ent.route_ok, ent.route_reason = False, trailer_model.REASONS.get(reason, reason)
+
+    def _couple_when_ready(self, ent: SimEntity, dt: float) -> bool:
+        """A task with a towed implement: turn to face the route (the tractor
+        is still alone, so it may pivot), couple, then plan a path the pair can
+        drive.  Returns True once the trailer is on and a path exists."""
+        st, V = self._state[ent.id], VEHICLE
+        if ent.tow_state == "attached" and ent.tow_path is not None and ent.route_goal == ent.target:
+            return True
+        if ent.blocked and ent.route_goal == ent.target:
+            self._set_wheels(ent.id, 0.0, 0.0)
+            return False
+        if ent.tow_state != "attached":
+            if ent.route is None or ent.route_goal != ent.target:
+                plan = self.route_map.plan(list(ent.pose), list(ent.target))
+                ent.route_goal = list(ent.target)
+                ent.route = [list(p) for p in plan.get("points") or [list(ent.pose)]]
+                ent.route_index, ent.route_ok, ent.route_reason = 1, bool(plan.get("ok")), plan.get("reason")
+                ent.tow_path, ent.blocked, ent.blocked_reason = None, False, None
+            ent.tow_state = "aligning"
+            first = ent.route[1] if len(ent.route) > 1 else ent.target
+            err = _wrap(math.atan2(first[1] - ent.pose[1], first[0] - ent.pose[0])
+                        - math.radians(ent.heading_deg))
+            st["v_cmd"] = max(0.0, st["v_cmd"] - V["max_brake_mps2"] * dt)
+            still = st["v_cmd"] < 0.05 and ent.speed_mps < 0.08
+            if abs(err) > math.radians(COUPLE_ALIGN_DEG) or not still \
+                    or abs(ent.yaw_rate_dps or 0.0) > 2.0:
+                st["driving"] = abs(err) > math.radians(COUPLE_ALIGN_DEG)
+                max_yaw = math.radians(V["max_yaw_rate_dps"])
+                turn = max(-max_yaw, min(max_yaw, 1.6 * err)) if st["driving"] else 0.0
+                self._set_wheels(ent.id, st["v_cmd"], turn if still or st["driving"] else 0.0)
+                return False
+            gap, _who = trailer_model.clearance(trailer_model.footprint_circles(
+                ent.pose, ent.heading_deg, ent.heading_deg), self._shapes)
+            if gap < 0.0:
+                self._tow_refuse(ent, "trailer_no_room_to_couple")
+                self._set_wheels(ent.id, 0.0, 0.0)
+                return False
+            ent.tow_state, ent.trailer = "attached", None      # the body appears in _sync_trailers
+            st["tow"]["couplings"] += 1
+            st.pop("axle_last", None)
+        others = [(o.pose[0], o.pose[1], V["footprint_radius_m"])
+                  for o in self.kin.entities.values() if o.kind == "tractor" and o.id != ent.id]
+
+        def plan(clearance_m: float) -> Dict[str, Any]:
+            if clearance_m not in self._maps:
+                self._maps[clearance_m] = RouteMap(self._layout, clearance_m=clearance_m)
+            return self._maps[clearance_m].plan(list(ent.pose), list(ent.target), avoid=others)
+
+        def plan_from(start: Sequence[float], clearance_m: float) -> Dict[str, Any]:
+            if clearance_m not in self._maps:
+                self._maps[clearance_m] = RouteMap(self._layout, clearance_m=clearance_m)
+            return self._maps[clearance_m].plan(list(start), list(ent.target), avoid=others)
+
+        path, _used = trailer_model.plan_with_replans(
+            plan, ent.heading_deg, shapes=self._shapes, goal=list(ent.target),
+            pose=list(ent.pose), plan_from=plan_from,
+            arrive_radius_m=ent.work_radius_m if ent.activity_kind == "task" else 0.0)
+        ent.route_goal = list(ent.target)
+        ent.tow_plan = path.summary()
+        if not path.ok:
+            self._tow_refuse(ent, path.reason or "trailer_turn_too_tight")
+            self._set_wheels(ent.id, 0.0, 0.0)
+            return False
+        ent.tow_path = path.points
+        ent.route = [[p[0], p[1]] for p in path.points[::2]] + [[path.points[-1][0], path.points[-1][1]]]
+        ent.route_index, ent.route_ok, ent.route_reason = 1, True, None
+        ent.blocked, ent.blocked_reason = False, None
+        st["progress_at"], st["progress_pose"] = self.kin.sim_time_s, list(ent.pose)
+        return True
 
     def _set_wheels(self, tid: str, v: float, yaw_rate: float) -> None:
         """Forward speed and yaw rate -> four bounded wheel-speed commands."""
@@ -305,6 +555,7 @@ class MujocoAdapter(SimulatorAdapter):
         base = v / R
         left = max(-limit, min(limit, base - diff))
         right = max(-limit, min(limit, base + diff))
+        st["cmd"] = (v, yaw_rate, left, right)                # what was asked of the wheels
         ctrl = idx["ctrl"]
         self.data.ctrl[ctrl["fl"]] = self.data.ctrl[ctrl["rl"]] = left
         self.data.ctrl[ctrl["fr"]] = self.data.ctrl[ctrl["rr"]] = right
@@ -320,7 +571,18 @@ class MujocoAdapter(SimulatorAdapter):
             st["v_cmd"] = max(0.0, st["v_cmd"] - V["max_brake_mps2"] * dt)
             self._set_wheels(ent.id, st["v_cmd"], 0.0)
             return
-        if ent.route is None or ent.route_goal != ent.target:
+        towing = towed(ent.implement)
+        if towing and not self._couple_when_ready(ent, dt):
+            return
+        if towing and ent.trailer is not None and ent.trailer.at_limit and st["v_cmd"] > 0.0 \
+                and abs(st.get("fold_deg", 0.0)) >= TRAILER["max_hitch_angle_deg"] - 0.5:
+            # On the hinge's stop: a real drawbar would be bending.  Stop and say so.
+            ent.blocked, ent.blocked_reason = True, "trailer_jackknife"
+        if towing and ent.blocked:
+            st["v_cmd"] = max(0.0, st["v_cmd"] - V["max_brake_mps2"] * dt)
+            self._set_wheels(ent.id, st["v_cmd"], 0.0)
+            return
+        if not towing and (ent.route is None or ent.route_goal != ent.target):
             # The other vehicles are obstacles too, where they stand right now.
             others = [(o.pose[0], o.pose[1], V["footprint_radius_m"])
                       for o in self.kin.entities.values()
@@ -379,6 +641,8 @@ class MujocoAdapter(SimulatorAdapter):
         # from where the vehicle is level with it -- so a vehicle that is off the
         # line is steered back onto the line, not merely at the next waypoint.
         look = max(3.0, min(6.0, 2.0 + 1.2 * ent.speed_mps))
+        if towing:
+            look = max(TOW_LOOK_MIN_M, min(5.0, 1.6 + 1.2 * ent.speed_mps))
         k = ent.route_index
         ax, ay = ent.route[k - 1]
         bx, by = ent.route[k]
@@ -420,11 +684,40 @@ class MujocoAdapter(SimulatorAdapter):
         # the route needs can be made at.
         reach = max(1.0, math.hypot(tx - px, ty - py))
         v_goal = min(v_goal, YAW_AUTHORITY_RPS * reach / (2.0 * abs(math.sin(err)) + 1e-3))
-        if abs(err) > math.radians(35.0):
+        yaw_cmd = max(-max_yaw, min(max_yaw, 1.8 * err))
+        if towing:
+            # With a trailer on the pin nothing turns on the spot: keep rolling
+            # and never ask for a tighter arc than the trailer allows.
+            v_goal = max(0.35, min(v_goal, float(TRAILER["tow_speed_mps"])))
+            # Slow down BEFORE a bend: this model's yaw authority is small, and
+            # a pair that enters an arc too fast runs wide of the checked path.
+            path, at = ent.tow_path or [], min(len(ent.tow_path or []) - 1, ent.route_index * 2)
+            if path:
+                ahead = path[min(len(path) - 1, at + 16)][2] - path[max(0, at - 2)][2]
+                bend = abs((ahead + 180.0) % 360.0 - 180.0)
+                if bend > 8.0:
+                    v_goal = min(v_goal, TOW_BEND_SPEED_MPS)
+            # (corrections may be a little tighter than the planned minimum radius:
+            # the path itself never is, and the hinge has margin for a transient)
+            tightest = max(st["v_cmd"], 0.35) / (0.7 * float(TRAILER["min_turn_radius_m"]))
+            yaw_cmd = max(-tightest, min(tightest, yaw_cmd))
+            # Pure pursuit: the turn that leads through the look-ahead point,
+            # not a gain on the heading error -- with this vehicle's yaw lag
+            # that gain made the pair weave (+-12 deg of hitch angle at 2.2 m/s)
+            # and enter bends off the checked line.
+            rolling = max(ent.speed_mps, 0.35)
+            yaw_cmd = max(-tightest, min(tightest, 2.0 * rolling * math.sin(err) / reach))
+            # ... and never so tight that the pair folds onto the hinge's stop.
+            yaw_cmd = trailer_model.safe_yaw_rate(yaw_cmd, ent.speed_mps, st.get("fold_deg", 0.0))
+            # Tyre scrub eats part of the wheel differential: ask for more, by
+            # how far the measured yaw rate is from the wanted one.
+            measured = math.radians(ent.yaw_rate_dps or 0.0)
+            yaw_cmd += TOW_YAW_FEEDBACK * (yaw_cmd - measured)
+        elif abs(err) > math.radians(35.0):
             v_goal = 0.0                                    # turn first, then go
         dv = v_goal - st["v_cmd"]
         st["v_cmd"] += max(-V["max_brake_mps2"] * dt, min(V["max_accel_mps2"] * dt, dv))
-        self._set_wheels(ent.id, st["v_cmd"], max(-max_yaw, min(max_yaw, 1.8 * err)))
+        self._set_wheels(ent.id, st["v_cmd"], yaw_cmd)
 
     @staticmethod
     def _corner_deg(route: List[List[float]], k: int) -> float:
@@ -442,19 +735,40 @@ class MujocoAdapter(SimulatorAdapter):
             row = rows.get(tid)
             if row is None:
                 continue
-            row["blocked"] = bool(st["blocked"])
+            ent = self.kin.entities[tid]
+            row["blocked"] = bool(st["blocked"] or ent.blocked)
+            row["blocked_reason"] = ent.blocked_reason or st.get("blocked_reason")
             row["contact"] = st["contact"]
-            if st["blocked"]:
+            if row["blocked"]:
                 row["at_task"] = False                      # a blocked tractor has not arrived
+            if row.get("trailer") and row["trailer"].get("attachment") == "attached":
+                row["trailer"]["source"] = "physics"        # read from the simulated body
         return rows
+
+    def controls(self) -> Dict[str, Any]:
+        """The bounded commands of the last physics step: the controller's
+        forward-speed and yaw-rate targets and the wheel-speed set-points the
+        velocity servos were given (left pair, right pair)."""
+        out: Dict[str, Any] = {}
+        for tid, st in self._state.items():
+            v, yaw, left, right = st.get("cmd", (0.0, 0.0, 0.0, 0.0))
+            out[tid] = {"forward_speed_mps": round(v, 4), "yaw_rate_rps": round(yaw, 4),
+                        "wheel_speed_left_rps": round(left, 4),
+                        "wheel_speed_right_rps": round(right, 4)}
+        return out
 
     def routes(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
         for ent in self.kin.entities.values():
             if ent.kind == "tractor" and ent.route and ent.target:
+                points = ent.route[max(0, ent.route_index - 1):]
+                if len(points) > 80:
+                    points = points[::2] + [points[-1]]
                 out[ent.id] = {"ok": ent.route_ok, "reason": ent.route_reason,
-                               "points": ent.route[max(0, ent.route_index - 1):],
+                               "points": points,
                                "remaining_m": round(self.kin.route_remaining(ent), 1)}
+                if ent.tow_plan:
+                    out[ent.id]["tow"] = ent.tow_plan
         return out
 
     def health(self) -> Dict[str, Any]:
@@ -462,10 +776,13 @@ class MujocoAdapter(SimulatorAdapter):
                     if ent.kind == "tractor" and ent.target and not ent.route_ok]
         problems += [f"{tid}: blocked" + (f" (touching {st['contact']})" if st["contact"] else "")
                      for tid, st in self._state.items() if st["blocked"]]
+        problems += [f"{ent.id}: {ent.blocked_reason}" for ent in self.kin.entities.values()
+                     if ent.kind == "tractor" and ent.blocked and ent.blocked_reason]
         return {"ok": True, "problems": problems, "sim_time_s": round(self.kin.sim_time_s, 1),
                 "entities": len(self.kin.entities),
                 "physics": {tid: {"max_speed_mps": round(st["max_speed"], 2),
-                                  "contact_samples": st["contacts"], "blocked": st["blocked"]}
+                                  "contact_samples": st["contacts"], "blocked": st["blocked"],
+                                  "trailer": {k: round(v, 4) for k, v in st["tow"].items()}}
                             for tid, st in self._state.items()}}
 
     def stop(self) -> None:

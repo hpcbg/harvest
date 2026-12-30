@@ -16,7 +16,7 @@ viewing mode (see that script and README.md here for why each step is
 load-bearing).
 
 WHAT THIS PROCESS IS RESPONSIBLE FOR, and nothing else: receiving latched scene,
-goal and TASK commands on ``/harvest/sim/command`` (schema harvest-sim/1.1),
+goal and TASK commands on ``/harvest/sim/command`` (schema harvest-sim/1.2),
 building the demonstration field, DRAWING HARVEST's tasks where they are,
 DRIVING the tractors to them with wheel torques, running the work for as long as
 HARVEST said it takes, and publishing MEASURED poses, motion, docking and task
@@ -77,6 +77,7 @@ _VERSION = "harvest-isaac/2.0"
 #: A tractor counts as stopped below this speed.  Physics never settles at
 #: exactly zero: the wheels keep micro-rolling against the ground.
 _STOPPED_MPS = 0.15
+_TOW_STALL_UPDATES = 480        # app updates (about 8 s) of pushing without moving
 
 #: How many consecutive frames a tractor must be inside its work zone AND slow
 #: before the work starts.  The articulation's instantaneous linear velocity is
@@ -130,10 +131,90 @@ def _parse_args() -> argparse.Namespace:
                              "command mailbox, checks the camera prim moved, "
                              "then resets and checks its transform is EXACTLY "
                              "the original")
+    parser.add_argument("--record-dataset", metavar="DIR", default=None,
+                        help="no ROS, no HARVEST: build the packaged farm, drive the "
+                             "seeded scenario and record the onboard cameras natively "
+                             "(RTX) into DIR, a new or empty directory "
+                             "(docs/onboard-cameras-and-datasets.md)")
+    parser.add_argument("--dataset-seed", type=int, default=0)
+    parser.add_argument("--dataset-profile", default="pilot6_grid")
+    parser.add_argument("--dataset-tractor", default="tractor_1")
+    parser.add_argument("--dataset-cameras", default="front_rgb,rear_rgb")
+    parser.add_argument("--dataset-sample-hz", type=float, default=5.0)
+    parser.add_argument("--dataset-max-seconds", type=float, default=300.0)
+    parser.add_argument("--dataset-max-frames", type=int, default=4000)
+    parser.add_argument("--dataset-phases", default="",
+                        help="comma-separated subset of the scenario's phases (default: all)")
     args = parser.parse_args()
     if args.self_test_camera:
         args.self_test_preview = True
     return args
+
+
+def _tow_step(world, tow_states, rid, robot, goal, drive_target, arrival, farm_context,
+              route_maps, shapes):
+    """Towing for one tractor, one loop iteration (see towing.py).  Returns
+    (drive_target, arrival, drive keyword arguments, trailer telemetry or None)."""
+    from harvest_integrations.simulators.isaac import towing   # noqa: PLC0415
+
+    unit = world.trailers.get(rid)
+    state = tow_states.setdefault(rid, towing.TowState())
+    implement = goal.get("implement")
+    if unit is None or farm_context is None or unit.view is None:
+        return drive_target, arrival, {}, None
+    measured = unit.measure()
+
+    def plan(start, end, clearance):
+        if clearance not in route_maps:
+            from harvest_integrations.farm.routes import RouteMap   # noqa: PLC0415
+            route_maps[clearance] = (farm_context.routes if clearance == 0.0
+                                     else RouteMap(farm_context.layout, clearance_m=clearance))
+        # The other tractors are obstacles where they stand right now.
+        return route_maps[clearance].plan(list(start), list(end), avoid=[
+            (o.pose[0], o.pose[1], _FOOTPRINT_RADIUS_M)
+            for oid, o in world.robots.items() if oid != rid])
+
+    active = str(goal.get("activity") or "idle") in ("task", "charging")
+    decision = towing.decide(
+        state, implement=implement if active else None,
+        target=goal.get("target") if active else None,
+        pose=robot.pose, heading_deg=robot.heading_deg, speed_mps=robot.speed_mps,
+        hitch_angle_deg=(measured or {}).get("hitch_angle_deg"),
+        arrive_radius_m=arrival, plan=plan, shapes=shapes)
+    # Told to roll and not rolling (pushing against something): stop, say so.
+    pushing = decision["towing"] and decision["action"] == "steer" \
+        and robot.last_command.linear_mps > 0.3 and robot.speed_mps < 0.05
+    state.stalled = state.stalled + 1 if pushing else 0
+    if state.stalled > _TOW_STALL_UPDATES:
+        state.blocked_reason, decision["action"] = "no_progress", "hold"
+    if decision["uncouple"]:
+        unit.uncouple()
+        print(f"{_LOG} {rid} uncoupled the bin trailer", flush=True)
+    if decision["couple"]:
+        if unit.couple():
+            print(f"{_LOG} {rid} coupled the bin trailer (PhysX hitch joint); "
+                  f"tow path {state.plan}", flush=True)
+        else:
+            state.mode, state.blocked_reason = "aligning", "trailer_no_room_to_couple"
+    if state.mode == "none":
+        return drive_target, arrival, {}, None
+    block = measured if (state.mode == "attached" and measured) else {
+        "schema": "harvest-trailer/1", "implement": implement, "attachment": state.mode
+        if state.mode != "attached" else "attached"}
+    block["reason"] = state.blocked_reason
+    if decision["action"] == "hold":
+        return None, arrival, {}, block
+    if decision["action"] == "steer":
+        extra = {"towing": decision["towing"], "pivot_only": bool(decision.get("pivot_only"))}
+        if decision["towing"] and measured:
+            from harvest_integrations.farm import trailer as trailer_model   # noqa: PLC0415
+            fold = measured["hitch_angle_deg"]
+            extra["yaw_guard"] = lambda dps, speed: math.degrees(trailer_model.safe_yaw_rate(
+                math.radians(dps), speed, fold, scale=unit.scale))
+        if decision["max_speed"] is not None:
+            extra["speed_mps"] = decision["max_speed"]
+        return decision["target"], decision["arrival"], extra, block
+    return drive_target, arrival, {}, block
 
 
 def _list_models() -> int:
@@ -167,7 +248,7 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
     # self-tests leave the shared preview directory alone (a dashboard may be
     # watching a real farm through it) -- except --self-test-preview, whose
     # whole purpose is to publish into it.
-    is_self_test = args.self_test or args.self_test_drive
+    is_self_test = args.self_test or args.self_test_drive or bool(args.record_dataset)
     try:
         preview_settings = PreviewSettings.from_env()
     except ValueError as exc:
@@ -227,7 +308,6 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             CameraDirector)
         selftest_dir = None
         if args.self_test_camera:
-            import tempfile                                  # noqa: PLC0415
             selftest_dir = tempfile.mkdtemp(prefix="harvest-camera-selftest-")
         camera_director = CameraDirector(lambda: preview.publisher.session_id,
                                          directory=selftest_dir)
@@ -235,6 +315,19 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             camera_director = None
 
     world = HarvestWorld(model)
+    # Onboard cameras: prims on every chassis, rendered only on request.
+    from harvest_integrations.simulators.isaac.onboard import OnboardSensors  # noqa: PLC0415
+    world.sensors = OnboardSensors(model)
+    # The live feed of one requested mount (operator action; see onboard.py).
+    onboard_feed = None
+    if preview is not None and camera_director is not None:
+        from harvest_integrations.simulators.isaac.onboard import OnboardFeed  # noqa: PLC0415
+        onboard_feed = OnboardFeed(world.sensors, lambda: preview.publisher.session_id,
+                                   camera_director.directory, preview_settings.directory)
+    tow_states: dict = {}
+    trailer_blocks: dict = {}
+    route_maps: dict = {}
+    tow_shapes: list = []
     # The shared farm model: resolved per scene (see build_world).  `guide`
     # hands the drive controller the next point of a planned route.
     farm_context = None
@@ -246,8 +339,11 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
     def build_world(scene: dict, fingerprint: str,
                     tasks: Optional[dict] = None) -> None:
         """Stop, rebuild, play, re-bind.  The only way the stage changes shape."""
-        nonlocal attached, world_problems, world_scene, farm_context, guide
+        nonlocal attached, world_problems, world_scene, farm_context, guide, tow_shapes
         world_scene = scene
+        tow_states.clear()
+        trailer_blocks.clear()
+        route_maps.clear()
         farm_context, farm_detail = farm_scene.load_farm(scene)
         if farm_context is not None:
             try:
@@ -256,6 +352,11 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             except OSError as exc:
                 farm_context, farm_detail = None, f"the farm layer could not be written ({exc.strerror})"
         guide = farm_scene.WaypointGuide(farm_context.routes) if farm_context else None
+        if farm_context is not None:
+            from harvest_integrations.farm import inventory     # noqa: PLC0415
+            tow_shapes = inventory.collision_shapes(farm_context.layout)
+        else:
+            tow_shapes = []
         print(f"{_LOG} farm: {farm_detail}"
               + ("" if farm_context else " — using the plain field"), flush=True)
         app_utils.stop()
@@ -286,10 +387,17 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             preview.on_stage_built(selected)
         if camera_director is not None:
             camera_director.on_stage_built(world)
+        if onboard_feed is not None:
+            onboard_feed.on_stage_built()
         print(f"{_LOG} scene applied: {len(world.robots)} tractors "
               f"({attached} driveable), {len(world.chargers)} chargers, "
               f"{len(world.tasks)} task markers, fingerprint {fingerprint}",
               flush=True)
+
+    if args.record_dataset:
+        return _record_dataset(simulation_app, world, build_world, args, model,
+                               lambda: (farm_context, guide, tow_shapes),
+                               tow_states, route_maps)
 
     # ---- the self-test that needs no ROS at all -----------------------------
     if args.self_test_drive or args.self_test_preview:
@@ -385,7 +493,19 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                 "task_progress_pct": round(
                     float(state.get("progress_pct", 0.0)), 1),
                 "task_complete": bool(state.get("complete")),
+                # ---- additive (harvest-sim/1.2) ----------------------------
+                "yaw_rate_dps": (round(robot.yaw_rate_dps, 2)
+                                 if robot.yaw_rate_dps is not None else None),
+                "implement": goal.get("implement"),
+                "state_ts": round(time.time(), 3),
             }
+            block = trailer_blocks.get(rid)
+            if block:
+                out[rid]["trailer"] = {**block, "ts": out[rid]["state_ts"]}
+                if block.get("reason"):
+                    # Stopped short with a trailer: say so, and never "at task".
+                    out[rid]["blocked"] = True
+                    out[rid]["blocked_reason"] = block["reason"]
             route = guide.route(rid) if guide is not None else None
             if route is not None and target:
                 # The PLANNED route (what the vehicle is aiming at), kept apart
@@ -433,7 +553,9 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                 "camera": (camera_director.stats()
                            if camera_director is not None else {}),
                 "robot_model": model.describe(),
-                "physics": "PhysX articulation, skid-steer wheel drives",
+                "onboard": world.sensors.stats() if world.sensors is not None else {},
+                "physics": "PhysX articulation, skid-steer wheel drives; bin trailer "
+                           "on a PhysX revolute hitch joint",
                 "problems": world_problems,
             },
             entities=entities, fingerprint=world.fingerprint, stats=stats))))
@@ -468,6 +590,8 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                 camera_director.tick(world)
             if preview is not None:
                 preview.tick()
+            if onboard_feed is not None:
+                onboard_feed.tick()
             rclpy.spin_once(node, timeout_sec=0.0)
 
             while pending:
@@ -570,8 +694,11 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                         rid, robot.pose, drive_target, arrival,
                         others=[(o.pose[0], o.pose[1], _FOOTPRINT_RADIUS_M)
                                 for oid, o in world.robots.items() if oid != rid])
+                drive_target, arrival, tow_kwargs, trailer_blocks[rid] = _tow_step(
+                    world, tow_states, rid, robot, goal, drive_target, arrival,
+                    farm_context, route_maps, tow_shapes)
                 robot.drive_towards(drive_target, arrival_radius_m=arrival,
-                                    speed_mps=args.speed)
+                                    **{"speed_mps": args.speed, **tow_kwargs})
                 robot.set_activity_colour(_ACTIVITY_COLOURS.get(
                     contract.activity(task_id=state.get("task_id"),
                                       at_task=bool(state.get("at_task")),
@@ -598,12 +725,196 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
         # The preview first: its worker is stopped and the directory is left
         # saying "stopped", so the dashboard reports a stopped simulator rather
         # than a lost camera.
+        if onboard_feed is not None:
+            onboard_feed.close()
         if camera_director is not None:
             camera_director.close()
         if preview is not None:
             preview.close()
         rclpy.shutdown()
         simulation_app.close()
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+#  Native dataset recording: no ROS, no HARVEST, no network
+# --------------------------------------------------------------------------- #
+def _record_dataset(simulation_app, world, build_world, args, model, context,
+                    tow_states, route_maps) -> int:
+    """Drive the seeded scenario in the packaged farm and record the onboard
+    cameras with Isaac's own renderer.  PhysX moves the vehicle (and the
+    trailer, on its hitch joint); the frames are RTX render products of the
+    chassis-parented cameras; the commands are this app's drive controller's.
+    """
+    import yaml                                             # noqa: PLC0415
+    import omni.timeline                                    # noqa: PLC0415
+    from harvest_integrations.dataset import scenario as scenarios   # noqa: PLC0415
+    from harvest_integrations.dataset.episode_writer import EpisodeWriter  # noqa: PLC0415
+    from harvest_integrations.dataset.recorder import RecordingError  # noqa: PLC0415
+    from harvest_integrations.farm import profiles          # noqa: PLC0415
+    from harvest_integrations.farm.layout import build_layout  # noqa: PLC0415
+    from harvest_integrations.simulators.isaac.onboard import RENDERER_ID  # noqa: PLC0415
+
+    repo = _HERE.parents[3]
+    cfg = profiles.apply(yaml.safe_load((repo / "config.yaml").read_text(encoding="utf-8")) or {},
+                         args.dataset_profile)
+    layout, scene = build_layout(cfg), contract.scene_from_config(cfg)
+    rid = args.dataset_tractor
+    mounts = [m for m in args.dataset_cameras.split(",") if m]
+    # The farm this stage is built from is the profile asked for here.
+    os.environ["HARVEST_FARM_PROFILE"] = args.dataset_profile
+    build_world(scene, contract.scene_fingerprint(scene))
+    farm_context, guide, tow_shapes = context()
+    robot = world.robots.get(rid)
+    if robot is None or not robot.ready or farm_context is None:
+        print(f"{_LOG} record-dataset FAILED: tractor {rid} is not driveable in the farm "
+              f"({getattr(robot, 'attach_error', 'no such tractor')})", file=sys.stderr, flush=True)
+        _shutdown(simulation_app, None)
+        return 5
+    plan = scenarios.build("orchard_tow", layout, scene, rid, args.dataset_seed)
+    if not world.sensors.request(rid, mounts):
+        print(f"{_LOG} record-dataset FAILED: cameras unavailable: {world.sensors.problems}",
+              file=sys.stderr, flush=True)
+        _shutdown(simulation_app, None)
+        return 5
+    timeline = omni.timeline.get_timeline_interface()
+    try:
+        writer = EpisodeWriter(
+            out=args.record_dataset, mounts=mounts, tractor=rid, profile=args.dataset_profile,
+            seed=args.dataset_seed, scenario={"name": plan["name"], "choices": plan["choices"]},
+            layout_fingerprint=layout.get("fingerprint"), sensor_cfg=cfg,
+            max_frames=args.dataset_max_frames,
+            backend={"id": "isaac", "motion_model": "rigid_body_physics",
+                     "motion_label": "PhysX articulation, skid-steer wheel drives",
+                     "robot_model": model.describe(),
+                     "vehicle_scale": world.sensors.stats()["vehicle_scale"],
+                     "trailer": "physics (PhysX revolute hitch joint)",
+                     "approximations": ["proxy vehicle (boxes and spheres), flat ground",
+                                        "skid steering; no steering linkage"]},
+            renderer={"id": RENDERER_ID, "available": True, "gpu": True,
+                      "kind": "Isaac Sim RTX render products of chassis-parented cameras",
+                      "intrinsics_checked": world.sensors.intrinsics_ok},
+            control_source={"id": "scripted_goals+isaac_drive_controller",
+                            "goals": f"scenario '{plan['name']}' (seeded)",
+                            "low_level": "this app's closed-loop drive controller; its speed and "
+                                         "yaw-rate commands and the wheel-speed targets are recorded",
+                            "human_driver": False, "real_vehicle": False},
+            timing={"sim_hz": None, "sample_hz": args.dataset_sample_hz,
+                    "clock": "the Kit timeline (simulated seconds)",
+                    "measured": "state read from PhysX after the app update of the record's tick",
+                    "commanded": "the command applied after the PREVIOUS tick's measurement, i.e. "
+                                 "in force during the interval that ended at this state",
+                    "sync": "all mounts are read from the same app update: offset 0 s between cameras",
+                    "state_image_offset": "NOT MEASURED: a frame is the newest completed render at "
+                                          "the time the state is read and may be one or two app "
+                                          "updates older than it",
+                    "sync_tolerance_s": 0.0})
+    except RecordingError as exc:
+        print(f"{_LOG} record-dataset FAILED: {exc}", file=sys.stderr, flush=True)
+        _shutdown(simulation_app, None)
+        return 2
+    print(f"{_LOG} record-dataset: {rid}, cameras {mounts}, seed {args.dataset_seed}, "
+          f"profile {args.dataset_profile} -> {writer.target}", flush=True)
+    for _ in range(30):                                   # let the render products warm up
+        simulation_app.update()
+    tick, termination, next_sample, trailer_block = 0, None, 0.0, None
+    t0 = timeline.get_current_time()
+    period = 1.0 / max(0.1, args.dataset_sample_hz)
+    radius = model.wheel_radius
+    only = [name for name in args.dataset_phases.split(",") if name]
+    for phase in plan["phases"]:
+        if only and phase["name"] not in only:
+            continue
+        goal = phase["goal"]
+        entry = {"name": phase["name"], "start_tick": tick + 1, "goal": goal["target"],
+                 "implement": goal.get("implement"), "outcome": None}
+        writer.phases.append(entry)
+        guide.clear(rid)
+        deadline = timeline.get_current_time() + phase["timeout_s"]
+        settled = 0
+        while simulation_app.is_running():
+            last = robot.last_command
+            simulation_app.update()
+            tick += 1
+            now = timeline.get_current_time() - t0
+            robot.measure()
+            target = (float(goal["target"][0]), float(goal["target"][1]))
+            distance = math.hypot(target[0] - robot.pose[0], target[1] - robot.pose[1])
+            arrive = float(goal.get("work_radius_m", 2.0))
+            drive_target, arrival = guide.next_point(rid, robot.pose, target, arrive, others=[])
+            drive_target, arrival, tow_kwargs, trailer_block = _tow_step(
+                world, tow_states, rid, robot, goal, drive_target, arrival, farm_context,
+                route_maps, tow_shapes)
+            if now >= next_sample:
+                next_sample = now + period
+                attached = bool(trailer_block and trailer_block.get("attachment") == "attached")
+                yaw_cmd = math.radians(last.yaw_rate_dps)
+                measured = {
+                    "pose_m": [round(robot.pose[0], 3), round(robot.pose[1], 3)],
+                    "heading_deg": round(robot.heading_deg, 2), "speed_mps": round(robot.speed_mps, 3),
+                    "yaw_rate_dps": (round(robot.yaw_rate_dps, 2) if robot.yaw_rate_dps is not None else None),
+                    "moving": robot.speed_mps > _STOPPED_MPS,
+                    "hitch_angle_deg": trailer_block.get("hitch_angle_deg") if attached else None,
+                    "trailer_yaw_deg": trailer_block.get("yaw_deg") if attached else None,
+                    "trailer_attachment": (trailer_block or {}).get("attachment", "none"),
+                    "trailer_source": "physics" if attached else None,
+                    "blocked": bool(trailer_block and trailer_block.get("reason")),
+                    "blocked_reason": (trailer_block or {}).get("reason"),
+                    "battery_soc_pct": None, "pitch_roll_deg": None}
+                commanded = {
+                    "goal_xy_m": goal["target"], "activity": goal["activity"],
+                    "implement": goal.get("implement"),
+                    "forward_speed_mps": round(last.linear_mps, 4), "yaw_rate_rps": round(yaw_cmd, 4),
+                    "wheel_speed_left_rps": round((last.linear_mps - yaw_cmd * model.track / 2) / radius, 4),
+                    "wheel_speed_right_rps": round((last.linear_mps + yaw_cmd * model.track / 2) / radius, 4),
+                    "steering_angle_deg": None}
+                route = guide.route(rid) or {}
+                writer.add(tick=tick, sim_time_s=now, phase=phase["name"], task_id=goal.get("task_id"),
+                           measured=measured, commanded=commanded, images=world.sensors.frames(),
+                           derived={"distance_to_goal_m": round(distance, 2),
+                                    "curvature_1pm": (round(math.radians(robot.yaw_rate_dps) / robot.speed_mps, 5)
+                                                      if robot.yaw_rate_dps is not None and robot.speed_mps >= 0.2 else None)},
+                           privileged={"planned_route": route.get("points"),
+                                       "note": "not visible to any camera; never a model input"})
+                if writer.samples % 50 == 0:
+                    print(f"{_LOG}   {phase['name']}: t={now:.0f} s, {writer.seq} frames, "
+                          f"{distance:.1f} m to go", flush=True)
+            robot.drive_towards(drive_target, arrival_radius_m=arrival,
+                                **{"speed_mps": args.speed, **tow_kwargs})
+            settled = settled + 1 if (distance <= arrive and robot.speed_mps <= _STOPPED_MPS) else 0
+            if settled >= 30:
+                entry["outcome"] = "reached"
+                break
+            if trailer_block and trailer_block.get("reason"):
+                entry["outcome"] = termination = f"blocked:{trailer_block['reason']}"
+                break
+            if timeline.get_current_time() >= deadline:
+                entry["outcome"] = termination = "phase_timeout"
+                break
+            if now >= args.dataset_max_seconds:
+                entry["outcome"] = termination = "max_seconds"
+                break
+            if writer.full:
+                entry["outcome"] = termination = writer.full
+                break
+        entry["end_tick"] = tick
+        if termination or not simulation_app.is_running():
+            break
+    unit = world.trailers.get(rid)
+    doc = writer.close(termination or "scenario_completed", {
+        "sim_seconds": round(timeline.get_current_time() - t0, 3),
+        "engine_health": {"onboard": world.sensors.stats(),
+                          "max_hitch_angle_deg": round(unit.max_angle_deg, 2) if unit else None,
+                          "max_hitch_separation_m": round(unit.max_separation_m, 4) if unit else None}})
+    world.sensors.release()
+    print(f"{_LOG} record-dataset: {doc['counts']['frames']} frames, {doc['bytes'] / 1e6:.1f} MB, "
+          f"{doc['sim_seconds']} s simulated in {doc['wall_seconds']} s; phases "
+          + ", ".join(f"{p['name']}={p['outcome']}" for p in doc["phases"])
+          + f"; ended {doc['termination_reason']}; hitch max "
+          f"{doc['engine_health']['max_hitch_angle_deg']} deg, separation "
+          f"{doc['engine_health']['max_hitch_separation_m']} m", flush=True)
+    print(f"{_LOG} record-dataset ok -> {doc['path']}", flush=True)
+    _shutdown(simulation_app, None)
     return 0
 
 

@@ -316,7 +316,7 @@ class DashboardBrowserTest(unittest.TestCase):
         self.assertEqual(self.js("LV.session"), other.evaluate("LV.session"))
 
     # ── live states ──────────────────────────────────────────────────────
-    def test_no_camera_is_a_truthful_empty_state_with_a_separate_recording(self):
+    def test_no_camera_is_a_truthful_empty_state_and_requests_no_recording(self):
         self.open("live")
         self.wait_js("LV.doc !== null")
         self.assertEqual(self.text("#lv-empty-t"), "No live camera is connected.")
@@ -326,18 +326,17 @@ class DashboardBrowserTest(unittest.TestCase):
             self.assertTrue(self.js(f"document.getElementById('{control}').disabled"), control)
             self.assertTrue(self.js(f"document.getElementById('{control}').title.length > 0"), control)
         self.assertFalse([u for _m, u in self.requests if "stream.mjpg" in u or "frame.jpg" in u])
-        # The recording is offered in its own panel and never plays by itself.
-        self.assertTrue(self.page.is_visible("#lv-rec"))
-        self.assertIn("NOT THE FARM RUNNING NOW", self.text("#lv-rec"))
-        self.assertTrue(self.js("document.getElementById('lv-rec-img').src.includes('media/isaac-sim-farm-overview.jpg')"))
-        self.assertFalse([u for _m, u in self.requests if u.endswith(".gif") or ".gif?" in u])
-        self.page.click("#lv-rec-play")
-        self.wait_js("document.getElementById('lv-rec-img').src.includes('media/isaac-sim-task-cycle.gif')")
-        self.assertIn("recording", self.text("#lv-rec-hint"))
-        self.assertFalse(self.js("LV.hasImage"), "a recording never becomes the live picture")
-        self.assertEqual(self.text("#lv-empty-t"), "No live camera is connected.")
-        self.page.click("#lv-rec-stop")
-        self.wait_js("document.getElementById('lv-rec-img').src.includes('farm-overview.jpg')")
+        # No recording and no example still: nothing of the kind is on the page
+        # or fetched, and the copy names the supported fallback instead.
+        self.assertEqual(self.js("document.querySelectorAll('[id^=lv-rec],#lv-example,#lv-exflag').length"), 0)
+        self.assertNotIn("recorded example", self.text("#live-main").lower())
+        self.assertIn("Lightweight CPU", self.text("#lv-empty-s"))
+        self.page.wait_for_timeout(2500)                    # a couple of status polls
+        self.page.reload()
+        self.page.click("#vtab-live")
+        self.wait_js("LV.doc !== null")
+        self.page.wait_for_timeout(500)
+        self.assertFalse([u for _m, u in self.requests if "/media/" in u or ".gif" in u])
         # Launch instructions live under "For operators", closed by default.
         self.assertFalse(self.js("document.querySelectorAll('details.lv-more')[1].open"))
         self.assertIn("./run_harvest_dashboard.sh isaac", self.js("document.getElementById('lv-operators').textContent"))
@@ -503,14 +502,12 @@ class DashboardBrowserTest(unittest.TestCase):
         self.page.click("#lv-pause")
         self.wait_live()
         self.page.click("#lv-retry")
-        self.page.click("#lv-rec-play")
-        self.page.click("#lv-rec-stop")
         self.page.wait_for_timeout(2500)
         self.assertEqual([(m, u) for m, u in self.requests if m in MUTATING], [])
         # Passive viewing reads; it never writes.  (/api/simulator/status is the
         # read-only state of the Start button; the deliberate actions and the
         # exact requests they send are in tests/test_simulator_browser.py.)
-        allowed = ("/api/visualization", "/api/tasks", "/api/fleet/snapshot", "/media/",
+        allowed = ("/api/visualization", "/api/tasks", "/api/fleet/snapshot",
                    "/health", "/api/config", "/chart.js", "/api/simulator/status",
                    # the browser's own farm views: static files and read-only state
                    "/api/simulator/state", "/api/farm/", "/web/", "/farm-assets/")

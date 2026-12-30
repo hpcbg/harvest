@@ -57,9 +57,11 @@ harvest/
 │   │   ├── fake_io.py        #     In-memory backend for tests
 │   │   └── fleet_backend.py  #     DeviceFleetInterface (FleetInterface over field devices)
 │   ├── farm/                 #   Shared farm model: conventions, layout, profiles, vehicle,
-│   │   │                     #     routes, inventory, procedural assets, GLB/USD export, CLI
+│   │   │                     #     sensor mounts, trailer model, routes, inventory, assets, CLI
 │   │   ├── profiles/         #     pilot6_grid / pilot6_offgrid_solar / pilot6_agrivoltaics
 │   │   └── assets/           #     Prebuilt bundle: farm_assets.glb, .usda, manifest.json
+│   ├── dataset/              #   Simulation-only driving datasets: recorder, software renderer,
+│   │                         #     reader / validator / split / contact sheet, CLI
 │   ├── control/              #   Host simulator controller: manager, engines registry,
 │   │                         #     private socket daemon, operator access, service
 │   ├── simstate.py           #   One authority: accepts engine reports for the live session only
@@ -70,6 +72,7 @@ harvest/
 │   │   ├── mujoco_backend.py #     MuJoCo CPU engine (direct MJCF exporter + drive control)
 │   │   ├── runner.py         #     Runs a CPU engine against the dashboard, no browser needed
 │   │   └── isaac/            #     Optional Isaac Sim layer: contract, motion core,
+│   │                         #     onboard cameras, trailer joint, towing decisions,
 │   │                         #     GPU-free stub, robot-model registry, world, farm_scene
 │   │                         #     (orchard layer + route guide), WebRTC, standalone app
 │   ├── fiware/               #   NGSI-LD client, entity mapping, sync daemon

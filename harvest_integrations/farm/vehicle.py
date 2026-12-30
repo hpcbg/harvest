@@ -64,10 +64,60 @@ VEHICLE: Dict[str, Any] = {
 
 #: Implements a task may name (``tasks[].implement`` in a profile).  They are
 #: drawn attached; no cutting, pruning or harvesting process is simulated.
+#: ``mount`` says how the implement is carried, and that decides how it moves:
+#: "rear" and "deck" implements are RIGID with the tractor (a three-point
+#: mounted mower, a platform bolted to the deck); a "towed" implement hangs on
+#: a pin and has its own axle, so it articulates -- see TRAILER below and
+#: ``farm/trailer.py``.
 IMPLEMENTS = {
     "mower": {"label": "Mulching mower", "size": [0.9, 1.5, 0.45], "mount": "rear"},
-    "trailer": {"label": "Bin trailer", "size": [2.2, 1.3, 0.9], "mount": "rear"},
+    "trailer": {"label": "Bin trailer", "size": [2.45, 1.6, 1.12], "mount": "towed"},
     "platform": {"label": "Pruning platform", "size": [1.2, 1.2, 0.3], "mount": "deck"},
 }
 
-__all__ = ["VEHICLE", "IMPLEMENTS"]
+#: The single-axle bin trailer, and the joint it hangs on.
+#:
+#: Every length is measured on the trailer MESH (``farm/assets.py``
+#: ``implement_trailer``), which is itself an estimate -- no manufacturer
+#: drawing of a ZETRABOT trailer exists in this repository.  Trailer frame:
+#: origin at the DRAWBAR EYE projected on the ground, +x towards the tractor,
+#: +y left, +z up.  The eye sits on the tractor's tow pin, which is the pivot.
+TRAILER: Dict[str, Any] = {
+    "name": "Single-axle bin trailer",
+    "basis": ("Estimate: dimensions read from HARVEST's own procedural mesh; mass, inertia "
+              "and the articulation limit are assumptions. Not a manufacturer specification."),
+    # -- the joint -------------------------------------------------------------
+    # The tow pin in the TRACTOR frame: on the centreline, 0.12 m behind the
+    # rear face of the deck, between the lower links.  Behind the rear axle by
+    # 0.69 m -- an offset hitch, which is why the trailer swings OUT at the
+    # start of a turn.
+    "tow_pin_local": [VEHICLE["hitch_rear_local"][0], 0.0, 0.44],
+    "drawbar_eye_local": [0.0, 0.0, 0.44],      # trailer frame: the eye, on the pin
+    "pin_radius_m": 0.03,
+    # -- the body --------------------------------------------------------------
+    "drawbar_length_m": 0.75,                   # eye to the front edge of the deck
+    "hitch_to_axle_m": 1.70,                    # eye (pivot) to the axle line
+    "axle_local": [-1.70, 0.0, 0.27],
+    "wheel_radius_m": 0.27,
+    "wheel_width_m": 0.16,
+    "track_m": 1.44,                            # tyre centre to tyre centre
+    "width_m": 1.60,                            # over the tyres
+    "deck_width_m": 1.25,
+    "body_front_m": -0.75, "body_rear_m": -2.45,   # deck extent along the trailer's x
+    "height_m": 1.12,                           # top of the fruit bins, from the ground
+    "mass_kg": 380.0,                           # ASSUMED: chassis + two part-filled bins
+    "wheel_mass_kg": 12.0,
+    # -- how far it may fold ---------------------------------------------------
+    # Measured on the meshes: at about 57 degrees the front corner of the bin
+    # deck reaches the plane of the tractor's rear face.  The limit is set just
+    # inside that; the simulators refuse to go beyond it.
+    "max_hitch_angle_deg": 55.0,
+    # The tightest turn the towing tractor is planned to make.  On a steady
+    # circle of this radius the hitch settles near 43 degrees (see
+    # ``trailer.steady_hitch_angle_deg``), which leaves a margin to the limit.
+    "min_turn_radius_m": 4.0,
+    "tow_speed_mps": 2.2,                       # ASSUMED towing speed, below the work speed
+}
+TRAILER["tractor_hitch_offset_m"] = -TRAILER["tow_pin_local"][0]
+
+__all__ = ["VEHICLE", "IMPLEMENTS", "TRAILER"]

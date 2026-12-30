@@ -1,5 +1,5 @@
 """
-HARVEST <-> simulator wire contract (schema ``harvest-sim/1.1``).
+HARVEST <-> simulator wire contract (schema ``harvest-sim/1.2``).
 
 One pure-stdlib module imported by *both* ends of the simulation channel --
 the ROS 2 Isaac bridge (container), the GPU-free stub simulator (container)
@@ -26,13 +26,19 @@ Command (bridge -> simulator), sent on every fleet snapshot::
      "goals": {tractor_id: {"target": [x,y], "charging": bool,
                             "docked_charger": id|null, "soc_pct": float,
                             "activity": "task"|"charging"|"idle",
-                            "task_id": id|null}},
+                            "task_id": id|null,
+                            "implement": id|null}},      # 1.2
      "chargers": {charger_id: {"active": bool, "power_kw": float}},
      "tasks": {task_id: {"name": str, "location": [x,y],
                          "work_radius_m": float, "state": TASK_STATES,
                          "assigned_tractor": id|null, "priority": str,
                          "progress_pct": float, "work_seconds": float,
                          "emphasis": bool}}}
+
+``goals[].implement`` and the telemetry ``trailer`` block were added in 1.2
+(additive: a 1.1 reader ignores them).  ``implement`` is the id of the
+implement the tractor's task names (``farm/vehicle.py`` IMPLEMENTS); a TOWED
+one makes the simulator couple the bin trailer for as long as the task lasts.
 
 ``tasks`` was added in 1.1 (additive, so a 1.0 reader still works).  Every field
 in it is a CONSEQUENCE of a HARVEST decision: where the work is, how long it
@@ -52,8 +58,27 @@ Telemetry (simulator -> bridge), published periodically::
                        "activity": one of ACTIVITIES,
                        "task_id": id|null, "at_task": bool,
                        "task_progress_pct": float, "task_complete": bool,
-                       "distance_to_target_m": float}},
+                       "distance_to_target_m": float,
+                       "yaw_rate_dps": float,            # 1.2, measured
+                       "blocked": bool, "blocked_reason": code|null,
+                       "trailer": {...}|null}},          # 1.2, see below
      "stats": {"entities_synced": int, "sim_time_s": float}}
+
+``trailer`` (1.2) is present while a task with a towed implement is assigned
+to the tractor (``farm/trailer.py`` ``telemetry``)::
+
+    {"schema": "harvest-trailer/1", "implement": "trailer",
+     "attachment": "attached"|"aligning"|"detached",
+     "source": "constrained_model"|"physics",
+     "hitch": [x, y], "axle": [x, y],        # world metres: the pin, the axle midpoint
+     "yaw_deg": float,                        # the trailer body's heading
+     "hitch_angle_deg": float,                # tractor heading - trailer yaw, signed:
+                                              #   positive in a LEFT turn driven forwards
+     "wheel_spin_rad": [left, right], "at_limit": bool,
+     "reason": code|null, "ts": float}        # ts: when the engine computed it
+
+It is computed ONCE per simulation step by the engine and carried unchanged
+to every viewer; no viewer derives, eases or delays a trailer pose of its own.
 
 Both simulators fill the fields above.  The Isaac backend adds measured
 physical detail the stand-in has no notion of -- ``speed_mps``,
@@ -77,7 +102,7 @@ import json
 import time
 from typing import Any, Dict, List, Optional
 
-SCHEMA_VERSION = "harvest-sim/1.1"
+SCHEMA_VERSION = "harvest-sim/1.2"
 
 # Topic names.  harvest_ros.topics defines the same strings for the bridge
 # side; tests/test_isaac_contract.py asserts they stay identical.  Neither
@@ -316,6 +341,8 @@ def goals_from_snapshot(scene: Dict[str, Any],
             "work_seconds": float(task.get("work_seconds", 0.0)) if task else 0.0,
             "work_radius_m": float((task or {}).get("work_radius_m",
                                                     default_radius)),
+            # The implement the task names (None for charging and idling).
+            "implement": (task or {}).get("implement") or None,
         }
     return {"goals": goals, "chargers": chargers, "tasks": tasks}
 

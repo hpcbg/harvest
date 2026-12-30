@@ -83,3 +83,6 @@ ros2_ws/log/
 # Telemetry — the supplied mission export + report at the repo ROOT only
 # (anchored: harvest_integrations/telemetry/ is source code and stays tracked)
 /telemetry/
+# The optional MuJoCo CPU engine (scripts/setup_mujoco.sh) and recorded datasets
+.venv-mujoco/
+/datasets/

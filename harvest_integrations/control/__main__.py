@@ -8,6 +8,8 @@
     restart    stop, then start
     pid        print the managed simulator's pid (nothing when it is not running)
     quit       stop the controller itself (not the simulator)
+    mujoco-check   say which Python would run the MuJoCo CPU engine, what was
+                   checked and how to repair it (local diagnostic; exit 0 = usable)
 
 Every command goes to the running controller when there is one, and otherwise
 performs the same operation directly under the same interprocess lock -- so the
@@ -157,6 +159,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("The simulation stopped." if reply.get("stopped")
               else "No simulation was running (nothing HARVEST started).")
         return 0
+    if command == "mujoco-check":
+        from . import mujoco_env
+        code, text = mujoco_env.describe(Path(__file__).resolve().parents[2])
+        print(text)
+        serving = _via_controller("choices", timeout=5.0)
+        if serving and serving.get("ok"):
+            seen = next((e for e in serving.get("engines", []) if e.get("id") == "mujoco"), {})
+            print(f"\nThe running controller currently reports MuJoCo as "
+                  f"{'available' if seen.get('available') else 'unavailable'}"
+                  + ("" if seen.get("available") == (code == 0) else
+                     " -- it differs from this check: choose Recheck availability in "
+                     "Live Farm, or restart HARVEST if HARVEST_MUJOCO_PYTHON changed."))
+        return code
     if command == "quit":
         pid_file = default_control_dir() / "controller.pid"
         try:

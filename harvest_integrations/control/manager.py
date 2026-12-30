@@ -128,6 +128,11 @@ REASONS: Dict[str, Tuple[str, str, bool]] = {
     "no_engine": (
         "No simulation engine can run on this computer.",
         "Check the HARVEST installation; the Lightweight CPU engine is bundled.", False),
+    # MuJoCo: each cause by name (control/mujoco_env.py), never one catch-all.
+    # Retrying the same engine helps only after the repair, so the page offers
+    # Recheck availability and the Lightweight CPU engine instead.
+    **{code: (text, repair, False)
+       for code, (text, repair) in engine_registry.mujoco_env.REASONS.items()},
     "engine_not_installed": (
         "The selected engine's software is not installed.",
         "Install it, or start with another engine.", False),
@@ -709,6 +714,8 @@ class SimulatorManager:
         for path in (self.preview_dir / frames.FRAME_FILE,
                      self.preview_dir / frames.STATUS_FILE,
                      self.camera_command_path, self.camera_state_path, self.heartbeat_path,
+                     self.run_dir / "onboard_cmd.json",
+                     self.preview_dir / "onboard.jpg", self.preview_dir / "onboard.json",
                      self.prepared_path, self.run_dir / "seen_live.json"):
             try:
                 path.unlink()
@@ -946,6 +953,55 @@ class SimulatorManager:
                         {"session_id": session, "command": self._camera_command})
         return {"ok": True, "accepted": True, "command_id": command_id,
                 "session_id": session}
+
+    #: How long a native onboard capture runs without a viewer fetching it.
+    ONBOARD_LEASE_S = 90.0
+
+    def onboard(self, payload: Any) -> Dict[str, Any]:
+        """Ask the running Isaac Sim to render ONE fixed camera mount of one
+        tractor natively -- or to stop.  Closed vocabulary: the session, a
+        tractor id the scene reports, a mount id of the sensor manifest.  The
+        request is a lease; ``renew`` extends one that exists, nothing else."""
+        from harvest_integrations.farm import sensors          # noqa: PLC0415
+        path = self.run_dir / "onboard_cmd.json"
+        if not isinstance(payload, dict) or set(payload) - {"session_id", "tractor", "mount",
+                                                             "release", "renew"} \
+                or not isinstance(payload.get("session_id"), str):
+            return {"ok": False, "accepted": False, "reason": "bad_request",
+                    "message": "Send a session id with a tractor and a camera mount."}
+        if self.record() is None:
+            return self._camera_refusal("not_running")
+        state = self._camera_state()
+        if not state:
+            return self._camera_refusal("camera_not_ready")
+        if state.get("session_id") != payload["session_id"]:
+            return {"ok": False, "accepted": False, "reason": "stale_session",
+                    "message": rig.REASONS["stale_session"], "session_id": state.get("session_id")}
+        with self._camera_lock:
+            current = _read_json(path) or {}
+            if payload.get("release") is True:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                return {"ok": True, "accepted": True, "released": True}
+            if payload.get("renew") is True:
+                if current.get("session_id") != payload["session_id"]:
+                    return {"ok": True, "accepted": False, "reason": "nothing_to_renew"}
+                current["expires_unix"] = round(time.time() + self.ONBOARD_LEASE_S, 3)
+                _write_json(path, current)
+                return {"ok": True, "accepted": True, "renewed": True}
+            tractor, mount = payload.get("tractor"), payload.get("mount")
+            known = (state.get("capabilities") or {}).get("tractors") or []
+            if not isinstance(tractor, str) or tractor not in known \
+                    or not isinstance(mount, str) or mount not in sensors.MOUNTS:
+                return {"ok": False, "accepted": False, "reason": "bad_target",
+                        "message": rig.REASONS["bad_target"]}
+            _write_json(path, {"session_id": payload["session_id"], "tractor": tractor,
+                               "mount": mount,
+                               "expires_unix": round(time.time() + self.ONBOARD_LEASE_S, 3)})
+        return {"ok": True, "accepted": True, "tractor": tractor, "mount": mount,
+                "lease_s": self.ONBOARD_LEASE_S}
 
     @staticmethod
     def _camera_refusal(reason: str) -> Dict[str, Any]:

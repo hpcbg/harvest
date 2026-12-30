@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from harvest_integrations.farm import inventory
 from harvest_integrations.farm.routes import RouteMap
 
 from .adapter import SimulatorAdapter
@@ -36,13 +37,25 @@ class LightweightAdapter(SimulatorAdapter):
         out.update({"approximations": [
             "constant travel speed, no acceleration or braking",
             "no wheel slip, no contact, no terrain",
-            "headings change instantly at route corners",
-        ]})
+            "headings change instantly at route corners (not while towing)",
+            "a towed trailer follows the constrained single-axle model: no side slip, "
+            "no load transfer, no tyre scrub; coupling and uncoupling are instantaneous",
+        ], "trailer": "constrained_model"})
         return out
 
     def start(self, layout: Dict[str, Any], scene: Dict[str, Any], fingerprint: str) -> None:
         self.route_map = RouteMap(layout)
-        self.kin = FieldKinematics(speed_mps=self.speed_mps, router=self.route_map.plan)
+        maps: Dict[float, RouteMap] = {0.0: self.route_map}
+
+        def plan(start: List[float], goal: List[float], clearance_m: float) -> Dict[str, Any]:
+            # Wider-clearance maps are built only if a tow path needs a replan.
+            if clearance_m not in maps:
+                maps[clearance_m] = RouteMap(layout, clearance_m=clearance_m)
+            return maps[clearance_m].plan(start, goal)
+
+        self.kin = FieldKinematics(
+            speed_mps=self.speed_mps, router=self.route_map.plan,
+            tow={"shapes": inventory.collision_shapes(layout), "plan": plan})
         self._scene = scene
         self.kin.apply_command({"scene": scene, "scene_fingerprint": fingerprint,
                                 "goals": {}, "chargers": {}})
@@ -60,9 +73,14 @@ class LightweightAdapter(SimulatorAdapter):
         out: Dict[str, Any] = {}
         for ent in self.kin.entities.values():
             if ent.kind == "tractor" and ent.route and ent.target:
+                points = ent.route[max(0, ent.route_index - 1):]
+                if len(points) > 80:                        # a dense tow path: thin it for the wire
+                    points = points[::4] + [points[-1]]
                 out[ent.id] = {"ok": ent.route_ok, "reason": ent.route_reason,
-                               "points": ent.route[max(0, ent.route_index - 1):],
+                               "points": points,
                                "remaining_m": round(self.kin.route_remaining(ent), 1)}
+                if ent.tow_plan:
+                    out[ent.id]["tow"] = ent.tow_plan
         return out
 
     def health(self) -> Dict[str, Any]:

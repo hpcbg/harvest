@@ -141,6 +141,11 @@ class HarvestWorld:
         #: The shared farm model (farm_scene.FarmContext) this stage was built
         #: from, or None for the plain field.
         self.farm: Any = None
+        #: tractor id -> TrailerUnit (procedural vehicles only).
+        self.trailers: Dict[str, Any] = {}
+        #: onboard.OnboardSensors, set by the app; its cameras are authored
+        #: with every stage.
+        self.sensors: Any = None
 
     # ---------------------------------------------------------------- build --
     def build(self, scene: Dict[str, Any], fingerprint: str,
@@ -162,6 +167,7 @@ class HarvestWorld:
         self.field = dict(scene.get("field") or self.field)
         self.robots.clear()
         self.chargers.clear()
+        self.trailers.clear()
 
         stage_utils.create_new_stage()
         stage_utils.set_stage_units(meters_per_unit=1.0)
@@ -216,6 +222,19 @@ class HarvestWorld:
                                                if farm is not None else None))
             robot.build(stage, position, heading)
             self.robots[entity_id] = robot
+            if self.model.provider == "procedural":
+                # One bin trailer per tractor, waiting uncoupled on spare ground
+                # west of the farm (see trailer_unit.py).
+                from .trailer_unit import TrailerUnit            # noqa: PLC0415
+                origin = self.field.get("origin") or [0.0, 0.0]
+                unit = TrailerUnit(robot, self.model, index,
+                                   (float(origin[0]) + 12.0, float(origin[1]) + 12.0),
+                                   visual_layer=(str(farm.assets_usd)
+                                                 if farm is not None else None))
+                unit.build(stage)
+                self.trailers[entity_id] = unit
+        if self.sensors is not None:
+            self.sensors.author(stage, self)
 
         self.tasks = dict(tasks or {})
         self._task_drawn.clear()
@@ -556,6 +575,9 @@ class HarvestWorld:
                 attached += 1
             else:
                 problems.append(f"{robot.id}: {robot.attach_error}")
+        for rid, unit in self.trailers.items():
+            if not unit.attach():
+                problems.append(f"{rid} trailer: {unit.error}")
         return attached, problems
 
     def set_charger_active(self, charger_id: str, active: bool) -> None:

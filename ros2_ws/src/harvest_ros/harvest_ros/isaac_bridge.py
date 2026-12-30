@@ -8,7 +8,7 @@ Sits between the fleet side and the (optional) physical simulator:
 * subscribes to ``/harvest/fleet/snapshot`` (published by the fleet bridge --
   the single HARVEST->ROS gateway) and to HARVEST's ``/api/config`` (fetched
   once over HTTP) to derive the simulator scene and per-tractor motion goals;
-* publishes latched ``harvest-sim/1.1`` commands on ``/harvest/sim/command``
+* publishes latched ``harvest-sim/1.2`` commands on ``/harvest/sim/command``
   (scene + per-tractor goals + HARVEST's task goals from
   ``GET /api/tasks/goals``);
 * subscribes to ``/harvest/sim/telemetry`` from Isaac Sim or the GPU-free
@@ -200,6 +200,13 @@ class HarvestIsaacBridge(Node):
                 "task_complete": bool(row.get("task_complete")),
                 "distance_to_task_m": row.get("distance_to_target_m"),
                 "activity": row.get("activity"),
+                # harvest-sim/1.2 (additive): passed through as measured.
+                "blocked": bool(row.get("blocked")),
+                "blocked_reason": row.get("blocked_reason"),
+                "yaw_rate_dps": row.get("yaw_rate_dps"),
+                "implement": row.get("implement"),
+                "state_ts": row.get("state_ts"),
+                "trailer": row.get("trailer"),
             }
         if not tractors:
             return

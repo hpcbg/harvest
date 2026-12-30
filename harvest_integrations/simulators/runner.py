@@ -224,7 +224,14 @@ class Runner:
                 "distance_to_task_m": row.get("distance_to_target_m"),
                 "activity": row.get("activity"),
                 "blocked": bool(row.get("blocked")),
+                "blocked_reason": row.get("blocked_reason"),
                 "contacts": row.get("contacts"),
+                # harvest-sim/1.2: measured yaw rate, the task's implement and
+                # the trailer as the engine computed it this step.
+                "yaw_rate_dps": row.get("yaw_rate_dps"),
+                "implement": row.get("implement"),
+                "state_ts": row.get("state_ts"),
+                "trailer": row.get("trailer"),
             }
         self.seq += 1
         self.http("POST", "/api/tasks/progress", {
@@ -257,9 +264,56 @@ class Runner:
             pass
 
 
+def self_test(engine: str, profile: str = "pilot6_grid", seconds: float = 6.0) -> int:
+    """Run the real engine offline for a few seconds of farm time: build the
+    packaged farm, give one tractor a goal and check that it MOVED.  No
+    dashboard, no network, no window -- what ``scripts/setup_mujoco.sh`` runs
+    last, with the interpreter the controller will launch."""
+    import yaml                                             # noqa: PLC0415
+    from harvest_integrations.farm import profiles          # noqa: PLC0415
+    from harvest_integrations.farm.layout import build_layout  # noqa: PLC0415
+    cfg = yaml.safe_load((_REPO / "config.yaml").read_text(encoding="utf-8")) or {}
+    cfg = profiles.apply(cfg, profile)
+    layout = build_layout(cfg)
+    scene = contract.scene_from_config(cfg)
+    adapter = adapters.create(engine)
+    problems = adapter.validate(layout, scene)
+    if problems:
+        print(f"{_LOG} self-test FAILED: {problems}", flush=True)
+        return EXIT_INVALID_FARM
+    started = time.monotonic()
+    try:
+        adapter.start(layout, scene, contract.scene_fingerprint(scene))
+        tractor = next(e for e in scene["entities"] if e["kind"] == "tractor")
+        begin = list(adapter.entities()[tractor["id"]]["pose"])
+        goal = [begin[0], begin[1] + 12.0]
+        adapter.apply_command({"schema": contract.SCHEMA_VERSION, "goals": {tractor["id"]: {
+            "target": goal, "activity": "task", "task_id": "self_test",
+            "work_seconds": 1.0, "work_radius_m": 2.0}}, "chargers": {}})
+        steps = 0
+        while steps * (1.0 / 30.0) < seconds:
+            adapter.step(1.0 / 30.0)
+            steps += 1
+        end = adapter.entities()[tractor["id"]]
+        moved = ((end["pose"][0] - begin[0]) ** 2 + (end["pose"][1] - begin[1]) ** 2) ** 0.5
+    except Exception as exc:                                # noqa: BLE001
+        print(f"{_LOG} self-test FAILED: {type(exc).__name__}: {exc}", flush=True)
+        return EXIT_ENGINE
+    finally:
+        adapter.stop()
+    wall = time.monotonic() - started
+    ok = moved > 1.0
+    print(f"{_LOG} self-test {'passed' if ok else 'FAILED'}: engine={engine} "
+          f"({adapter.motion_label}), profile={profile}, {seconds:.0f} s of farm time in "
+          f"{wall:.1f} s, {tractor['id']} moved {moved:.1f} m", flush=True)
+    return 0 if ok else EXIT_ENGINE
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--engine", required=True, choices=("lightweight", "mujoco"))
+    parser.add_argument("--self-test", action="store_true",
+                        help="run the engine offline for a few seconds and exit")
     parser.add_argument("--url", default="http://127.0.0.1:8765")
     parser.add_argument("--run-dir", default=os.environ.get("HARVEST_ISAAC_CAMERA_DIR", ""))
     parser.add_argument("--launch-id", default=os.environ.get("HARVEST_LAUNCH_ID", ""))
@@ -272,6 +326,12 @@ def main(argv: Optional[list] = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit:
         return EXIT_BAD_ARGS
+    if args.self_test:
+        try:
+            return self_test(args.engine, args.profile or "pilot6_grid")
+        except ImportError as exc:
+            print(f"{_LOG} engine {args.engine} is not installed: {exc}", flush=True)
+            return 3
     if not args.run_dir or not args.launch_id:
         print(f"{_LOG} --run-dir and --launch-id are required", flush=True)
         return EXIT_BAD_ARGS

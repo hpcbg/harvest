@@ -172,7 +172,9 @@ class OperatorAccess:
         self._sessions: Dict[str, float] = {}     # sha256(session id) -> expiry
         self._lock = threading.Lock()
         self.limiter = RateLimiter({"start": (0.2, 6.0), "camera": (15.0, 40.0),
-                                    "session": (0.1, 5.0)})
+                                    "session": (0.1, 5.0),
+                                    # each recheck may run a short subprocess on the host
+                                    "recheck": (0.1, 3.0)})
 
     @property
     def sign_in_available(self) -> bool:
