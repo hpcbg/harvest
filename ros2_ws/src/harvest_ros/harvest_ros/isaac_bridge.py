@@ -95,7 +95,13 @@ class HarvestIsaacBridge(Node):
     def _ensure_scene(self) -> None:
         if self._scene is not None:
             return
-        cfg = self._http_json("GET", "/api/config")
+        # The farm of the session that is running: the launch configuration
+        # with the active farm profile applied (the same one the browser views
+        # and the CPU engines build from).  A server without farm profiles
+        # ignores the parameter and returns its one configuration.
+        cfg = self._http_json("GET", "/api/config?profile=active")
+        if not isinstance(cfg, dict) or "tractors" not in cfg:
+            cfg = self._http_json("GET", "/api/config")
         if not isinstance(cfg, dict):
             self.get_logger().warning(
                 f"HARVEST config not readable at {self._url}/api/config yet")
@@ -172,11 +178,21 @@ class HarvestIsaacBridge(Node):
         if self._task_service is not True:
             return
         tractors = {}
+        routes = {}
         for entity_id, row in (telemetry.get("entities") or {}).items():
             if not isinstance(row, dict) or row.get("kind") != "tractor":
                 continue
+            if isinstance(row.get("route"), dict):
+                routes[entity_id] = row["route"]
             tractors[entity_id] = {
                 "pose": row.get("pose"),
+                # Measured motion, for the browser views (never a goal echoed).
+                "heading_deg": row.get("heading_deg"),
+                "speed_mps": row.get("speed_mps"),
+                "moving": row.get("moving"),
+                "docked": row.get("docked"),
+                "charging": row.get("charging"),
+                "physical_state": row.get("physical_state"),
                 "task_id": row.get("task_id"),
                 "at_task": bool(row.get("at_task")),
                 "transit_progress_pct": row.get("transit_progress_pct", 0.0),
@@ -188,9 +204,11 @@ class HarvestIsaacBridge(Node):
         if not tractors:
             return
         simulator = telemetry.get("simulator") or {}
-        self._http_json("POST", "/api/tasks/progress",
-                        {"kind": simulator.get("kind") or "unknown",
-                         "tractors": tractors})
+        report = {"kind": simulator.get("kind") or "unknown", "tractors": tractors,
+                  "routes": routes}
+        if isinstance(telemetry.get("ts"), (int, float)):
+            report["ts"] = telemetry["ts"]       # when the simulator measured it
+        self._http_json("POST", "/api/tasks/progress", report)
 
     # -- status reporting (feeds Diagnostics + FIWARE mirror) -----------------
     def _simulator_view(self) -> dict:

@@ -1,0 +1,1535 @@
+{
+ "schema": "harvest-farm-assets/1",
+ "version": "1.0.0",
+ "fingerprint": "9235d5bc85a144a0",
+ "frame": {
+  "units": "m",
+  "handedness": "right",
+  "up_axis": "Z",
+  "x": "east",
+  "y": "north",
+  "origin": "south-west corner of the configured field",
+  "heading": "degrees counter-clockwise from +x, seen from above",
+  "quaternion": "(w, x, y, z)",
+  "browser": "(X, Y, Z) = (x, z, -y); heading h is a rotation of +h about +Y",
+  "map2d": "(u, v) = (x, -y); north up"
+ },
+ "glb": {
+  "file": "farm_assets.glb",
+  "bytes": 1168496,
+  "up_axis": "Y",
+  "from_harvest": "(X, Y, Z) = (x, z, -y)"
+ },
+ "usd": {
+  "file": "farm_assets.usda",
+  "up_axis": "Z",
+  "meters_per_unit": 1,
+  "root": "/FarmAssets"
+ },
+ "lods": {
+  "vine": [
+   "vine",
+   "vine_lod1",
+   "vine_lod2"
+  ],
+  "hedge": [
+   "hedge",
+   "hedge_lod1"
+  ],
+  "tree": [
+   "tree",
+   "tree_lod1"
+  ],
+  "zetrabot": [
+   "zetrabot",
+   "zetrabot_lod1",
+   "zetrabot_lod2"
+  ],
+  "zetrabot_wheel": [
+   "zetrabot_wheel",
+   "zetrabot_wheel_lod1",
+   "zetrabot_wheel_lod2"
+  ]
+ },
+ "variants": {
+  "vine": [
+   "vine",
+   "vine_b",
+   "vine_c"
+  ]
+ },
+ "materials": {
+  "accent_green": {
+   "color": [
+    0.1,
+    0.62,
+    0.36
+   ],
+   "rough": 0.5,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "bark": {
+   "color": [
+    0.36,
+    0.27,
+    0.19
+   ],
+   "rough": 0.95,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "battery_ring": {
+   "color": [
+    0.78,
+    0.1,
+    0.1
+   ],
+   "rough": 0.5,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "cabinet": {
+   "color": [
+    0.88,
+    0.89,
+    0.88
+   ],
+   "rough": 0.5,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "cabinet_grey": {
+   "color": [
+    0.55,
+    0.57,
+    0.58
+   ],
+   "rough": 0.6,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "cane": {
+   "color": [
+    0.45,
+    0.33,
+    0.2
+   ],
+   "rough": 0.9,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "chassis": {
+   "color": [
+    0.08,
+    0.09,
+    0.1
+   ],
+   "rough": 0.6,
+   "metal": 0.3,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "concrete": {
+   "color": [
+    0.62,
+    0.61,
+    0.58
+   ],
+   "rough": 0.95,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "crate": {
+   "color": [
+    0.3,
+    0.42,
+    0.62
+   ],
+   "rough": 0.8,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "deck": {
+   "color": [
+    0.3,
+    0.32,
+    0.33
+   ],
+   "rough": 0.8,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "deck_rim": {
+   "color": [
+    0.92,
+    0.93,
+    0.92
+   ],
+   "rough": 0.45,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "door": {
+   "color": [
+    0.24,
+    0.34,
+    0.3
+   ],
+   "rough": 0.8,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "frame_navy": {
+   "color": [
+    0.08,
+    0.15,
+    0.3
+   ],
+   "rough": 0.45,
+   "metal": 0.3,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "galvanised": {
+   "color": [
+    0.7,
+    0.72,
+    0.73
+   ],
+   "rough": 0.55,
+   "metal": 0.6,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "id_plate": {
+   "color": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "rough": 0.6,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "implement": {
+   "color": [
+    0.86,
+    0.42,
+    0.08
+   ],
+   "rough": 0.6,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "inlet": {
+   "color": [
+    0.1,
+    0.45,
+    0.85
+   ],
+   "rough": 0.4,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "kiwi": {
+   "color": [
+    0.5,
+    0.39,
+    0.22
+   ],
+   "rough": 0.95,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "lamp": {
+   "color": [
+    1.0,
+    0.98,
+    0.9
+   ],
+   "rough": 0.3,
+   "metal": 0.0,
+   "emissive": [
+    1.0,
+    0.95,
+    0.8
+   ]
+  },
+  "lamp_red": {
+   "color": [
+    0.75,
+    0.05,
+    0.05
+   ],
+   "rough": 0.4,
+   "metal": 0.0,
+   "emissive": [
+    0.6,
+    0.02,
+    0.02
+   ]
+  },
+  "leaf": {
+   "color": [
+    0.22,
+    0.42,
+    0.14
+   ],
+   "rough": 0.85,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "leaf_dark": {
+   "color": [
+    0.13,
+    0.3,
+    0.11
+   ],
+   "rough": 0.9,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "leaf_light": {
+   "color": [
+    0.36,
+    0.55,
+    0.19
+   ],
+   "rough": 0.85,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "lens": {
+   "color": [
+    0.02,
+    0.03,
+    0.05
+   ],
+   "rough": 0.1,
+   "metal": 0.6,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "pipe_black": {
+   "color": [
+    0.07,
+    0.07,
+    0.08
+   ],
+   "rough": 0.7,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "pipe_blue": {
+   "color": [
+    0.12,
+    0.32,
+    0.62
+   ],
+   "rough": 0.6,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "pv_cell": {
+   "color": [
+    0.06,
+    0.1,
+    0.22
+   ],
+   "rough": 0.25,
+   "metal": 0.3,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "pv_frame": {
+   "color": [
+    0.75,
+    0.77,
+    0.78
+   ],
+   "rough": 0.4,
+   "metal": 0.7,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "rim": {
+   "color": [
+    0.12,
+    0.7,
+    0.66
+   ],
+   "rough": 0.4,
+   "metal": 0.4,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "roof": {
+   "color": [
+    0.45,
+    0.25,
+    0.2
+   ],
+   "rough": 0.8,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "roof_metal": {
+   "color": [
+    0.4,
+    0.44,
+    0.46
+   ],
+   "rough": 0.6,
+   "metal": 0.5,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "screen": {
+   "color": [
+    0.05,
+    0.08,
+    0.12
+   ],
+   "rough": 0.2,
+   "metal": 0.0,
+   "emissive": [
+    0.1,
+    0.35,
+    0.55
+   ]
+  },
+  "seat": {
+   "color": [
+    0.1,
+    0.1,
+    0.11
+   ],
+   "rough": 0.9,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "sensor": {
+   "color": [
+    0.14,
+    0.14,
+    0.16
+   ],
+   "rough": 0.4,
+   "metal": 0.3,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "steel": {
+   "color": [
+    0.58,
+    0.6,
+    0.62
+   ],
+   "rough": 0.5,
+   "metal": 0.7,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "tank": {
+   "color": [
+    0.2,
+    0.36,
+    0.28
+   ],
+   "rough": 0.6,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "timber": {
+   "color": [
+    0.5,
+    0.4,
+    0.28
+   ],
+   "rough": 0.9,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "tyre": {
+   "color": [
+    0.045,
+    0.045,
+    0.05
+   ],
+   "rough": 0.95,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "wall": {
+   "color": [
+    0.8,
+    0.77,
+    0.69
+   ],
+   "rough": 0.9,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "warning": {
+   "color": [
+    0.95,
+    0.78,
+    0.1
+   ],
+   "rough": 0.6,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "white": {
+   "color": [
+    0.93,
+    0.93,
+    0.91
+   ],
+   "rough": 0.5,
+   "metal": 0.0,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  },
+  "wire": {
+   "color": [
+    0.62,
+    0.64,
+    0.66
+   ],
+   "rough": 0.45,
+   "metal": 0.8,
+   "emissive": [
+    0,
+    0,
+    0
+   ]
+  }
+ },
+ "assets": {
+  "agri_bay": {
+   "category": "energy",
+   "role": "simulated",
+   "triangles": 144,
+   "vertices": 432,
+   "bounds": [
+    [
+     -2.45,
+     -1.6,
+     0.0
+    ],
+    [
+     2.45,
+     1.6,
+     4.941
+    ]
+   ],
+   "materials": [
+    "galvanised",
+    "pv_cell",
+    "pv_frame"
+   ]
+  },
+  "battery_cabinet": {
+   "category": "energy",
+   "role": "simulated",
+   "triangles": 72,
+   "vertices": 216,
+   "bounds": [
+    [
+     -1.4,
+     -0.75,
+     0.0
+    ],
+    [
+     1.4,
+     0.75,
+     2.64
+    ]
+   ],
+   "materials": [
+    "accent_green",
+    "cabinet_grey",
+    "concrete",
+    "white"
+   ]
+  },
+  "charger_cabinet": {
+   "category": "depot",
+   "role": "simulated",
+   "triangles": 204,
+   "vertices": 413,
+   "bounds": [
+    [
+     -0.35,
+     -0.67,
+     0.0
+    ],
+    [
+     0.47,
+     0.67,
+     1.56
+    ]
+   ],
+   "materials": [
+    "accent_green",
+    "cabinet",
+    "cabinet_grey",
+    "concrete",
+    "inlet",
+    "pipe_black",
+    "screen",
+    "warning"
+   ]
+  },
+  "grid_cabinet": {
+   "category": "energy",
+   "role": "simulated",
+   "triangles": 84,
+   "vertices": 228,
+   "bounds": [
+    [
+     -0.3,
+     -0.75,
+     -0.02
+    ],
+    [
+     0.3,
+     0.75,
+     1.771
+    ]
+   ],
+   "materials": [
+    "cabinet",
+    "cabinet_grey",
+    "concrete",
+    "pipe_black",
+    "roof_metal",
+    "screen",
+    "warning"
+   ]
+  },
+  "hedge": {
+   "category": "boundary",
+   "role": "decorative",
+   "triangles": 320,
+   "vertices": 960,
+   "bounds": [
+    [
+     -2.3,
+     -0.835,
+     -0.133
+    ],
+    [
+     2.248,
+     0.926,
+     1.955
+    ]
+   ],
+   "materials": [
+    "leaf",
+    "leaf_dark"
+   ]
+  },
+  "hedge_lod1": {
+   "category": "boundary",
+   "role": "decorative",
+   "triangles": 12,
+   "vertices": 36,
+   "bounds": [
+    [
+     -2.0,
+     -0.75,
+     0.0
+    ],
+    [
+     2.0,
+     0.75,
+     1.7
+    ]
+   ],
+   "materials": [
+    "leaf_dark"
+   ]
+  },
+  "implement_mower": {
+   "category": "implement",
+   "role": "decorative",
+   "triangles": 100,
+   "vertices": 212,
+   "bounds": [
+    [
+     -1.14,
+     -0.77,
+     -0.456
+    ],
+    [
+     0.01,
+     0.77,
+     0.235
+    ]
+   ],
+   "materials": [
+    "chassis",
+    "implement",
+    "steel",
+    "warning"
+   ]
+  },
+  "implement_platform": {
+   "category": "implement",
+   "role": "decorative",
+   "triangles": 92,
+   "vertices": 100,
+   "bounds": [
+    [
+     -1.125,
+     -0.575,
+     0.0
+    ],
+    [
+     0.025,
+     0.575,
+     1.44
+    ]
+   ],
+   "materials": [
+    "galvanised",
+    "warning"
+   ]
+  },
+  "implement_trailer": {
+   "category": "implement",
+   "role": "decorative",
+   "triangles": 246,
+   "vertices": 542,
+   "bounds": [
+    [
+     -2.45,
+     -0.805,
+     -0.52
+    ],
+    [
+     0.001,
+     0.805,
+     0.6
+    ]
+   ],
+   "materials": [
+    "chassis",
+    "crate",
+    "kiwi",
+    "rim",
+    "steel",
+    "tyre"
+   ]
+  },
+  "irrigation_line": {
+   "category": "irrigation",
+   "role": "decorative",
+   "triangles": 12,
+   "vertices": 36,
+   "bounds": [
+    [
+     0.0,
+     -0.014,
+     0.466
+    ],
+    [
+     1.0,
+     0.014,
+     0.494
+    ]
+   ],
+   "materials": [
+    "pipe_black"
+   ]
+  },
+  "pump_house": {
+   "category": "irrigation",
+   "role": "simulated",
+   "triangles": 196,
+   "vertices": 404,
+   "bounds": [
+    [
+     -1.7,
+     -1.4,
+     0.0
+    ],
+    [
+     2.37,
+     1.4,
+     3.13
+    ]
+   ],
+   "materials": [
+    "cabinet_grey",
+    "concrete",
+    "door",
+    "pipe_blue",
+    "roof",
+    "screen",
+    "wall",
+    "warning"
+   ]
+  },
+  "pv_table": {
+   "category": "energy",
+   "role": "simulated",
+   "triangles": 216,
+   "vertices": 648,
+   "bounds": [
+    [
+     -2.3,
+     -1.551,
+     0.0
+    ],
+    [
+     2.3,
+     1.551,
+     2.263
+    ]
+   ],
+   "materials": [
+    "galvanised",
+    "pv_cell",
+    "pv_frame"
+   ]
+  },
+  "shed": {
+   "category": "depot",
+   "role": "decorative",
+   "triangles": 196,
+   "vertices": 588,
+   "bounds": [
+    [
+     -6.3,
+     -3.851,
+     0.0
+    ],
+    [
+     6.3,
+     3.851,
+     4.316
+    ]
+   ],
+   "materials": [
+    "cabinet_grey",
+    "concrete",
+    "crate",
+    "roof_metal",
+    "timber",
+    "wall"
+   ]
+  },
+  "tree": {
+   "category": "boundary",
+   "role": "decorative",
+   "triangles": 424,
+   "vertices": 1218,
+   "bounds": [
+    [
+     -2.295,
+     -1.934,
+     -0.006
+    ],
+    [
+     2.155,
+     2.173,
+     6.31
+    ]
+   ],
+   "materials": [
+    "bark",
+    "leaf",
+    "leaf_dark",
+    "leaf_light"
+   ]
+  },
+  "tree_lod1": {
+   "category": "boundary",
+   "role": "decorative",
+   "triangles": 44,
+   "vertices": 78,
+   "bounds": [
+    [
+     -1.574,
+     -1.727,
+     -0.006
+    ],
+    [
+     1.742,
+     1.715,
+     6.182
+    ]
+   ],
+   "materials": [
+    "bark",
+    "leaf_dark"
+   ]
+  },
+  "trellis_end": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 54,
+   "vertices": 150,
+   "bounds": [
+    [
+     -1.41,
+     -0.95,
+     0.0
+    ],
+    [
+     0.15,
+     0.95,
+     2.0
+    ]
+   ],
+   "materials": [
+    "concrete",
+    "timber",
+    "wire"
+   ]
+  },
+  "trellis_post": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 48,
+   "vertices": 144,
+   "bounds": [
+    [
+     -0.055,
+     -0.95,
+     0.0
+    ],
+    [
+     0.055,
+     0.95,
+     1.85
+    ]
+   ],
+   "materials": [
+    "timber"
+   ]
+  },
+  "trellis_wires": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 60,
+   "vertices": 180,
+   "bounds": [
+    [
+     0.0,
+     -0.906,
+     1.854
+    ],
+    [
+     1.0,
+     0.906,
+     1.866
+    ]
+   ],
+   "materials": [
+    "wire"
+   ]
+  },
+  "vine": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 2806,
+   "vertices": 7720,
+   "bounds": [
+    [
+     -2.738,
+     -1.396,
+     -0.002
+    ],
+    [
+     2.847,
+     1.394,
+     2.226
+    ]
+   ],
+   "materials": [
+    "bark",
+    "cane",
+    "kiwi",
+    "leaf",
+    "leaf_dark",
+    "leaf_light"
+   ]
+  },
+  "vine_b": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 2826,
+   "vertices": 7780,
+   "bounds": [
+    [
+     -2.739,
+     -1.407,
+     -0.003
+    ],
+    [
+     2.764,
+     1.419,
+     2.231
+    ]
+   ],
+   "materials": [
+    "bark",
+    "cane",
+    "kiwi",
+    "leaf",
+    "leaf_dark",
+    "leaf_light"
+   ]
+  },
+  "vine_c": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 2846,
+   "vertices": 7840,
+   "bounds": [
+    [
+     -2.861,
+     -1.422,
+     -0.003
+    ],
+    [
+     2.754,
+     1.453,
+     2.227
+    ]
+   ],
+   "materials": [
+    "bark",
+    "cane",
+    "kiwi",
+    "leaf",
+    "leaf_dark",
+    "leaf_light"
+   ]
+  },
+  "vine_lod1": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 138,
+   "vertices": 232,
+   "bounds": [
+    [
+     -2.545,
+     -1.114,
+     -0.001
+    ],
+    [
+     2.556,
+     1.027,
+     2.187
+    ]
+   ],
+   "materials": [
+    "bark",
+    "leaf",
+    "leaf_light"
+   ]
+  },
+  "vine_lod2": {
+   "category": "orchard",
+   "role": "decorative",
+   "triangles": 24,
+   "vertices": 72,
+   "bounds": [
+    [
+     -2.35,
+     -1.15,
+     0.0
+    ],
+    [
+     2.35,
+     1.15,
+     2.11
+    ]
+   ],
+   "materials": [
+    "bark",
+    "leaf"
+   ]
+  },
+  "water_tank": {
+   "category": "irrigation",
+   "role": "decorative",
+   "triangles": 396,
+   "vertices": 644,
+   "bounds": [
+    [
+     -1.75,
+     -1.723,
+     0.0
+    ],
+    [
+     2.06,
+     1.723,
+     3.05
+    ]
+   ],
+   "materials": [
+    "concrete",
+    "galvanised",
+    "pipe_blue",
+    "tank"
+   ]
+  },
+  "weather_station": {
+   "category": "weather",
+   "role": "decorative",
+   "triangles": 408,
+   "vertices": 972,
+   "bounds": [
+    [
+     -0.46,
+     -0.25,
+     0.0
+    ],
+    [
+     0.64,
+     0.25,
+     2.63
+    ]
+   ],
+   "materials": [
+    "cabinet",
+    "concrete",
+    "galvanised",
+    "pv_cell",
+    "sensor",
+    "steel",
+    "white"
+   ]
+  },
+  "zetrabot": {
+   "category": "vehicle",
+   "role": "simulated",
+   "triangles": 2086,
+   "vertices": 4104,
+   "bounds": [
+    [
+     -1.635,
+     -0.703,
+     0.29
+    ],
+    [
+     1.635,
+     0.71,
+     2.375
+    ]
+   ],
+   "materials": [
+    "battery_ring",
+    "chassis",
+    "deck",
+    "deck_rim",
+    "frame_navy",
+    "galvanised",
+    "id_plate",
+    "inlet",
+    "lamp",
+    "lamp_red",
+    "lens",
+    "screen",
+    "seat",
+    "sensor",
+    "steel",
+    "white"
+   ]
+  },
+  "zetrabot_lod1": {
+   "category": "vehicle",
+   "role": "simulated",
+   "triangles": 1022,
+   "vertices": 1956,
+   "bounds": [
+    [
+     -1.635,
+     -0.69,
+     0.29
+    ],
+    [
+     1.635,
+     0.71,
+     2.375
+    ]
+   ],
+   "materials": [
+    "battery_ring",
+    "chassis",
+    "deck",
+    "deck_rim",
+    "frame_navy",
+    "galvanised",
+    "id_plate",
+    "inlet",
+    "lamp",
+    "lamp_red",
+    "lens",
+    "screen",
+    "seat",
+    "sensor",
+    "steel",
+    "white"
+   ]
+  },
+  "zetrabot_lod2": {
+   "category": "vehicle",
+   "role": "simulated",
+   "triangles": 48,
+   "vertices": 144,
+   "bounds": [
+    [
+     -1.3,
+     -0.69,
+     0.35
+    ],
+    [
+     1.3,
+     0.69,
+     2.28
+    ]
+   ],
+   "materials": [
+    "chassis",
+    "deck_rim",
+    "frame_navy",
+    "id_plate"
+   ]
+  },
+  "zetrabot_wheel": {
+   "category": "vehicle",
+   "role": "simulated",
+   "triangles": 992,
+   "vertices": 2416,
+   "bounds": [
+    [
+     -0.409,
+     -0.22,
+     -0.409
+    ],
+    [
+     0.409,
+     0.22,
+     0.409
+    ]
+   ],
+   "materials": [
+    "rim",
+    "steel",
+    "tyre"
+   ]
+  },
+  "zetrabot_wheel_lod1": {
+   "category": "vehicle",
+   "role": "simulated",
+   "triangles": 224,
+   "vertices": 448,
+   "bounds": [
+    [
+     -0.375,
+     -0.205,
+     -0.375
+    ],
+    [
+     0.375,
+     0.205,
+     0.375
+    ]
+   ],
+   "materials": [
+    "rim",
+    "tyre"
+   ]
+  },
+  "zetrabot_wheel_lod2": {
+   "category": "vehicle",
+   "role": "simulated",
+   "triangles": 32,
+   "vertices": 64,
+   "bounds": [
+    [
+     -0.4,
+     -0.15,
+     -0.4
+    ],
+    [
+     0.4,
+     0.15,
+     0.4
+    ]
+   ],
+   "materials": [
+    "tyre"
+   ]
+  }
+ },
+ "vehicle": {
+  "name": "ZETRABOT-inspired orchard vehicle",
+  "basis": "Approximation estimated from the manufacturer's photographs. Not validated CAD.",
+  "length_m": 2.6,
+  "width_m": 1.36,
+  "deck_height_m": 1.02,
+  "frame_height_m": 2.28,
+  "ground_clearance_m": 0.34,
+  "wheelbase_m": 1.46,
+  "track_m": 1.06,
+  "wheel_radius_m": 0.4,
+  "wheel_width_m": 0.3,
+  "steering": "four equal driven wheels; modelled as skid steering",
+  "mass_kg": 1450.0,
+  "wheel_mass_kg": 38.0,
+  "max_speed_mps": 5.0,
+  "work_speed_mps": 2.8,
+  "max_accel_mps2": 1.2,
+  "max_brake_mps2": 2.5,
+  "max_yaw_rate_dps": 55.0,
+  "min_turn_radius_m": 0.0,
+  "clearance_radius_m": 1.0,
+  "published": {
+   "traction_motors": 4,
+   "nominal_power_kw": 25.6,
+   "max_power_kw": 45.2,
+   "max_speed_kmh": 18,
+   "battery_kwh": 44.8,
+   "battery_modules": 8,
+   "module_kwh": 5.6,
+   "swappable_modules": 4,
+   "ac_charge_kw": 6.6,
+   "charge_inlet": "Cetac/Mennekes",
+   "pto_kw": 10,
+   "pto_rpm": 540
+  },
+  "charge_inlet_local": [
+   -1.22,
+   0.42,
+   0.78
+  ],
+  "hitch_rear_local": [
+   -1.42,
+   0.0,
+   0.52
+  ],
+  "hitch_front_local": [
+   1.42,
+   0.0,
+   0.52
+  ],
+  "wheels": [
+   {
+    "id": "fl",
+    "pos": [
+     0.73,
+     0.53,
+     0.4
+    ]
+   },
+   {
+    "id": "fr",
+    "pos": [
+     0.73,
+     -0.53,
+     0.4
+    ]
+   },
+   {
+    "id": "rl",
+    "pos": [
+     -0.73,
+     0.53,
+     0.4
+    ]
+   },
+   {
+    "id": "rr",
+    "pos": [
+     -0.73,
+     -0.53,
+     0.4
+    ]
+   }
+  ]
+ },
+ "implements": {
+  "mower": {
+   "label": "Mulching mower",
+   "size": [
+    0.9,
+    1.5,
+    0.45
+   ],
+   "mount": "rear"
+  },
+  "trailer": {
+   "label": "Bin trailer",
+   "size": [
+    2.2,
+    1.3,
+    0.9
+   ],
+   "mount": "rear"
+  },
+  "platform": {
+   "label": "Pruning platform",
+   "size": [
+    1.2,
+    1.2,
+    0.3
+   ],
+   "mount": "deck"
+  }
+ },
+ "provenance": {
+  "source": "Generated by harvest_integrations/farm/assets.py (procedural geometry).",
+  "license": "Same licence as the HARVEST repository; original work, no third-party assets.",
+  "vehicle": "ZETRABOT-inspired approximation. Proportions estimated from the manufacturer's published photographs; not validated CAD; no manufacturer artwork or logo."
+ }
+}

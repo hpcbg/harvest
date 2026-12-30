@@ -86,6 +86,9 @@ class GridState:
     pv_kw: float
     tariff: str                          # "valle" | "llano" | "punta"
     price_eur_per_kwh: float
+    #: Optional supply-model readings (unmet demand, storage, energy since the
+    #: day began, off-grid flag).  None on a backend that does not report them.
+    energy: Optional[dict] = None
 
 
 @dataclass

@@ -47,6 +47,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _MODBUS_GRID_POINTS = {
     "clock_min": (0, 1.0), "grid_draw_kw": (1, 0.1), "grid_cap_kw": (2, 0.1),
     "pv_kw": (3, 0.1), "tariff_code": (4, 1.0), "price_eur_per_kwh": (5, 0.001),
+    # Supply model (see modbus_server.py); a meter without them reads zeros.
+    "unmet_kw": (6, 0.1), "storage_kw": (7, 0.1), "storage_soc_pct": (8, 0.1),
+    "grid_import_kwh": (9, 0.1), "unmet_kwh": (10, 0.1), "pv_used_kwh": (11, 0.1),
+    "supply_flags": (12, 1.0), "unmet_charging_kw": (13, 0.1),
+    "pv_curtailed_kw": (14, 0.1), "storage_capacity_kwh": (15, 0.1),
 }
 _CHARGER_BASE, _LOAD_BASE, _STRIDE = 100, 200, 10
 _OPCUA_TRACTOR_POINTS = {

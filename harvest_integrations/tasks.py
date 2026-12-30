@@ -401,6 +401,11 @@ class LiveTaskService:
                     task.transit_progress_pct = float(
                         report.get("transit_progress_pct",
                                    task.transit_progress_pct))
+                elif self.require_simulator:
+                    # One authority.  This launch has a simulator, so only its
+                    # evidence moves a task; the clock model stays out of it even
+                    # while a report is briefly about another task.
+                    arrived = False
                 else:
                     arrived = self._clock_arrival(task, tractor)
                 if arrived:
@@ -419,6 +424,8 @@ class LiveTaskService:
                     min(100.0, float(report.get("task_progress_pct", 0.0))))
                 done = bool(report.get("task_complete")) or task.progress_pct >= 99.5
                 source = "physical"
+            elif self.require_simulator:
+                continue
             else:
                 started = self._started_work.get(task.task_id, self._now_min)
                 elapsed_min = max(0.0, self._now_min - started)

@@ -44,6 +44,7 @@ def snapshot_to_dict(snap: FleetSnapshot) -> Dict[str, Any]:
             "pv_kw": round(snap.grid.pv_kw, 3),
             "tariff": snap.grid.tariff,
             "price_eur_per_kwh": snap.grid.price_eur_per_kwh,
+            "energy": getattr(snap.grid, "energy", None),
         },
         "tractors": [
             {
@@ -84,6 +85,7 @@ def snapshot_from_dict(raw: Dict[str, Any]) -> FleetSnapshot:
         pv_kw=float(g.get("pv_kw", 0.0)),
         tariff=str(g.get("tariff", "valle")),
         price_eur_per_kwh=float(g.get("price_eur_per_kwh", 0.0)),
+        energy=g.get("energy") if isinstance(g.get("energy"), dict) else None,
     )
     tractors = [
         TractorState(

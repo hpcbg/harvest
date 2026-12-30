@@ -1,0 +1,91 @@
+# Pilot 6 · grid baseline -- a representative kiwi plantation.
+#
+# WHAT IS DOCUMENTED (O-CEI Pilot 6 context and technical guidelines):
+#   * a 10.5 kW grid connection, with NO installed PV and NO stationary storage;
+#   * an electric tractor of 44 kWh nominal at 96 V: four 11 kWh, 24 V packs in
+#     series.
+# WHAT IS ASSUMED (design assumptions for a representative reconstruction of a
+# kiwi plantation such as those GARAIA manages in Spain -- NOT surveyed data):
+#   * the field size, the four blocks, their row and vine spacing, the trellis;
+#   * the position of the yard, the chargers, the shed and the tracks;
+#   * the six tasks of the demonstration day.
+# Everything not named here is inherited from config.yaml.
+farm:
+  name: Pilot 6 kiwi plantation (representative)
+  profile:
+    id: pilot6_grid
+    label: Pilot 6 · grid
+    summary: 10.5 kW grid connection. No PV and no stationary storage installed.
+  map: {width_m: 180, height_m: 120}
+  layout:
+    crop: kiwi
+    basis: >-
+      Representative reconstruction of a kiwi plantation of the kind GARAIA
+      manages in Spain. Block shapes, spacing and trellis dimensions are design
+      assumptions, not surveyed site data.
+    yard: [68, 2, 112, 34]
+    tracks:
+      - {id: track_main, name: Main farm track, rect: [86, 34, 94, 114], surface: gravel}
+      - {id: track_cross, name: Cross track, rect: [8, 34, 172, 42], surface: gravel}
+    parcels:
+      - {id: parcel_a, name: Block A, rect: [10, 42, 84, 112]}
+      - {id: parcel_b, name: Block B, rect: [96, 42, 170, 112]}
+      - {id: parcel_c, name: Block C, rect: [10, 8, 62, 34]}
+      - {id: parcel_d, name: Block D, rect: [118, 8, 170, 34]}
+    design:
+      row_spacing_m: 5.0
+      vine_spacing_m: 5.0
+      post_spacing_m: 5.0
+grid:
+  max_power_kw: 10.5
+pv:
+  farm_fixed_peak_kw: 0.0
+tractors:
+  model:
+    name: ZETRABOT (Pilot 6 reference)
+    battery_capacity_kwh: 44.0
+    battery_voltage_v: 96
+    battery_packs: {count: 4, capacity_kwh: 11.0, voltage_v: 24, wiring: series}
+    # The pilot reference describes four fixed packs: nothing is swappable.
+    swappable_capacity_kwh: 0.0
+    module_capacity_kwh: 11.0
+    modules_total: 4
+    modules_swappable: 0
+  fleet:
+    - {id: tractor_1, initial_soc_percent: 80, initial_location: {x: 78, y: 26}, enabled: true, has_pv_roof: false}
+    - {id: tractor_2, initial_soc_percent: 55, initial_location: {x: 88, y: 26}, enabled: true, has_pv_roof: false}
+    - {id: tractor_3, initial_soc_percent: 30, initial_location: {x: 98, y: 26}, enabled: true, has_pv_roof: false}
+charging:
+  stations:
+    - {id: charger_1, location: {x: 84, y: 16}, max_power_kw: 6.6}
+    - {id: charger_2, location: {x: 90, y: 16}, max_power_kw: 6.6}
+integrations:
+  fleet:
+    enforce_grid_limit: true
+task_generation:
+  mode: static
+tasks:
+  - {id: task_001, name: Mowing · Block A, location: {x: 30.0, y: 62.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 13:00:00',
+     duration_minutes: 12, distance_km: 0.07, priority: normal, can_wait: true,
+     uses_pto: true, pto_power_kw: 10.0, implement: mower}
+  - {id: task_002, name: Pruning support · Block A, location: {x: 60.0, y: 92.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 13:10:00',
+     duration_minutes: 9, distance_km: 0.03, priority: normal, can_wait: true,
+     uses_pto: false, pto_power_kw: 0.0, implement: platform}
+  - {id: task_003, name: Bin transport · Block B, location: {x: 130.0, y: 72.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 13:20:00',
+     duration_minutes: 8, distance_km: 0.05, priority: normal, can_wait: true,
+     uses_pto: false, pto_power_kw: 0.0, implement: trailer}
+  - {id: task_004, name: Canopy inspection · Block B, location: {x: 150.0, y: 102.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 13:40:00',
+     duration_minutes: 7, distance_km: 0.03, priority: normal, can_wait: true,
+     uses_pto: false, pto_power_kw: 0.0}
+  - {id: task_005, name: Irrigation line check · Block C, location: {x: 30.0, y: 23.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 13:50:00',
+     duration_minutes: 6, distance_km: 0.03, priority: normal, can_wait: true,
+     uses_pto: false, pto_power_kw: 0.0}
+  - {id: task_006, name: Mulch delivery · Block D, location: {x: 145.0, y: 18.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 14:00:00',
+     duration_minutes: 8, distance_km: 0.04, priority: normal, can_wait: true,
+     uses_pto: false, pto_power_kw: 0.0, implement: trailer}

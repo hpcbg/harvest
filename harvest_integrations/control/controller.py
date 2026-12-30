@@ -7,7 +7,7 @@ dashboard container's process is on a default Docker install), is served.
 There is no TCP listener and no authentication secret to leak -- reaching the
 socket at all requires already being that user or root on this machine.
 
-WHAT IT WILL DO.  Four fixed operations (see ``client.OPERATIONS``).  The
+WHAT IT WILL DO.  A few fixed operations (see ``client.OPERATIONS``).  The
 simulator's command line and environment were fixed when this process started;
 a request carries no path, argument, environment variable or shell text, and
 ``start`` and ``stop`` accept an empty argument object only.
@@ -54,14 +54,25 @@ def dispatch(manager: SimulatorManager, message: Any) -> Dict[str, Any]:
     if operation == "status":
         return {"ok": True, "status": manager.status()} if not args else \
                {"ok": False, "reason": "bad_request"}
+    if operation == "choices":
+        return {"ok": True, **manager.choices(refresh=bool(args.get("refresh")))} \
+            if not (set(args) - {"refresh"}) else {"ok": False, "reason": "bad_request"}
     if operation == "start":
-        # The only choice a caller has: a plain start, or a deliberate restart
-        # (stop the managed simulator, begin a new farm day, start again).
-        if set(args) - {"restart"} or not isinstance(args.get("restart", False), bool):
+        # A plain start, a deliberate restart, and -- by ID only -- which engine
+        # and which farm profile.  The IDs are checked against closed lists by
+        # the manager; nothing here is a path, an argument or shell text.
+        if set(args) - {"restart", "engine", "profile"} \
+                or not isinstance(args.get("restart", False), bool) \
+                or not isinstance(args.get("engine", ""), str) \
+                or not isinstance(args.get("profile", ""), str):
             return {"ok": False, "reason": "bad_request"}
-        return manager.start(restart=bool(args.get("restart", False)))
+        return manager.start(restart=bool(args.get("restart", False)),
+                             engine=args.get("engine"), profile=args.get("profile"))
     if operation == "stop":
-        return manager.stop() if not args else {"ok": False, "reason": "bad_request"}
+        # Unscoped (the launcher), or scoped to one launch (the browser).
+        if set(args) - {"launch_id"} or not isinstance(args.get("launch_id", ""), str):
+            return {"ok": False, "reason": "bad_request"}
+        return manager.stop(launch_id=args.get("launch_id"))
     return manager.camera(args)
 
 

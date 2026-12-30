@@ -299,7 +299,8 @@ def _add_box(stage, path: str, size: Tuple[float, float, float],
 
 
 def _add_wheel(stage, path: str, model: RobotModel,
-               centre: Tuple[float, float, float], material_path: str):
+               centre: Tuple[float, float, float], material_path: str,
+               visual_children: bool = False):
     """One wheel: a Y-axis cylinder rigid body with a collider.
 
     The cylinder's axis is the vehicle's lateral axis, so the wheel rolls about
@@ -310,19 +311,29 @@ def _add_wheel(stage, path: str, model: RobotModel,
     from pxr import Gf, UsdGeom, UsdPhysics                 # noqa: PLC0415
 
     radius = model.wheel_radius
-    cyl = UsdGeom.Cylinder.Define(stage, path)
+    sphere_collider = str(model.wheels.get("collider", "cylinder")) == "sphere"
+    if sphere_collider and visual_children:
+        # The wheel BODY is an unscaled Xform; the cylinder is its child
+        # "shape".  Same mass, same collider, same joint anchor -- but a body
+        # that can carry a visual mesh as a second child, which a gprim cannot.
+        body = UsdGeom.Xform.Define(stage, path)
+        body.AddTranslateOp().Set(Gf.Vec3d(*centre))
+        prim = body.GetPrim()
+        cyl = UsdGeom.Cylinder.Define(stage, f"{path}/shape")
+    else:
+        cyl = UsdGeom.Cylinder.Define(stage, path)
+        cyl.AddTranslateOp().Set(Gf.Vec3d(*centre))
+        prim = cyl.GetPrim()
     cyl.CreateRadiusAttr(radius)
     cyl.CreateHeightAttr(float(model.wheels.get("width_m", 0.24)))
     cyl.CreateAxisAttr("Y")
-    cyl.AddTranslateOp().Set(Gf.Vec3d(*centre))
     cyl.CreateDisplayColorAttr(
         [Gf.Vec3f(*(model.colors.get("wheel") or [0.09, 0.09, 0.10]))])
-    prim = cyl.GetPrim()
     UsdPhysics.RigidBodyAPI.Apply(prim)
     UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(
         float(model.wheels.get("mass_kg", 22.0)))
 
-    if str(model.wheels.get("collider", "cylinder")) == "sphere":
+    if sphere_collider:
         sphere = UsdGeom.Sphere.Define(stage, f"{path}/collider")
         sphere.CreateRadiusAttr(radius)
         UsdGeom.Imageable(sphere).CreateVisibilityAttr("invisible")
@@ -332,6 +343,61 @@ def _add_wheel(stage, path: str, model: RobotModel,
         UsdPhysics.CollisionAPI.Apply(prim)
         _bind_material(stage, path, material_path)
     return prim
+
+
+def _dress_as_zetrabot(stage, prim_path: str, chassis_path: str, model: RobotModel,
+                       layer: str, hull_z: float) -> bool:
+    """Show the ZETRABOT-inspired model instead of the proxy boxes.
+
+    VISUAL ONLY.  The rigid bodies, colliders, masses, joints and drives of the
+    proxy are exactly what they were: the hull box and the wheel cylinders are
+    made invisible (an invisible collider still collides) and the packaged body
+    and wheel meshes are referenced in their place, without any physics schema.
+    The wheel meshes are children of the wheel bodies, so they turn because
+    PhysX turned the wheel.
+
+    The proxy and the model are not the same size (see farm/vehicle.py): the
+    visuals are scaled to the proxy's wheel radius and sit on its wheel centres,
+    so nothing floats and nothing sinks.  Returns False -- and leaves the proxy
+    visible -- when the layer has no such asset.
+    """
+    from pxr import Gf, Sdf, Usd, UsdGeom                    # noqa: PLC0415
+    from harvest_integrations.farm.vehicle import VEHICLE     # noqa: PLC0415
+
+    try:
+        source = Usd.Stage.Open(layer, Usd.Stage.LoadNone)
+        root = source.GetDefaultPrim().GetPath() if source else None
+        if not root or not source.GetPrimAtPath(root.AppendChild("zetrabot")) \
+                or not source.GetPrimAtPath(root.AppendChild("zetrabot_wheel")):
+            return False
+    except Exception:                                        # noqa: BLE001
+        return False
+
+    scale = model.wheel_radius / float(VEHICLE["wheel_radius_m"])
+    body = UsdGeom.Xform.Define(stage, f"{chassis_path}/zetrabot")
+    # The asset stands on z = 0 with its axles at the model's wheel radius.
+    body.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, -hull_z))
+    body.AddScaleOp().Set(Gf.Vec3f(scale, scale, scale))
+    body.GetPrim().GetReferences().AddReference(layer, Sdf.Path(f"{root}/zetrabot"))
+    for name in ("hull", "cab", "bed", "stripe"):
+        prim = stage.GetPrimAtPath(f"{chassis_path}/{name}")
+        if prim:
+            UsdGeom.Imageable(prim).CreateVisibilityAttr("invisible")
+    # The activity beacon stays (it is recoloured at runtime): on top of the hoop.
+    beacon = stage.GetPrimAtPath(f"{chassis_path}/beacon")
+    if beacon:
+        top = float(VEHICLE["frame_height_m"]) * scale - hull_z
+        UsdGeom.XformCommonAPI(beacon).SetTranslate(Gf.Vec3d(-0.35 * scale, 0.0, top + 0.16))
+    for name in ("front_left", "front_right", "rear_left", "rear_right"):
+        wheel_path = f"{prim_path}/wheel_{name}"
+        shape = stage.GetPrimAtPath(f"{wheel_path}/shape")
+        if not shape:
+            continue
+        UsdGeom.Imageable(shape).CreateVisibilityAttr("invisible")
+        tyre = UsdGeom.Xform.Define(stage, f"{wheel_path}/tyre")
+        tyre.AddScaleOp().Set(Gf.Vec3f(scale, scale, scale))
+        tyre.GetPrim().GetReferences().AddReference(layer, Sdf.Path(f"{root}/zetrabot_wheel"))
+    return True
 
 
 def _add_wheel_joint(stage, path: str, chassis_path: str, wheel_path: str,
@@ -366,7 +432,8 @@ def _add_wheel_joint(stage, path: str, chassis_path: str, wheel_path: str,
 
 def _build_procedural(stage, prim_path: str, model: RobotModel,
                       position: Tuple[float, float], heading_deg: float,
-                      accent: Optional[Tuple[float, float, float]] = None) -> str:
+                      accent: Optional[Tuple[float, float, float]] = None,
+                      visual_layer: Optional[str] = None) -> str:
     """Build the proxy vehicle at ``prim_path``; returns the base-link path.
 
     ``accent`` is the tractor's IDENTITY colour, painted on a roof stripe.  The
@@ -469,12 +536,18 @@ def _build_procedural(stage, prim_path: str, model: RobotModel,
                          ("rear_left", -1.0, +1.0), ("rear_right", -1.0, -1.0)):
         centre = (sx * wheelbase / 2.0, sy * track / 2.0, radius)
         wheel_path = f"{prim_path}/wheel_{name}"
-        _add_wheel(stage, wheel_path, model, centre, material)
+        _add_wheel(stage, wheel_path, model, centre, material,
+                   visual_children=bool(visual_layer))
         _add_wheel_joint(
             stage, f"{prim_path}/wheel_{name}_joint", chassis_path, wheel_path,
             # Anchor in the CHASSIS frame: the chassis gprim is itself
             # translated to hull_z, so subtract that.
             (centre[0], centre[1], centre[2] - hull_z), model)
+    if visual_layer and body.get("cab", True):
+        if not _dress_as_zetrabot(stage, prim_path, chassis_path, model,
+                                  visual_layer, hull_z):
+            print(f"{_LOG} WARNING: the ZETRABOT visual asset is missing from "
+                  f"the farm asset layer; showing the proxy vehicle", flush=True)
     return chassis_path
 
 
@@ -542,9 +615,12 @@ class TractorRobot:
 
     def __init__(self, entity_id: str, model: RobotModel, *,
                  prim_path: Optional[str] = None,
-                 accent: Optional[Tuple[float, float, float]] = None):
+                 accent: Optional[Tuple[float, float, float]] = None,
+                 visual_layer: Optional[str] = None):
         self.id = entity_id
         self.model = model
+        #: Asset layer holding the ZETRABOT visuals (None = show the proxy).
+        self.visual_layer = visual_layer
         #: Identity colour, shared with the marker of the task it is assigned.
         self.accent = accent
         self._beacon_colour: Optional[Tuple[float, float, float]] = None
@@ -573,7 +649,7 @@ class TractorRobot:
         if self.model.provider == "procedural":
             self.base_link_path = _build_procedural(
                 stage, self.prim_path, self.model, position, heading_deg,
-                self.accent)
+                self.accent, self.visual_layer)
             self.articulation_path = self.base_link_path
         else:
             self.base_link_path = _build_usd(

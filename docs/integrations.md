@@ -256,6 +256,11 @@ containerised — plain `ros:jazzy-ros-base`, no Vulcanexus requirement.
 
 ### Simulator control
 
+> Phase 2 added engine and farm-profile choices, a Stop action, the Browser 3D and
+> Farm map views and camera panning. Those are described in
+> [live-farm-simulation.md](live-farm-simulation.md); this section covers the
+> controller, access rules and the Isaac Sim path, which are unchanged.
+
 The dashboard runs in a container; Isaac Sim runs on the GPU host.  Start
 simulation and the camera controls cross that boundary on one narrow path:
 

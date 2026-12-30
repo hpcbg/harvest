@@ -43,7 +43,9 @@ except Exception as exc:                                   # pragma: no cover
 ROOT = Path(__file__).resolve().parent.parent
 FAKE = ROOT / "tests" / "support" / "fake_simulator.py"
 TOKEN = "operator-token-for-tests-0123456789abcdef"
-START = ("POST", "/api/simulator/start", "{}")
+# One click sends one request, naming the engine and farm the selectors showed
+# (the endpoint still accepts {} -- tests/test_simulator_api.py).
+START = ("POST", "/api/simulator/start", '{"backend":"isaac","profile":"default"}')
 
 
 class TaskStub:
@@ -211,9 +213,15 @@ class SimulatorBrowserTest(unittest.TestCase):
         self.assertEqual(self.text("#lv-start"), "Start simulation")
         box = self.page.query_selector("#lv-start").bounding_box()
         self.assertLess(box["y"] + box["height"], 800, "visible without scrolling")
-        self.assertTrue(self.page.is_visible("#lv-exflag"))
-        self.assertIn("EXAMPLE IMAGE", self.text("#lv-exflag"))
-        self.assertTrue(self.js("document.getElementById('lv-example').naturalWidth > 0"))
+        # The stopped page shows the configured plantation, labelled as a preview
+        # -- not a camera picture, not an example image, not a live farm.
+        self.page.wait_for_function(
+            "document.getElementById('lv-fvflag').textContent.includes('Preview')")
+        self.assertEqual(self.text("#lv-fvflag"), "Preview · simulation stopped")
+        self.assertTrue(self.page.is_visible("#lv-fvflag"))
+        self.assertFalse(self.page.is_visible("#lv-exflag"))
+        self.assertFalse(self.page.is_visible("#lv-img"))
+        self.assertIn("Isaac Sim", self.text("#lv-why"))       # what would run, before launch
         self.assertFalse(self.page.is_visible("#lv-cam"))
         self.assertEqual(self.js("document.querySelectorAll('#lv-empty .le-t').length"), 1)
         self.assertNotIn("No live camera", self.page.inner_text("#live-main"))
@@ -306,7 +314,8 @@ class SimulatorBrowserTest(unittest.TestCase):
         self.assertIn("Isaac Sim was not found on this computer.", self.text("#lv-empty-s"))
         self.assertIn("ISAAC_SIM_ROOT", self.text("#lv-empty-s"))
         buttons = self.js("[...document.querySelectorAll('#lv-empty-a button')].map(b => b.textContent)")
-        self.assertEqual(buttons, ["Try again", "See the simulator in Diagnostics"])
+        self.assertEqual(buttons, ["See the simulator in Diagnostics"])
+        self.assertEqual(self.text("#lv-start"), "Try again")   # the one Start button, in the Simulator bar
         self.assertNotIn("Traceback", self.page.inner_text("#live-main"))
         self.page.reload()                                  # a reload does not retry
         self.kind("sim-failed")
@@ -331,14 +340,21 @@ class SimulatorBrowserTest(unittest.TestCase):
         self.assertEqual(self.js("currentView"), "diag")
 
     def test_missing_gpu_is_explained_and_nothing_is_spawned(self):
+        # Explained BEFORE launch: the engine is shown as unavailable with the
+        # reason, Start is disabled for it, and nothing is sent or spawned.
         self.gpu = False
         self.open()
         self.kind("sim-stopped")
-        self.page.click("#lv-start")
-        self.kind("sim-failed")
-        self.assertIn("No NVIDIA GPU was found", self.text("#lv-empty-s"))
-        self.assertIn("Operations works without one", self.text("#lv-empty-s"))
-        self.assertFalse(self.js("!!document.getElementById('lv-start')"))
+        self.page.wait_for_function("document.getElementById('lv-start') && "
+                                    "document.getElementById('lv-start').disabled")
+        self.assertIn("NVIDIA GPU", self.text("#lv-why"))
+        self.assertIn("unavailable here", self.text("#lv-engine"))
+        self.page.wait_for_timeout(800)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.launches(), 0)
+        # A request that names it anyway is refused by the server, not substituted.
+        reply = self.control.start(engine="isaac", profile="default")
+        self.assertFalse(reply.get("accepted"))
         self.assertEqual(self.launches(), 0)
         self.page.click("#vtab-ops")                        # the page stays usable
         self.assertTrue(self.page.is_visible("#ops-main"))

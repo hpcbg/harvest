@@ -39,6 +39,14 @@ def load_state(config_path: str | None) -> FarmState:
         # a profile is named: without one this process never loads main.py.
         from main import apply_config_profile                # noqa: PLC0415
         cfg = apply_config_profile(cfg, os.path.dirname(os.path.abspath(config_path)))
+    farm_profile = os.environ.get("HARVEST_FARM_PROFILE", "").strip()
+    if farm_profile and farm_profile != "default":
+        # The farm profile chosen on the Live Farm tab: the same overlay the
+        # HARVEST API applies, so the devices and the decision layer agree.
+        from harvest_integrations.farm import profiles      # noqa: PLC0415
+        if profiles.known(farm_profile):
+            cfg = profiles.apply(cfg, farm_profile)
+            print(f"[farm_sim] farm profile: {farm_profile}", flush=True)
     return FarmState.from_config(cfg)
 
 

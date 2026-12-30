@@ -39,6 +39,24 @@ two is connected.) Telemetry surfaces in the Diagnostics tab
 FIWARE profile is up — as the `urn:ngsi-ld:FarmSimulation:isaac` NGSI-LD
 entity.
 
+## The orchard scene and the ZETRABOT visuals
+
+When a session runs a farm profile (the launcher's default is `pilot6_grid`) and the
+scene the bridge sends matches that profile's layout, Isaac loads the plantation as a
+generated USD layer (`farm_<fingerprint>.usda`, written beside the preview files) that
+references the packaged, instanced assets in `harvest_integrations/farm/assets/`, and
+dresses the driveable proxy with the ZETRABOT-inspired visual model. Colliders are the
+coarse shapes of the shared inventory; the visual meshes carry no physics. Tractors
+follow routes from the shared planner (`farm_scene.WaypointGuide`: project onto the
+route, steer at a point 2.5 m ahead) through the unchanged drive controller, so they
+go round the vine rows. If the profile is unknown or the scene does not match, the
+log line `[harvest-isaac] farm: …` says why and the plain field is used. See
+[docs/live-farm-simulation.md](../../../docs/live-farm-simulation.md).
+
+The camera accepts `pan` (ground metres), `focus` (a ground point) and the
+`orchard_row` preset in addition to the earlier operations; all are validated by
+`visualization/camera.py` and applied on the Kit thread.
+
 ## Running
 
 ### Without Isaac installed (recommended first)

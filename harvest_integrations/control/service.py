@@ -17,7 +17,11 @@ from typing import Any, Callable, Dict, List, Optional
 from harvest_integrations.visualization import camera as rig
 
 from . import access, client
+from .engines import AUTO, ENGINE_IDS, LABELS
 from .manager import CONTAINER_CONTROL_DIR, STAGES, TOKEN_NAME
+
+#: What ``POST /api/simulator/start`` may name as ``backend``.
+ENGINE_CHOICES = (AUTO,) + ENGINE_IDS
 
 ENABLE_ENV = "HARVEST_SIMULATOR_CONTROL"
 BIND_ENV = "HARVEST_PUBLISHED_BIND"
@@ -55,6 +59,9 @@ class SimulatorControl:
         self._cached: Optional[Dict[str, Any]] = None
         self._cached_at = 0.0
         self._last_day_token: Optional[str] = None
+        self._choices: Optional[Dict[str, Any]] = None
+        self._choices_at = 0.0
+        self.last_expectation: Optional[Dict[str, Any]] = None
 
     @classmethod
     def from_env(cls) -> "SimulatorControl":
@@ -116,6 +123,26 @@ class SimulatorControl:
             self._cached, self._cached_at = result, time.monotonic()
         return result
 
+    def choices(self, max_age_s: float = 15.0) -> Optional[Dict[str, Any]]:
+        """The engines that can run on the host and what Automatic means now
+        (None when the controller cannot be asked)."""
+        if not self.configured:
+            return None
+        with self._lock:
+            if self._choices is not None and time.monotonic() - self._choices_at < max_age_s:
+                return self._choices
+        try:
+            reply = self._request("choices", timeout=40.0)
+        except client.ControllerUnavailable:
+            return self._choices
+        if not reply.get("ok"):
+            return self._choices
+        result = {"engines": reply.get("engines") or [], "automatic": reply.get("automatic"),
+                  "preference": reply.get("preference") or []}
+        with self._lock:
+            self._choices, self._choices_at = result, time.monotonic()
+        return result
+
     def day_ready(self) -> Optional[str]:
         """For the task layer: the identity of the simulator launch whose farm
         day may run, or None.  Keeps its last known answer while the controller
@@ -141,22 +168,33 @@ class SimulatorControl:
             "process": "unknown", "managed": False, "stage": None, "stage_label": None,
             "stages": [], "elapsed_s": None, "session_id": None, "launch_id": None,
             "reason": None, "message": None, "next_action": None, "retryable": None,
+            "engine": None, "engine_label": None, "motion": None, "requested_engine": None,
+            "selection_reason": None, "profile": None, "views": [],
+            "scene_fingerprint": None, "layout_fingerprint": None, "alternatives": [],
         }
         camera = None
         if status is not None:
             for key in ("process", "managed", "stage", "stage_label", "session_id",
-                        "launch_id", "reason", "message", "next_action", "retryable"):
+                        "launch_id", "reason", "message", "next_action", "retryable",
+                        "engine", "engine_label", "motion", "requested_engine",
+                        "selection_reason", "profile", "scene_fingerprint",
+                        "layout_fingerprint"):
                 simulator[key] = status.get(key)
+            simulator["views"] = list(status.get("views") or [])
+            simulator["alternatives"] = list(status.get("alternatives") or [])
             started = status.get("started_unix") or status.get("stage_since_unix")
             if started and simulator["process"] in ("starting", "running"):
                 simulator["elapsed_s"] = max(0, int(now - float(started)))
-            if simulator["process"] == "starting" and simulator["stage"] in STAGE_ORDER:
-                reached = STAGE_ORDER.index(simulator["stage"])
+            order = status.get("stage_order") or [
+                {"id": name, "label": STAGES[name]} for name in STAGE_ORDER]
+            names = [entry["id"] for entry in order]
+            if simulator["process"] == "starting" and simulator["stage"] in names:
+                reached = names.index(simulator["stage"])
                 simulator["stages"] = [
-                    {"id": name, "label": STAGES[name],
+                    {"id": entry["id"], "label": entry["label"],
                      "state": ("done" if index < reached
                                else "active" if index == reached else "waiting")}
-                    for index, name in enumerate(STAGE_ORDER[:-1])]
+                    for index, entry in enumerate(order[:-1])]
             camera = status.get("camera")
             if camera and tasks:
                 known = set((camera.get("capabilities") or {}).get("tasks") or [])
@@ -174,6 +212,12 @@ class SimulatorControl:
             if (process == "running" and simulator["managed"]
                     and status.get("can_reset_day")):
                 actions.append("restart_day")
+            # Stop belongs to a session HARVEST started, and to nothing else: an
+            # external simulator is never offered it, whoever is asking.
+            if process in ("running", "starting") and simulator["managed"] \
+                    and simulator["launch_id"]:
+                actions.append("stop")
+        choices = self.choices() if controller["reachable"] else None
 
         return {
             "schema": SCHEMA,
@@ -190,6 +234,15 @@ class SimulatorControl:
                                   and self.access.sign_in_available),
             "csrf": self.access.csrf_token(headers, peer) if operator else None,
             "actions": actions,
+            "engines": None if not choices else {
+                "choices": [{"id": AUTO, "label": LABELS[AUTO]}] + [
+                    {"id": e["id"], "label": e["label"], "available": e["available"],
+                     "motion": e.get("motion"), "message": e.get("message"),
+                     "version": e.get("version"), "views": e.get("views")}
+                    for e in choices["engines"]],
+                "automatic": choices.get("automatic"),
+                "selected": simulator["requested_engine"] or AUTO,
+            },
             "simulator": simulator,
             "camera": camera,
             "tasks": None if not tasks else {
@@ -203,11 +256,22 @@ class SimulatorControl:
         }
 
     # ------------------------------------------------------------- actions --
-    def start(self, restart: bool = False) -> Dict[str, Any]:
+    def start(self, restart: bool = False, engine: Optional[str] = None,
+              profile: Optional[str] = None) -> Dict[str, Any]:
         """Ask the controller to launch.  Returns its reply, or raises
         ``ControllerUnavailable``."""
-        reply = self._request("start", {"restart": True} if restart else {},
-                              timeout=5.0)
+        args: Dict[str, Any] = {"restart": True} if restart else {}
+        if engine is not None:
+            args["engine"] = engine
+        if profile is not None:
+            args["profile"] = profile
+        reply = self._request("start", args, timeout=45.0)
+        self._forget()
+        return reply
+
+    def stop(self, launch_id: str) -> Dict[str, Any]:
+        """Stop ONE managed session, by its launch id."""
+        reply = self._request("stop", {"launch_id": launch_id}, timeout=45.0)
         self._forget()
         return reply
 
@@ -217,5 +281,5 @@ class SimulatorControl:
         return reply
 
 
-__all__ = ["BIND_ENV", "CONTROL_REASONS", "ENABLE_ENV", "SCHEMA", "STAGE_ORDER",
+__all__ = ["BIND_ENV", "CONTROL_REASONS", "ENABLE_ENV", "ENGINE_CHOICES", "SCHEMA", "STAGE_ORDER",
            "SimulatorControl", "enabled_from_env"]

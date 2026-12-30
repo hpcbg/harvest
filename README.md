@@ -234,6 +234,32 @@ publishes the live fleet on the `/harvest/*` topic family
 on `/harvest/fleet/command`. Messages are versioned JSON sharing one schema with the
 HTTP API and FIWARE (`harvest_integrations/codec.py`).
 
+### Live Farm: kiwi plantation, ZETRABOT and three simulation engines
+
+The Live Farm tab opens **stopped**, with a preview of the configured plantation, and
+one click starts a simulation on the engine this computer can run:
+
+| Engine | Shown as | Needs |
+|---|---|---|
+| **Lightweight CPU** | Kinematic simulation | nothing beyond `requirements.txt` — no GPU, ROS 2, Isaac or MuJoCo |
+| **MuJoCo CPU** | CPU rigid-body physics (headless) | `requirements-mujoco.txt` |
+| **Isaac Sim** | PhysX vehicle physics, RTX camera | NVIDIA GPU + Isaac Sim 6 |
+
+**Automatic** picks Isaac Sim, then MuJoCo, then Lightweight, and says why before
+launch; an explicit choice is never silently replaced. All three drive the same
+**representative Pilot 6 kiwi plantation** (trellised blocks, tracks, depot with
+charging bays; a reconstruction from design assumptions, not surveyed data) with an
+original **ZETRABOT-inspired vehicle model** (an approximation, not validated CAD),
+from one shared layout, route planner and asset bundle. Three farm profiles — grid
+baseline (10.5 kW, no PV or storage), off-grid solar and an agrivoltaics *study* —
+change the drawn equipment and the energy inputs together.
+
+The picture is separate from the engine: **Browser 3D**, a **Farm map** that works
+without WebGL, and the shared **Isaac camera**, all with orbit, pan, zoom,
+double-click-to-centre and follow. HARVEST remains the single authority for task
+progress and farm time on every engine. Details, the engine comparison, sources and
+assumptions: [docs/live-farm-simulation.md](docs/live-farm-simulation.md).
+
 ### NVIDIA Isaac Sim digital twin
 
 HARVEST drives an optional physical layer: **real NVIDIA Isaac Sim 6.0.1** on the
@@ -793,10 +819,13 @@ python -m roi --config config.yaml --start 2026-01-01 --end 2026-12-31 --horizon
 ./run_harvest_dashboard.sh stop         # tear everything down (also: status, logs [service])
 ```
 
-That one command starts the dashboard, the Modbus/OPC-UA device simulator, FIWARE, the
-ROS 2 / Isaac bridges and a small host controller, and leaves Isaac Sim **stopped**
-until someone clicks **Start simulation** on the Live Farm tab — so it works the same
-with or without a GPU. No mode, environment variable or second terminal is needed.
+That one command starts the dashboard, the Modbus/OPC-UA device simulator, FIWARE and a
+small host controller, and leaves the simulation **stopped** until someone clicks
+**Start simulation** on the Live Farm tab. *Automatic* then runs Isaac Sim if this
+computer has it, otherwise MuJoCo if installed, otherwise the built-in Lightweight CPU
+engine — so a standard CPU installation works with no GPU, NVIDIA driver, ROS 2 or
+download. The ROS 2 bridge container is started only for an Isaac Sim session. No mode,
+environment variable or second terminal is needed.
 
 For automation and compatibility the explicit modes remain:
 
@@ -886,6 +915,7 @@ numbers above are what the currently committed configuration reproduces.
 | Installation, CLI, dashboard usage, configuration, dependencies | [docs/getting-started.md](docs/getting-started.md) |
 | Launcher modes, fleet API, FleetInterface, DeviceIO, FIWARE, ROS 2, Isaac, Diagnostics | [docs/integrations.md](docs/integrations.md) |
 | Real ZETRABOT telemetry: replay, signal dictionary, KPIs, provenance, validation, AWS | [docs/telemetry.md](docs/telemetry.md) · [AWS scaffold](harvest_integrations/aws/README.md) |
+| Live Farm: simulation engines, kiwi plantation, ZETRABOT model, farm profiles, views and controls, assets | [docs/live-farm-simulation.md](docs/live-farm-simulation.md) |
 | Isaac Sim layer: contract, robot models, WebRTC, walkthrough | [harvest_integrations/simulators/isaac/README.md](harvest_integrations/simulators/isaac/README.md) |
 | Simulation model: scenarios, consumers, task lifecycle, KPIs | [docs/simulation-model.md](docs/simulation-model.md) |
 | Prediction module (backends, NN training, ForecastBundle), MARL engine, dynamic events | [docs/prediction-and-marl.md](docs/prediction-and-marl.md) |

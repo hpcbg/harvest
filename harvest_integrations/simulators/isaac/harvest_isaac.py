@@ -50,6 +50,7 @@ import argparse
 import json
 import math
 import os
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -62,11 +63,14 @@ from typing import Optional
 _HERE = Path(__file__).resolve()
 sys.path.insert(0, str(_HERE.parents[3]))          # repo root
 from harvest_integrations.simulators.isaac import contract           # noqa: E402
+from harvest_integrations.simulators.isaac import farm_scene         # noqa: E402
 from harvest_integrations.simulators.isaac import robots as robot_registry  # noqa: E402
 from harvest_integrations.simulators.isaac import streaming          # noqa: E402
 from harvest_integrations.visualization.producer import PreviewSettings  # noqa: E402
 
-_TELEMETRY_PERIOD_S = 0.5
+_TELEMETRY_PERIOD_S = 0.25
+#: The circle a parked vehicle occupies, for routes planned round it.
+_FOOTPRINT_RADIUS_M = 1.5
 _LOG = "[harvest-isaac]"
 _VERSION = "harvest-isaac/2.0"
 
@@ -231,6 +235,10 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             camera_director = None
 
     world = HarvestWorld(model)
+    # The shared farm model: resolved per scene (see build_world).  `guide`
+    # hands the drive controller the next point of a planned route.
+    farm_context = None
+    guide = None
     world_problems: list = []
     world_scene: dict = {}
     attached = 0
@@ -238,11 +246,21 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
     def build_world(scene: dict, fingerprint: str,
                     tasks: Optional[dict] = None) -> None:
         """Stop, rebuild, play, re-bind.  The only way the stage changes shape."""
-        nonlocal attached, world_problems, world_scene
+        nonlocal attached, world_problems, world_scene, farm_context, guide
         world_scene = scene
+        farm_context, farm_detail = farm_scene.load_farm(scene)
+        if farm_context is not None:
+            try:
+                farm_context.write_layer(
+                    os.environ.get("HARVEST_ISAAC_CAMERA_DIR") or tempfile.gettempdir())
+            except OSError as exc:
+                farm_context, farm_detail = None, f"the farm layer could not be written ({exc.strerror})"
+        guide = farm_scene.WaypointGuide(farm_context.routes) if farm_context else None
+        print(f"{_LOG} farm: {farm_detail}"
+              + ("" if farm_context else " — using the plain field"), flush=True)
         app_utils.stop()
         simulation_app.update()
-        world.build(scene, fingerprint, tasks)
+        world.build(scene, fingerprint, tasks, farm=farm_context)
         app_utils.play()
         # A few updates before binding: PhysX publishes its articulation views
         # on the first simulation steps after play, and Articulation() on an
@@ -368,6 +386,14 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                     float(state.get("progress_pct", 0.0)), 1),
                 "task_complete": bool(state.get("complete")),
             }
+            route = guide.route(rid) if guide is not None else None
+            if route is not None and target:
+                # The PLANNED route (what the vehicle is aiming at), kept apart
+                # from the pose above (where physics actually put it).
+                out[rid]["route"] = {
+                    "ok": route["ok"], "reason": route["reason"],
+                    "points": [[round(p[0], 1), round(p[1], 1)]
+                               for p in route["points"][:60]]}
             if robot.attach_error:
                 out[rid]["error"] = robot.attach_error
         for cid, info in world.chargers.items():
@@ -536,6 +562,14 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                     drive_target = (float(target[0]), float(target[1]))
                 arrival = (float(goal.get("work_radius_m", args.dock_radius))
                            if activity_kind == "task" else args.dock_radius)
+                if guide is not None:
+                    # Round the vine rows, not through them: the SAME controller,
+                    # aimed at the next point of the planned route.  The last
+                    # point is the goal itself with the goal's own radius.
+                    drive_target, arrival = guide.next_point(
+                        rid, robot.pose, drive_target, arrival,
+                        others=[(o.pose[0], o.pose[1], _FOOTPRINT_RADIUS_M)
+                                for oid, o in world.robots.items() if oid != rid])
                 robot.drive_towards(drive_target, arrival_radius_m=arrival,
                                     speed_mps=args.speed)
                 robot.set_activity_colour(_ACTIVITY_COLOURS.get(

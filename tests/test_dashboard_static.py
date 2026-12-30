@@ -86,16 +86,22 @@ class TestViewerRules(unittest.TestCase):
         self.assertIn("liveUrl('api/simulator/'+action)", post)
         self.assertIn("X-HARVEST-CSRF", post)
         self.assertEqual(sorted(set(re.findall(r"simPost\('([a-z-]+)'", code))),
-                         ["camera", "restart-day", "session", "start"])
+                         ["camera", "restart-day", "session", "start", "stop"])
         # Nothing that runs by itself -- opening, polling, rendering, leaving,
         # timers -- can reach it.  Only handlers of explicit user actions do.
         senders = ("simPost(", "simStart(", "simNewDay(", "simSignIn(", "camSend(",
-                   "camPreset(", "camSelect(", "camNudge(", "camFlush(")
+                   "camPreset(", "camSelect(", "camNudge(", "camFlush(",
+                   "simStop(", "simStopClick(", "simStartWith(", "camPan(", "camPanKey(",
+                   "camFocusAt(")
         passive = ("startLiveFarm", "stopLiveFarm", "liveSuspend", "liveResume",
                    "livePollStatus", "livePollTasks", "liveApply", "liveTick", "liveRetry",
                    "liveStartStream", "liveStartSnapshots", "simPoll", "simApply",
                    "liveRender", "liveRenderTasks", "camRender", "simRenderDay",
-                   "liveTogglePause", "liveSnapshot", "liveFullscreen", "switchView")
+                   "liveTogglePause", "liveSnapshot", "liveFullscreen", "switchView",
+                   # the browser's own farm views and the simulator / view bars
+                   "fvInit", "fvSync", "fvMount", "fvSetView", "fvRefresh", "fvRenderBars",
+                   "fvCamSelect", "fvReset", "fvSelect", "fvChoice", "fvFlags", "fvOverlays",
+                   "fvLowCost", "fvRenderSel", "fvRenderList")
         for name in passive:
             body = self._function(OURS, name)
             body = body.split("{", 1)[1]

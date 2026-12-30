@@ -28,6 +28,7 @@ tested without a GPU; this module is the thin part that needs USD.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -71,6 +72,7 @@ class CameraDirector:
         self._written_pose: Any = None
         self._eye: Any = None
         self._target: Any = None
+        self._up: Any = (0.0, 0.0, 1.0)
         self.operations_applied = 0
         self.operations_refused = 0
 
@@ -112,9 +114,9 @@ class CameraDirector:
             robot = world.robots.get(self.state.target_id)
             if robot is None:
                 self.state, self.notice, changed = rig.RigState(), "target_gone", True
-            else:
+            elif self.state.following:
                 self._follow = rig.smooth_follow(self._follow, tuple(robot.pose), dt)
-        if changed or self.state.preset == "follow_tractor":
+        if changed or self.state.following:
             self._apply_pose(world)
         if changed or now >= self._next_heartbeat:
             self._write_state(force=changed)
@@ -133,8 +135,16 @@ class CameraDirector:
             position = world.task_position(task_id)
             if position:
                 tasks[str(task_id)] = (float(position[0]), float(position[1]))
+        row = pan_bounds = depot_azimuth = None
+        farm = getattr(world, "farm", None)
+        if farm is not None:
+            x0, y0, x1, y1 = farm.bounds
+            pan_bounds = (x0, x1, y0, y1)
+            row = _view_row(farm.layout)
+            depot_azimuth = _depot_azimuth(farm.layout)
         return rig.SceneGeometry(
             default_eye=eye, default_target=target, bounds=bounds,
+            row=row, pan_bounds=pan_bounds, depot_azimuth=depot_azimuth,
             tractors={str(rid): (float(r.pose[0]), float(r.pose[1]))
                       for rid, r in world.robots.items()},
             chargers={str(cid): (float(info["pose"][0]), float(info["pose"][1]))
@@ -172,7 +182,7 @@ class CameraDirector:
             return False
         try:
             state, marks, notice, changed = rig.apply_command(
-                self.state, self._applied, command, self.scene)
+                self.state, self._applied, command, self.scene, self._follow)
         except rig.CameraError:
             self.operations_refused += 1
             return False
@@ -194,7 +204,7 @@ class CameraDirector:
         except rig.CameraError:
             self.state, self.notice = rig.RigState(), "target_gone"
             eye, target, up = rig.pose(self.state, self.scene)
-        self._eye, self._target = eye, target
+        self._eye, self._target, self._up = eye, target, up
         key = (eye, target, up)
         if key == self._written_pose:
             return
@@ -229,6 +239,7 @@ class CameraDirector:
         if self._eye is not None:
             applied["eye"] = [round(v, 3) for v in self._eye]
             applied["target"] = [round(v, 3) for v in self._target]
+            applied["up"] = [round(v, 4) for v in self._up]
         doc = {"schema": "harvest-camera/1", "session_id": self._session_id(),
                "updated_unix": round(time.time(), 3), "applied_id": self.applied_id,
                "applied": applied, "notice": self.notice,
@@ -253,6 +264,38 @@ class CameraDirector:
                 "applied_id": self.applied_id, "notice": self.notice,
                 "operations_applied": self.operations_applied,
                 "operations_refused": self.operations_refused}
+
+
+def _depot_azimuth(layout: Dict[str, Any]) -> Optional[float]:
+    """Look at the charging bays from the side the shed opens to (turned a
+    little, so it is an oblique view), which keeps the shed BEHIND the bays."""
+    side = ((layout.get("depot") or {}).get("shed") or {}).get("door_side")
+    try:
+        dx, dy = float(side[0]), float(side[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if abs(dx) + abs(dy) < 1e-6:
+        return None
+    return math.degrees(math.atan2(-dy, -dx)) + 25.0
+
+
+def _view_row(layout: Dict[str, Any]) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """The lane the orchard-row view looks along: beside a row in the middle of
+    the block nearest the depot, entered from the end nearest the depot."""
+    rows = layout.get("rows") or []
+    if len(rows) < 2:
+        return None
+    pads = [c["pose"] for c in layout.get("chargers") or []] or [[0.0, 0.0]]
+    dx = sum(float(p[0]) for p in pads) / len(pads)
+    dy = sum(float(p[1]) for p in pads) / len(pads)
+    parcel = min(rows, key=lambda r: abs((r["x0"] + r["x1"]) / 2.0 - dx) + abs(r["y"] - dy))["parcel"]
+    block = sorted((r for r in rows if r["parcel"] == parcel), key=lambda r: r["y"])
+    if len(block) < 2:
+        return None
+    a, b = block[len(block) // 2 - 1], block[len(block) // 2]
+    y = (a["y"] + b["y"]) / 2.0
+    near, far = (a["x0"], a["x1"]) if abs(a["x0"] - dx) <= abs(a["x1"] - dx) else (a["x1"], a["x0"])
+    return ((float(near), float(y)), (float(far), float(y)))
 
 
 __all__ = ["CameraDirector", "COMMAND_FILE", "STATE_FILE", "DIR_ENV"]

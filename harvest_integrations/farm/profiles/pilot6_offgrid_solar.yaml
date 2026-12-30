@@ -1,0 +1,23 @@
+# Pilot 6 · off-grid solar -- the technical guidelines' PV supply for tractor
+# charging and irrigation, with NO grid connection.
+#
+# Inherits the plantation of pilot6_grid.yaml (merged first).  The array size is
+# an ASSUMPTION chosen for the demonstration; no storage is configured, so the
+# farm runs on what the sun gives and reports the demand it cannot meet.  Add a
+# `storage:` section to study a battery -- it is drawn only when configured.
+farm:
+  profile:
+    id: pilot6_offgrid_solar
+    label: Pilot 6 · off-grid solar
+    summary: No grid connection. A PV array supplies tractor charging and irrigation; unmet demand is reported.
+  layout:
+    equipment:
+      pv_array: {pos: {x: 104, y: 11}}
+pv:
+  farm_fixed_peak_kw: 20.0
+grid:
+  max_power_kw: 0.0
+integrations:
+  fleet:
+    off_grid: true
+    enforce_grid_limit: true

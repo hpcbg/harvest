@@ -11,9 +11,21 @@ is mid-migration to a new datastore API, same rationale as TEMPO).
 """
 from __future__ import annotations
 
-from typing import Dict, Optional
+import threading
+import time
+from typing import Dict, Optional, Tuple
 
 from .base import DeviceEndpoint, PointSpec
+
+#: After a failed connect to a server, how long every unit on that SAME server
+#: skips its own attempt.  A farm has a dozen devices behind one Modbus server;
+#: without this, one unreachable server costs a full connect timeout per device,
+#: one after another (measured: 12 devices x 2 s = 24 s for a single fleet
+#: snapshot while the device simulator restarts).  With it the poll that finds
+#: the server down costs one timeout, and the next poll tries again.
+SERVER_BACKOFF_S = 1.0
+_DOWN_UNTIL: Dict[Tuple[str, int], float] = {}
+_DOWN_LOCK = threading.Lock()
 
 
 class ModbusDeviceIO:
@@ -34,7 +46,17 @@ class ModbusDeviceIO:
             self._client = ModbusTcpClient(self._host, port=self._port, timeout=2.0)
         if self._client.connected:
             return True
-        return bool(self._client.connect())
+        key = (self._host, self._port)
+        with _DOWN_LOCK:
+            if time.monotonic() < _DOWN_UNTIL.get(key, 0.0):
+                return False                 # this server was just found down
+        ok = bool(self._client.connect())
+        with _DOWN_LOCK:
+            if ok:
+                _DOWN_UNTIL.pop(key, None)
+            else:
+                _DOWN_UNTIL[key] = time.monotonic() + SERVER_BACKOFF_S
+        return ok
 
     def _disconnect(self) -> None:
         if self._client is not None:
@@ -60,6 +82,9 @@ class ModbusDeviceIO:
                     int(spec.address), count=1, slave=self._unit
                 )
                 if rr.isError():
+                    # A dead connection answers nothing: drop it, so the next
+                    # poll reconnects instead of asking the same socket again.
+                    self._disconnect()
                     return None
                 raw = rr.registers[0]
                 # Registers are unsigned; interpret as int16 so negative

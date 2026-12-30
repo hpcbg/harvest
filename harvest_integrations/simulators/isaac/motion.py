@@ -22,7 +22,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .contract import (DEFAULT_DOCK_RADIUS_M, DEFAULT_SPEED_MPS, activity,
                        physical_state)
@@ -55,15 +55,27 @@ class SimEntity:
     transit_progress_pct: float = 0.0
     task_complete: bool = False
     start_distance_m: Optional[float] = None
+    # ---- route following (only when the kinematics were given a router) ------
+    route: Optional[List[List[float]]] = None    # planned polyline, pose first
+    route_index: int = 0                         # next waypoint to reach
+    route_goal: Optional[List[float]] = None     # the target the route was planned for
+    route_ok: bool = True
+    route_reason: Optional[str] = None
+    speed_mps: float = 0.0
+    travelled_m: float = 0.0
 
 
 class FieldKinematics:
     """Applies contract messages and advances entity motion."""
 
     def __init__(self, speed_mps: float = DEFAULT_SPEED_MPS,
-                 dock_radius_m: float = DEFAULT_DOCK_RADIUS_M):
+                 dock_radius_m: float = DEFAULT_DOCK_RADIUS_M,
+                 router: Optional[Callable[[List[float], List[float]], Dict[str, Any]]] = None):
         self.speed_mps = speed_mps
         self.dock_radius_m = dock_radius_m
+        #: ``router(start, goal) -> {"ok", "points", ...}`` (farm.routes.RouteMap.plan).
+        #: Without one a tractor slides straight at its goal, as it always did.
+        self.router = router
         self.entities: Dict[str, SimEntity] = {}
         self.scene_fingerprint = ""
         self.field: Dict[str, float] = {"width": 100.0, "height": 100.0}
@@ -150,7 +162,74 @@ class FieldKinematics:
     def _advance_motion(self, ent: SimEntity, dt_s: float) -> None:
         if not ent.target:
             ent.moving = False
+            ent.speed_mps = 0.0
+            ent.route, ent.route_goal = None, None
             return
+        if self.router is not None:
+            self._follow_route(ent, dt_s)
+            return
+        before = (ent.pose[0], ent.pose[1])
+        self._advance_straight(ent, dt_s)
+        moved = math.hypot(ent.pose[0] - before[0], ent.pose[1] - before[1])
+        ent.travelled_m += moved
+        ent.speed_mps = moved / dt_s if dt_s > 1e-9 else 0.0
+
+    def _follow_route(self, ent: SimEntity, dt_s: float) -> None:
+        """Drive the planned polyline at constant speed.  Kinematic: no inertia,
+        no slip -- the route is what keeps the tractor out of the vine rows."""
+        if ent.route is None or ent.route_goal != ent.target:
+            plan = self.router(list(ent.pose), list(ent.target))
+            ent.route_goal = list(ent.target)
+            ent.route_ok = bool(plan.get("ok"))
+            ent.route_reason = plan.get("reason")
+            ent.route = [list(p) for p in plan.get("points") or [list(ent.pose)]]
+            ent.route_index = 1
+        arrival = ent.work_radius_m if ent.activity_kind == "task" else 0.0
+        dist_goal = math.hypot(ent.target[0] - ent.pose[0], ent.target[1] - ent.pose[1])
+        remaining = self.route_remaining(ent)
+        # "There" for a task is HARVEST's work radius; do not stop a lane short
+        # of it just because the far side of a vine row is already in range.
+        if not ent.route_ok or ent.route_index >= len(ent.route) or (
+                arrival > 0.0 and dist_goal <= arrival and remaining <= arrival):
+            ent.moving = False
+            ent.speed_mps = 0.0
+            return
+        budget = self.speed_mps * dt_s
+        moved = 0.0
+        while budget > 1e-9 and ent.route_index < len(ent.route):
+            wp = ent.route[ent.route_index]
+            dx, dy = wp[0] - ent.pose[0], wp[1] - ent.pose[1]
+            seg = math.hypot(dx, dy)
+            if seg <= 1e-6:
+                ent.route_index += 1
+                continue
+            step = min(budget, seg)
+            ent.pose[0] += dx / seg * step
+            ent.pose[1] += dy / seg * step
+            ent.heading_deg = math.degrees(math.atan2(dy, dx))
+            moved += step
+            budget -= step
+            if step >= seg - 1e-9:
+                ent.route_index += 1
+            if arrival > 0.0 and self.route_remaining(ent) <= arrival and math.hypot(
+                    ent.target[0] - ent.pose[0], ent.target[1] - ent.pose[1]) <= arrival:
+                break
+        ent.travelled_m += moved
+        ent.speed_mps = moved / dt_s if dt_s > 1e-9 else 0.0
+        ent.moving = moved > 1e-6
+
+    def route_remaining(self, ent: SimEntity) -> float:
+        """Metres of planned route still ahead of the tractor."""
+        if not ent.route or ent.route_index >= len(ent.route):
+            return 0.0
+        wp = ent.route[ent.route_index]
+        total = math.hypot(wp[0] - ent.pose[0], wp[1] - ent.pose[1])
+        for k in range(ent.route_index, len(ent.route) - 1):
+            total += math.hypot(ent.route[k + 1][0] - ent.route[k][0],
+                                ent.route[k + 1][1] - ent.route[k][1])
+        return total
+
+    def _advance_straight(self, ent: SimEntity, dt_s: float) -> None:
         # Stop at the work radius when driving to a TASK, not at its exact
         # centre: the radius is HARVEST's definition of "there", and the Isaac
         # backend arrives on the same number.  A charger is still approached
@@ -232,6 +311,7 @@ class FieldKinematics:
                     "physical_state": physical_state(
                         moving=ent.moving, docked=docked, charging=ent.charging),
                     "distance_to_target_m": round(self.distance_to_target(ent), 2),
+                    "speed_mps": round(ent.speed_mps, 2),
                     # ---- the task half, reported the same way Isaac does -----
                     "activity": activity(
                         task_id=ent.task_id, at_task=ent.at_task,

@@ -1,0 +1,21 @@
+# Pilot 6 · agrivoltaics STUDY -- a proposed extension, not an installation.
+#
+# Inherits pilot6_grid.yaml and adds elevated PV panels over selected rows of
+# Block B.  The energy model sees the extra PV capacity and nothing else: no
+# crop effect, no shading benefit and no saving is modelled or claimed.
+farm:
+  profile:
+    id: pilot6_agrivoltaics
+    label: Pilot 6 · agrivoltaics study
+    summary: Study scenario. Elevated panels over selected rows add PV to the grid baseline; crop effects are not modelled.
+    study: true
+  layout:
+    parcels:
+      - {id: parcel_a, name: Block A, rect: [10, 42, 84, 112]}
+      - {id: parcel_b, name: Block B, rect: [96, 42, 170, 112], agrivoltaic_rows: [3, 4, 5, 6]}
+      - {id: parcel_c, name: Block C, rect: [10, 8, 62, 34]}
+      - {id: parcel_d, name: Block D, rect: [118, 8, 170, 34]}
+    equipment:
+      agrivoltaics: {peak_kw: 12.0}
+pv:
+  farm_fixed_peak_kw: 12.0

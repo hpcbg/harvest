@@ -66,6 +66,9 @@ services:
       HARVEST_SIMULATOR_CONTROL: ${HARVEST_SIMULATOR_CONTROL:-0}
       HARVEST_CONTROL_DIR: /run/harvest-control
       HARVEST_PUBLISHED_BIND: ${HARVEST_BIND_ADDRESS:-0.0.0.0}
+      # The farm profile the live stack starts with (an id from
+      # harvest_integrations/farm/profiles.py; empty = the launch config).
+      HARVEST_FARM_PROFILE: ${HARVEST_FARM_PROFILE:-}
       HARVEST_FLEET_BACKEND: ${HARVEST_FLEET_BACKEND:-sim}
       # Optional scenario profile merged over config.yaml (unset = default
       # farm); e.g. examples/isaac_fast_demo.yaml.  farm-sim gets the same one.
@@ -106,6 +109,7 @@ services:
       - .:/harvest
     environment:
       HARVEST_CONFIG_PROFILE: ${HARVEST_CONFIG_PROFILE:-}
+      HARVEST_FARM_PROFILE: ${HARVEST_FARM_PROFILE:-}
     expose:
       - "5020"   # Modbus TCP
       - "4840"   # OPC-UA

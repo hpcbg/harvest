@@ -20,7 +20,7 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 # ── Import the simulation engine from the same directory ──────────────────────
 try:
@@ -89,6 +89,18 @@ try:
 except ImportError:
     _CONTROL_AVAILABLE = False
 
+# ── The shared farm model (layout, profiles) and the live simulation state ───
+# Pure standard library (+ pyyaml for the profile overlays).  Optional like the
+# rest: without it the page falls back to the camera-only Live Farm.
+try:
+    from harvest_integrations import farm as farm_model
+    from harvest_integrations import simstate
+    from harvest_integrations.farm import inventory as farm_inventory
+    from harvest_integrations.farm import profiles as farm_profiles
+    _FARM_AVAILABLE = True
+except ImportError:
+    _FARM_AVAILABLE = False
+
 _CONTROL = None
 _CONTROL_LOCK = threading.Lock()
 
@@ -103,6 +115,154 @@ def _get_control():
         return _CONTROL
 
 
+# ── The farm profile the LIVE stack runs ─────────────────────────────────────
+# One id from farm_profiles.REGISTRY.  It changes the plantation and the energy
+# inputs together, for the live fleet, the task day and every viewer.  The
+# Operations scenarios never read it: they keep working on the launch config.
+_FARM_PROFILE: Optional[str] = None
+_FARM_LOCK = threading.RLock()
+_LAYOUT_CACHE: Dict[str, Any] = {}
+_SIM_STATE = simstate.SimStateStore() if _FARM_AVAILABLE else None
+
+
+def _active_profile() -> str:
+    global _FARM_PROFILE
+    if not _FARM_AVAILABLE:
+        return "default"
+    with _FARM_LOCK:
+        if _FARM_PROFILE is None:
+            wanted = os.environ.get("HARVEST_FARM_PROFILE", "").strip()
+            _FARM_PROFILE = wanted if farm_profiles.known(wanted) else farm_profiles.DEFAULT_PROFILE
+        return _FARM_PROFILE
+
+
+def _profile_config(profile: Optional[str] = None) -> Dict[str, Any]:
+    """The launch config with a farm profile merged over it."""
+    cfg = load_yaml_with_local(CONFIG_FILE)
+    if not _FARM_AVAILABLE:
+        return cfg
+    return farm_profiles.apply(cfg, profile or _active_profile())
+
+
+def _farm_layout(profile: Optional[str] = None) -> Dict[str, Any]:
+    """The layout of a profile, with its instances and surfaces: static, so it
+    is built once per profile and config and served from memory."""
+    profile = profile or _active_profile()
+    cfg = _profile_config(profile)
+    key = f"{profile}:{config_hash(cfg) if _ROI_AVAILABLE else id(cfg)}"
+    with _FARM_LOCK:
+        cached = _LAYOUT_CACHE.get(profile)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+    layout = farm_model.build_layout(cfg)
+    document = dict(layout)
+    document["instances"] = {
+        asset: [[i["pos"][0], i["pos"][1], i["pos"][2], i["yaw_deg"],
+                 i["scale"][0], i["scale"][1], i["scale"][2], i.get("variant", 0)]
+                for i in items]
+        for asset, items in farm_inventory.instances(layout).items() if items}
+    document["surfaces"] = farm_inventory.surfaces(layout)
+    document["collision"] = farm_inventory.collision_shapes(layout)
+    from harvest_integrations.farm.vehicle import IMPLEMENTS, VEHICLE     # noqa: PLC0415
+    document["vehicle"] = VEHICLE
+    document["implements"] = IMPLEMENTS
+    document["tasks_static"] = [
+        {"id": str(t.get("id")), "name": t.get("name"), "implement": t.get("implement"),
+         "location": [float((t.get("location") or {}).get("x", 0.0)),
+                      float((t.get("location") or {}).get("y", 0.0))]}
+        for t in cfg.get("tasks") or [] if isinstance(t, dict)]
+    document["work_radius_m"] = float(
+        ((cfg.get("integrations") or {}).get("tasks") or {}).get("work_radius_m", 6.0))
+    with _FARM_LOCK:
+        _LAYOUT_CACHE[profile] = (key, document)
+    return document
+
+
+def _set_farm_profile(profile: str) -> bool:
+    """Make ``profile`` the live one.  The fleet runtime and the task day are
+    rebuilt from it; returns True when something changed."""
+    global _FARM_PROFILE, _FLEET_RUNTIME, _TASK_SERVICE, _TASK_SERVICE_ERROR
+    if not _FARM_AVAILABLE or not farm_profiles.known(profile):
+        return False
+    with _FARM_LOCK:
+        if _active_profile() == profile:
+            return False
+        _FARM_PROFILE = profile
+    with _FLEET_LOCK:
+        old_service, old_runtime = _TASK_SERVICE, _FLEET_RUNTIME
+        _TASK_SERVICE, _TASK_SERVICE_ERROR, _FLEET_RUNTIME = None, "", None
+    for closing in (getattr(old_service, "stop", None), getattr(old_runtime, "close", None)):
+        if callable(closing):
+            try:
+                closing()
+            except Exception:                                # noqa: BLE001
+                pass
+    if _SIM_STATE is not None:
+        _SIM_STATE.clear()
+    return True
+
+
+def _sync_live() -> Optional[Dict[str, Any]]:
+    """Follow the controller: adopt the profile of the session it is running.
+    Returns the controller's status (None when it cannot be asked)."""
+    control = _get_control()
+    if control is None or not control.configured:
+        return None
+    status = control.controller_status().get("status")
+    if status and status.get("process") in ("starting", "running") and status.get("managed"):
+        profile = status.get("profile")
+        if profile:
+            _set_farm_profile(profile)
+    return status
+
+
+def _live_sync_loop() -> None:
+    while True:
+        try:
+            _sync_live()
+        except Exception:                                    # noqa: BLE001
+            pass
+        time.sleep(1.0)
+
+
+#: The newest fleet digest for the farm views: ``(unix time, dict)``.  Read by
+#: a background thread, because reading the fleet is device I/O -- it can take
+#: many seconds while the device simulator is restarting, and a viewer's state
+#: request must never wait on that.
+_FLEET_DIGEST: Tuple[float, Optional[Dict[str, Any]]] = (0.0, None)
+_FLEET_DIGEST_PERIOD_S = 0.5
+_FLEET_DIGEST_THREAD = False
+
+
+def _read_fleet_digest() -> Optional[Dict[str, Any]]:
+    runtime = _get_fleet_runtime()
+    snap = fleet_codec.snapshot_to_dict(runtime.snapshot()) if runtime else None
+    if not snap:
+        return None
+    return {
+        "grid": snap.get("grid"),
+        "tractors": {t["id"]: {"soc_pct": t.get("soc_pct"), "charging": t.get("charging"),
+                               "position": t.get("position"),
+                               "current_task": t.get("current_task")}
+                     for t in snap.get("tractors", [])},
+        "chargers": {c["id"]: {"power_kw": c.get("power_kw"),
+                               "occupied_by": c.get("occupied_by")}
+                     for c in snap.get("chargers", [])},
+    }
+
+
+def _fleet_digest_loop() -> None:
+    global _FLEET_DIGEST
+    while True:
+        try:
+            digest = _read_fleet_digest()
+            if digest is not None:
+                _FLEET_DIGEST = (time.time(), digest)
+        except Exception:                                    # noqa: BLE001
+            pass
+        time.sleep(_FLEET_DIGEST_PERIOD_S)
+
+
 _PREVIEW = None
 _PREVIEW_LOCK = threading.Lock()
 _PREVIEW_BOUNDARY = "harvestframe"
@@ -115,6 +275,23 @@ _PREVIEW_WRITE_TIMEOUT_S = 5.0
 _MEDIA = {
     "/media/isaac-sim-task-cycle.gif": ("images/isaac-sim-task-cycle.gif", "image/gif"),
     "/media/isaac-sim-farm-overview.jpg": ("images/isaac-sim-farm-overview.jpg", "image/jpeg"),
+}
+
+
+#: Locally packaged viewer code and farm assets, by explicit name -> file.
+#: An allowlist again: no directory is served, and nothing is fetched from a
+#: network at run time.
+_WEB = {
+    "/web/farmview.js": ("web/farmview.js", "application/javascript; charset=utf-8"),
+    "/web/farm3d.js": ("web/farm3d.js", "application/javascript; charset=utf-8"),
+    "/web/vendor/three.module.min.js": ("web/vendor/three.module.min.js",
+                                        "application/javascript; charset=utf-8"),
+    "/web/vendor/three.core.min.js": ("web/vendor/three.core.min.js",
+                                      "application/javascript; charset=utf-8"),
+    "/farm-assets/farm_assets.glb": ("harvest_integrations/farm/assets/farm_assets.glb",
+                                     "model/gltf-binary"),
+    "/farm-assets/manifest.json": ("harvest_integrations/farm/assets/manifest.json",
+                                   "application/json; charset=utf-8"),
 }
 
 
@@ -247,7 +424,7 @@ def _get_fleet_runtime():
         return None
     with _FLEET_LOCK:
         if _FLEET_RUNTIME is None:
-            cfg = load_yaml_with_local(CONFIG_FILE)
+            cfg = _profile_config()
             _FLEET_RUNTIME = FleetRuntime(cfg)
         return _FLEET_RUNTIME
 
@@ -273,7 +450,7 @@ def _get_task_service():
         if _TASK_SERVICE is None and not _TASK_SERVICE_ERROR:
             try:
                 from harvest_integrations.tasks import LiveTaskService
-                cfg = load_yaml_with_local(CONFIG_FILE)
+                cfg = _profile_config()
                 control = _get_control()
                 if control is not None and control.configured:
                     # This launch offers "Start simulation": the farm day waits
@@ -614,7 +791,110 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # ── The farm model and the live state (read-only) ────────────────────────
+    def _query(self) -> Dict[str, str]:
+        from urllib.parse import parse_qs, urlsplit          # noqa: PLC0415
+        return {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+
+    def _requested_profile(self) -> Optional[str]:
+        """``?profile=<id>`` if it names a known profile, the live one for
+        ``active`` or nothing; None (-> 400) for anything else."""
+        wanted = self._query().get("profile", "active")
+        if wanted in ("", "active"):
+            return _active_profile()
+        return wanted if farm_profiles.known(wanted) else None
+
+    def _handle_farm_layout(self) -> None:
+        """GET /api/farm/layout[?profile=id] -- the plantation, once.  Static
+        for a profile, so viewers fetch it once and cache it by fingerprint."""
+        if not _FARM_AVAILABLE:
+            self._send_json({"error": "farm model not available"}, 501)
+            return
+        profile = self._requested_profile()
+        if profile is None:
+            self._send_json({"error": "unknown profile"}, 400)
+            return
+        try:
+            self._send_json(_farm_layout(profile))
+        except Exception as exc:                             # noqa: BLE001
+            self._send_json({"error": f"farm layout failed: {type(exc).__name__}"}, 500)
+
+    def _handle_farm_profiles(self) -> None:
+        if not _FARM_AVAILABLE:
+            self._send_json({"error": "farm model not available"}, 501)
+            return
+        rows = []
+        for row in farm_profiles.listing():
+            try:
+                energy = _farm_layout(row["id"])["energy"]
+            except Exception:                                # noqa: BLE001
+                energy = None
+            rows.append({**row, "energy": energy})
+        self._send_json({"active": _active_profile(),
+                         "preferred": farm_profiles.PREFERRED_PROFILE, "profiles": rows})
+
+    def _live_expectation(self):
+        """(expected session, enforce?) for reports and for the state document."""
+        control = _get_control()
+        if control is None or not control.configured:
+            return None, False
+        status = control.controller_status(max_age_s=0.5).get("status")
+        if status is None:
+            # The controller cannot be asked: unknown is not "stopped".  Keep
+            # judging by the last session it told us about.
+            return getattr(control, "last_expectation", None), True
+        expected = simstate.expectation(status)
+        control.last_expectation = expected
+        return expected, True
+
+    def _handle_simulator_state(self) -> None:
+        """GET /api/simulator/state -- time-stamped, numbered dynamic state.
+
+        Poses come from the engine of the current session only; the fleet and
+        task digests are HARVEST's own.  Read-only, same-origin like the rest.
+        """
+        if not _FARM_AVAILABLE or _SIM_STATE is None:
+            self._send_json({"error": "farm model not available"}, 501)
+            return
+        if _PREVIEW_AVAILABLE and not preview_access.same_origin_request(
+                self.headers, preview_access.allowed_origins_from_env()):
+            self._simulator_reply(403, {"error": "cross_origin"})
+            return
+        expected, enforce = self._live_expectation()
+        document = _SIM_STATE.document(expected, enforce)
+        document["profile"] = _active_profile()
+        # The fleet digest is the newest one the background reader got: this
+        # request never touches a device.  Its age is reported, not hidden.
+        stamp, digest = _FLEET_DIGEST
+        if digest is None and not _FLEET_DIGEST_THREAD:
+            try:                                             # no reader (tests, tools): read once
+                digest, stamp = _read_fleet_digest(), time.time()
+            except Exception:                                # noqa: BLE001
+                digest = None
+        if digest:
+            document["fleet"] = dict(digest, age_s=round(max(0.0, time.time() - stamp), 2))
+        try:
+            service = _get_task_service()
+            tasks = service.document() if service is not None else None
+        except Exception:                                    # noqa: BLE001
+            tasks = None
+        if tasks:
+            document["tasks"] = {
+                "clock": tasks.get("clock"), "held": tasks.get("held"),
+                "execution": tasks.get("execution"), "counts": tasks.get("counts"),
+                "day_serial": tasks.get("day_serial"),
+                "rows": [{k: row.get(k) for k in (
+                    "id", "name", "state", "location", "assigned_tractor", "progress_pct",
+                    "transit_progress_pct", "deadline", "priority", "completed_by")}
+                    for row in tasks.get("tasks", [])],
+            }
+        self._simulator_reply(200, document)
+
     def _simulator_document(self, control) -> Dict[str, Any]:
+        try:
+            _sync_live()
+        except Exception:                                    # noqa: BLE001
+            pass
         preview = tasks = None
         try:
             preview = _visualization_document()
@@ -626,8 +906,13 @@ class Handler(BaseHTTPRequestHandler):
                 tasks = service.document() if service is not None else None
             except Exception:                                # noqa: BLE001
                 tasks = None
-        return control.document(self.headers, self.client_address[0],
-                                preview=preview, tasks=tasks)
+        document = control.document(self.headers, self.client_address[0],
+                                    preview=preview, tasks=tasks)
+        if _FARM_AVAILABLE:
+            document["farm"] = {"active_profile": _active_profile(),
+                                "preferred_profile": farm_profiles.PREFERRED_PROFILE,
+                                "profiles": farm_profiles.listing()}
+        return document
 
     def _handle_simulator_status(self) -> None:
         """GET /api/simulator/status -- read-only; changes nothing, ever."""
@@ -654,7 +939,8 @@ class Handler(BaseHTTPRequestHandler):
         """
         control = _get_control()
         action = path[len("/api/simulator/"):]
-        if control is None or action not in ("start", "restart-day", "camera", "session"):
+        if control is None or action not in ("start", "stop", "restart-day", "camera",
+                                             "session"):
             self._simulator_reply(404, {"error": "unknown endpoint"})
             return
         peer = self.client_address[0]
@@ -691,6 +977,8 @@ class Handler(BaseHTTPRequestHandler):
                                                "message": messages[refused[1]]})
             return
         bucket = {"session": "session", "camera": "camera"}.get(action, "start")
+        if action == "camera" and isinstance(self.headers.get("X-HARVEST-Gesture"), str):
+            bucket = "camera"
         if not control.access.limiter.allow(peer, bucket):
             self._simulator_reply(429, {"error": "rate_limited",
                                         "message": "Too many requests. Wait a moment."},
@@ -741,17 +1029,61 @@ class Handler(BaseHTTPRequestHandler):
                          "session_id": reply.get("session_id")})
                 return
 
-            # start / restart-day: fixed operations, no parameters at all.
-            expected = {} if action == "start" else {"confirm": "new_farm_day"}
-            if payload != expected:
-                self._simulator_reply(400, {
-                    "error": "bad_request",
-                    "message": ("Send an empty JSON object." if action == "start" else
-                                'Send {"confirm": "new_farm_day"}.')})
+            if action == "stop":
+                # Scoped to ONE session: the id the page was looking at must
+                # still be the running one, or nothing is stopped.
+                if set(payload) != {"session_id"} or not isinstance(payload["session_id"], str) \
+                        or not (0 < len(payload["session_id"]) <= 64):
+                    self._simulator_reply(400, {"error": "bad_request",
+                                                "message": 'Send {"session_id": "<current>"}.'})
+                    return
+                status = control.controller_status(max_age_s=0.0).get("status") or {}
+                if status.get("process") == "external" or not status.get("managed"):
+                    reason = "not_managed" if status.get("process") == "external" else "not_running"
+                    self._simulator_reply(409, {"accepted": False, "error": reason, "message": (
+                        "This simulator was not started by HARVEST. Stop it where it was started."
+                        if reason == "not_managed" else "No simulation is running.")})
+                    return
+                if payload["session_id"] not in (status.get("launch_id"), status.get("session_id")):
+                    self._simulator_reply(409, {"accepted": False, "error": "stale_session",
+                                                "message": "That session is no longer running."})
+                    return
+                reply = control.stop(str(status.get("launch_id")))
+                document = self._simulator_document(control)
+                document["accepted"] = bool(reply.get("stopped"))
+                if not reply.get("ok", True):
+                    document["refusal"] = {"reason": reply.get("reason"),
+                                           "message": reply.get("message")}
+                self._simulator_reply(200 if reply.get("stopped") else 409, document)
                 return
-            reply = control.start(restart=(action == "restart-day"))
+
+            # start: {} (the last choice), or an engine and/or a farm profile BY
+            # ID from closed lists.  restart-day: a fixed confirmation.
+            engine = profile = None
+            if action == "start":
+                ok = set(payload) <= {"backend", "profile"}
+                engine, profile = payload.get("backend"), payload.get("profile")
+                if engine is not None and engine not in control_service.ENGINE_CHOICES:
+                    ok = False
+                if profile is not None and not (_FARM_AVAILABLE and farm_profiles.known(profile)):
+                    ok = False
+                if not ok:
+                    self._simulator_reply(400, {
+                        "error": "bad_request",
+                        "message": "Send {} or a known backend and profile id."})
+                    return
+            elif payload != {"confirm": "new_farm_day"}:
+                self._simulator_reply(400, {"error": "bad_request",
+                                            "message": 'Send {"confirm": "new_farm_day"}.'})
+                return
+            reply = control.start(restart=(action == "restart-day"), engine=engine,
+                                  profile=profile)
             accepted = bool(reply.get("accepted"))
             if accepted:
+                # The live stack follows the launch: same profile, new day.
+                launched = (reply.get("status") or {}).get("profile")
+                if launched:
+                    _set_farm_profile(launched)
                 # The mission restarts WITH the simulator: a process restart
                 # alone would leave yesterday's half-finished schedule in place.
                 try:
@@ -917,6 +1249,23 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/simulator/status":
             self._handle_simulator_status()
 
+        elif path == "/api/simulator/state":
+            self._handle_simulator_state()
+
+        elif path == "/api/farm/layout":
+            self._handle_farm_layout()
+
+        elif path == "/api/farm/profiles":
+            self._handle_farm_profiles()
+
+        elif path in _WEB:
+            rel, mime = _WEB[path]
+            asset = BASE_DIR / rel
+            if asset.is_file():
+                self._send_file(asset, mime)
+            else:
+                self._send_json({"error": "asset not built"}, 404)
+
         elif path == "/api/visualization/stream.mjpg":
             self._handle_visualization_stream()
 
@@ -942,9 +1291,17 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/config", "/api/config"):
             # Return current merged config as JSON so the dashboard can read
             # defaults (including roi: demonstration assumptions). Read-only.
+            # ``?profile=<id|active>`` gives the LIVE farm (what the simulators
+            # build); without it this is the launch config Operations works on.
             try:
-                cfg = load_yaml_with_local(CONFIG_FILE)
-                self._send_json(cfg)
+                if "profile" in self._query() and _FARM_AVAILABLE:
+                    profile = self._requested_profile()
+                    if profile is None:
+                        self._send_json({"error": "unknown profile"}, 400)
+                        return
+                    self._send_json(_profile_config(profile))
+                else:
+                    self._send_json(load_yaml_with_local(CONFIG_FILE))
             except Exception as e:
                 self._send_json({"error": str(e)}, 500)
 
@@ -1189,6 +1546,18 @@ class Handler(BaseHTTPRequestHandler):
         if service is None:
             self._send_json({"error": "task service unavailable"}, 501)
             return
+        # Only the engine of the CURRENT session may report.  A report from a
+        # stopped engine, an earlier launch or out of order is refused before
+        # it can touch a task (200 with accepted:false -- the reporter is not
+        # broken, it is merely no longer the authority).
+        if _SIM_STATE is not None:
+            expected, enforce = self._live_expectation()
+            ok, reason = _SIM_STATE.check(payload, expected, enforce)
+            if not ok:
+                self._send_json({"accepted": False, "reason": reason,
+                                 "detail": simstate.REFUSALS.get(reason)},
+                                400 if reason == "malformed" else 200)
+                return
         try:
             self._send_json(service.report_physical(payload))
         except Exception as e:
@@ -1291,6 +1660,13 @@ def main() -> None:
     # containers / headless runs via HARVEST_NO_BROWSER=1)
     if not os.environ.get("HARVEST_NO_BROWSER"):
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+
+    control = _get_control()
+    if control is not None and control.configured:
+        threading.Thread(target=_live_sync_loop, name="live-sync", daemon=True).start()
+        global _FLEET_DIGEST_THREAD
+        _FLEET_DIGEST_THREAD = True
+        threading.Thread(target=_fleet_digest_loop, name="fleet-digest", daemon=True).start()
 
     try:
         server.serve_forever()

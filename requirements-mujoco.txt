@@ -1,0 +1,13 @@
+# Optional: the MuJoCo CPU simulation engine (Live Farm -> Simulator -> MuJoCo CPU).
+#
+# HARVEST works without this file.  The Lightweight CPU engine needs nothing
+# beyond requirements.txt, and Automatic falls back to it when MuJoCo is absent.
+#
+#   python -m venv .venv-mujoco && .venv-mujoco/bin/pip install -r requirements-mujoco.txt
+#   HARVEST_MUJOCO_PYTHON=$PWD/.venv-mujoco/bin/python ./run_harvest_dashboard.sh
+#
+# (or install it into .venv, which the launcher finds by itself).  Headless: no
+# OpenGL, display or GPU is used.  Verified with mujoco 4.2.0 on Python 3.12.
+mujoco>=3.1
+numpy
+PyYAML

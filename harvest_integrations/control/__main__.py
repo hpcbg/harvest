@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import client, controller
+from .engines import EngineRegistry
 from .manager import REASONS, SimulatorManager, default_control_dir
+
+#: Farm profile ids the controller accepts.  Mirrors farm/profiles.py; kept as a
+#: literal so the controller needs nothing but the standard library to start.
+KNOWN_PROFILES = ("pilot6_grid", "pilot6_offgrid_solar", "pilot6_agrivoltaics", "default")
 
 
 def build_manager() -> SimulatorManager:
@@ -43,12 +48,41 @@ def build_manager() -> SimulatorManager:
         line.split("=", 1)[0].strip() in keys for line in local.splitlines())
     if not chosen:
         env["HARVEST_ISAAC_VIEW_MODE"] = "none"
-    prepare: List[str] = []
+    plan = None
     if os.environ.get("HARVEST_CONTROL_PREPARE") == "device-sim":
-        # A new farm day: the device simulator holds the farm clock and the
-        # batteries, so it restarts with the simulator that acts on them.
-        prepare = ["docker", "compose", "--profile", "devices", "restart", "farm-sim"]
-    return SimulatorManager(repo, launch_env=env, prepare_argv=prepare)
+        def plan(engine: str, profile: str) -> List[List[str]]:
+            # A new farm day: the device simulator holds the farm clock, the
+            # batteries and the energy model, so it is recreated -- with the
+            # chosen farm profile (HARVEST_FARM_PROFILE, set by the manager) --
+            # together with the engine that acts on it.  Only Isaac Sim needs
+            # the ROS 2 bridge; the CPU engines never start it.
+            commands = [["docker", "compose", "--profile", "devices", "up", "-d",
+                         "--force-recreate", "--no-deps", "farm-sim"]]
+            if engine != "isaac":
+                # A CPU engine: the ROS 2 bridge of an earlier Isaac Sim session
+                # is not part of this path, so it is stopped (a no-op when it is
+                # not running or was never created).
+                commands.append(["docker", "compose", "--profile", "isaac", "stop",
+                                 "-t", "2", "ros2-bridge-isaac"])
+            if engine == "isaac":
+                # Recreated too: the bridge derives the scene once, from the
+                # farm profile of THIS session -- one left over from an earlier
+                # session would describe the wrong farm.
+                commands.append(["docker", "compose", "--profile", "isaac", "up", "-d",
+                                 "--force-recreate", "--no-deps", "ros2-bridge-isaac"])
+            return commands
+    profile = os.environ.get("HARVEST_FARM_PROFILE", "").strip()
+    if profile not in KNOWN_PROFILES:
+        profile = "default"
+    # Where the CPU engines reach the dashboard: the address Docker published
+    # it on (loopback unless the operator chose otherwise).
+    bind = os.environ.get("HARVEST_BIND_ADDRESS", "").strip()
+    host = bind if bind and bind not in ("0.0.0.0", "::", "[::]") else "127.0.0.1"
+    engines = EngineRegistry(
+        repo, env=env,
+        dashboard_url=f"http://{host}:{os.environ.get('HARVEST_PORT', '8765')}")
+    return SimulatorManager(repo, launch_env=env, engines=engines, prepare_plan=plan,
+                            default_profile=profile, known_profiles=KNOWN_PROFILES)
 
 
 def _via_controller(operation: str, args: Optional[Dict[str, Any]] = None,
@@ -65,10 +99,14 @@ def _status() -> Dict[str, Any]:
     return reply["status"] if reply and reply.get("ok") else build_manager().status()
 
 
-def _start(restart: bool) -> int:
-    reply = _via_controller("start", {"restart": True} if restart else {}, timeout=8.0)
+def _start(restart: bool, engine: Optional[str] = "isaac") -> int:
+    # From the command line this is the legacy "start Isaac Sim now" path, so
+    # the engine is named; a restart keeps whatever is running.
+    args: Dict[str, Any] = {"restart": True} if restart else {"engine": engine}
+    reply = _via_controller("start", args, timeout=45.0)
     if reply is None:
-        reply = build_manager().start(restart=restart, wait=True)
+        reply = build_manager().start(restart=restart, wait=True,
+                                      engine=None if restart else engine)
     if reply.get("reason") == "external_simulator":
         print("A simulator that HARVEST did not start is already running; "
               "leaving it alone.")
@@ -116,8 +154,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _start(restart=True)
     if command == "stop":
         reply = _via_controller("stop", timeout=40.0) or build_manager().stop()
-        print("Isaac Sim stopped." if reply.get("stopped")
-              else "Isaac Sim was not running (nothing HARVEST started).")
+        print("The simulation stopped." if reply.get("stopped")
+              else "No simulation was running (nothing HARVEST started).")
         return 0
     if command == "quit":
         pid_file = default_control_dir() / "controller.pid"

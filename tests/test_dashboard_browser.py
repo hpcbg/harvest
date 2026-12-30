@@ -511,7 +511,9 @@ class DashboardBrowserTest(unittest.TestCase):
         # read-only state of the Start button; the deliberate actions and the
         # exact requests they send are in tests/test_simulator_browser.py.)
         allowed = ("/api/visualization", "/api/tasks", "/api/fleet/snapshot", "/media/",
-                   "/health", "/api/config", "/chart.js", "/api/simulator/status")
+                   "/health", "/api/config", "/chart.js", "/api/simulator/status",
+                   # the browser's own farm views: static files and read-only state
+                   "/api/simulator/state", "/api/farm/", "/web/", "/farm-assets/")
         paths = {urlsplit(u).path for _m, u in self.requests if u.startswith("http")} - {"/"}
         self.assertFalse([p for p in paths if not p.startswith(allowed)], paths)
 

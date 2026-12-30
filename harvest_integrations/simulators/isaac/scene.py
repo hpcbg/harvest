@@ -23,6 +23,8 @@ HARVEST or this file.
 from __future__ import annotations
 
 import math
+import os
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import streaming
@@ -136,10 +138,13 @@ class HarvestWorld:
         #: Task ids HARVEST sent that have no marker yet -- reported, never
         #: silently skipped, because a missing marker is a lie about the field.
         self.unknown_tasks: List[str] = []
+        #: The shared farm model (farm_scene.FarmContext) this stage was built
+        #: from, or None for the plain field.
+        self.farm: Any = None
 
     # ---------------------------------------------------------------- build --
     def build(self, scene: Dict[str, Any], fingerprint: str,
-              tasks: Optional[Dict[str, Any]] = None) -> None:
+              tasks: Optional[Dict[str, Any]] = None, farm: Any = None) -> None:
         """Author the whole stage.  The caller must have STOPPED the timeline.
 
         Mutating a playing stage is how you get a PhysX tensor view that
@@ -153,6 +158,7 @@ class HarvestWorld:
         from isaacsim.core.experimental.objects import DomeLight, DistantLight  # noqa: PLC0415
 
         self.fingerprint = fingerprint
+        self.farm = farm
         self.field = dict(scene.get("field") or self.field)
         self.robots.clear()
         self.chargers.clear()
@@ -177,9 +183,16 @@ class HarvestWorld:
         sun.set_intensities(SUN_INTENSITY)
         sun.set_world_poses(orientations=[_quat_from_euler(-42.0, 0.0, 155.0)])
 
+        if farm is not None:
+            self._build_farm(stage, farm)
         for spec in chargers:
-            self._build_charger(stage, str(spec["id"]),
-                                _xy(spec.get("pose") or spec.get("home")))
+            bay = farm.bay(str(spec["id"])) if farm is not None else None
+            if bay is not None:
+                self._build_bay_charger(stage, str(spec["id"]),
+                                        _xy(spec.get("pose") or spec.get("home")), bay)
+            else:
+                self._build_charger(stage, str(spec["id"]),
+                                    _xy(spec.get("pose") or spec.get("home")))
 
         # Identity colours first: the tractors and the task flags must agree.
         self.accents = {str(spec["id"]): accent_for(index)
@@ -193,8 +206,14 @@ class HarvestWorld:
             # first move of the demonstration is a drive rather than a
             # three-point turn.  Physics decides everything after that.
             heading = _bearing(position, self._charging_centre(chargers))
+            if farm is not None:
+                # In the yard, facing the orchard: the pose the other engines
+                # and the browser views start from.
+                heading = 90.0
             robot = TractorRobot(entity_id, self.model,
-                                 accent=self.accents.get(entity_id))
+                                 accent=self.accents.get(entity_id),
+                                 visual_layer=(str(farm.assets_usd)
+                                               if farm is not None else None))
             robot.build(stage, position, heading)
             self.robots[entity_id] = robot
 
@@ -205,6 +224,42 @@ class HarvestWorld:
             self._build_task(stage, task_id, task)
 
         self._build_camera(stage, tractors, chargers, list(self.tasks.values()))
+
+    def _build_farm(self, stage, farm) -> None:
+        """Reference the generated farm layer: ground, vines, depot, colliders.
+
+        One reference to a layer that itself instances the packaged assets.  It
+        holds nothing that moves and no task, so it is authored here, with the
+        rest of the stage, and never touched while the timeline plays.
+        """
+        from pxr import UsdGeom                               # noqa: PLC0415
+
+        layer = farm.layer_path or farm.write_layer(
+            os.environ.get("HARVEST_ISAAC_CAMERA_DIR") or tempfile.gettempdir())
+        prim = UsdGeom.Xform.Define(stage, "/World/Farm").GetPrim()
+        prim.GetReferences().AddReference(str(layer))
+
+    def _build_bay_charger(self, stage, charger_id: str,
+                           position: Tuple[float, float], bay: Dict[str, Any]) -> None:
+        """A charger of the farm layout: the cabinet, pad marking and collider
+        come from the farm layer; this adds only the status light that is
+        recoloured when HARVEST switches the charger on."""
+        from pxr import Gf, UsdGeom                           # noqa: PLC0415
+
+        base = f"/World/{charger_id}"
+        UsdGeom.Xform.Define(stage, base)
+        cabinet = bay["cabinet"]
+        head = UsdGeom.Cube.Define(stage, f"{base}/head")
+        head.CreateSizeAttr(1.0)
+        head.AddTranslateOp().Set(Gf.Vec3d(float(cabinet[0]), float(cabinet[1]), 2.05))
+        head.AddScaleOp().Set(Gf.Vec3f(0.42, 0.42, 0.14))
+        head.CreateDisplayColorAttr([Gf.Vec3f(*HEAD_IDLE)])
+        self.chargers[charger_id] = {
+            "pose": [position[0], position[1]],
+            "dock_target": [position[0], position[1]],
+            "head_path": f"{base}/head",
+        }
+        self._charger_active[charger_id] = False
 
     def _charging_centre(self, chargers: List[Dict[str, Any]]) -> Tuple[float, float]:
         """Middle of the charging area, or the field middle when there is none."""
@@ -233,6 +288,10 @@ class HarvestWorld:
         margin = 60.0
         x0, x1 = min(xs) - margin, max(xs) + margin
         y0, y1 = min(ys) - margin, max(ys) + margin
+        if self.farm is not None:
+            bx0, by0, bx1, by1 = self.farm.bounds
+            x0, x1 = min(x0, bx0 - margin), max(x1, bx1 + margin)
+            y0, y1 = min(y0, by0 - margin), max(y1, by1 + margin)
         width, depth = x1 - x0, y1 - y0
         centre = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
         self.field = {"width": round(width, 1), "height": round(depth, 1),
@@ -253,6 +312,11 @@ class HarvestWorld:
         # flat plane gives the eye nothing to judge motion against -- on the
         # WebRTC stream a tractor crossing bare ground barely looks like it is
         # moving.  Ten strips, no colliders, no cost worth measuring.
+        if self.farm is not None:
+            # The farm layer draws the real rows; the box stays as the ground
+            # the wheels push against and as the land beyond the boundary.
+            field.GetDisplayColorAttr().Set([Gf.Vec3f(0.27, 0.40, 0.20)])
+            return
         rows = UsdGeom.Xform.Define(stage, "/World/CropRows")
         for i in range(10):
             y = y0 + depth * (i + 0.5) / 10.0
@@ -453,6 +517,10 @@ class HarvestWorld:
             if task.get("location"):
                 x, y = _xy(task.get("location"))
                 points += [(x, y, 0.0), (x, y, TASK_BEAM_SIZE[2])]
+        if self.farm is not None:
+            # Whole farm means the whole plantation, not just today's work.
+            bx0, by0, bx1, by1 = self.farm.bounds
+            points += [(bx0, by0, 0.0), (bx1, by0, 0.0), (bx0, by1, 0.0), (bx1, by1, 0.0)]
         eye, target = spectator_view(points)
         self.camera = {"path": streaming.SPECTATOR_CAMERA,
                        "eye": [round(v, 2) for v in eye],

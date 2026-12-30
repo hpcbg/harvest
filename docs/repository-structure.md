@@ -56,10 +56,22 @@ harvest/
 │   │   ├── opcua_io.py       #     OPC-UA backend (asyncua.sync)
 │   │   ├── fake_io.py        #     In-memory backend for tests
 │   │   └── fleet_backend.py  #     DeviceFleetInterface (FleetInterface over field devices)
-│   ├── simulators/           #   Farm-device simulator speaking real Modbus + OPC-UA
+│   ├── farm/                 #   Shared farm model: conventions, layout, profiles, vehicle,
+│   │   │                     #     routes, inventory, procedural assets, GLB/USD export, CLI
+│   │   ├── profiles/         #     pilot6_grid / pilot6_offgrid_solar / pilot6_agrivoltaics
+│   │   └── assets/           #     Prebuilt bundle: farm_assets.glb, .usda, manifest.json
+│   ├── control/              #   Host simulator controller: manager, engines registry,
+│   │                         #     private socket daemon, operator access, service
+│   ├── simstate.py           #   One authority: accepts engine reports for the live session only
+│   ├── simulators/           #   Farm-device simulator speaking real Modbus + OPC-UA, and
+│   │   │                     #   the simulation engines behind one adapter interface
+│   │   ├── adapter.py        #     Engine adapter interface (harvest-sim contract)
+│   │   ├── lightweight.py    #     Lightweight CPU engine (kinematic)
+│   │   ├── mujoco_backend.py #     MuJoCo CPU engine (direct MJCF exporter + drive control)
+│   │   ├── runner.py         #     Runs a CPU engine against the dashboard, no browser needed
 │   │   └── isaac/            #     Optional Isaac Sim layer: contract, motion core,
-│   │                         #     GPU-free stub, robot-model registry, world,
-│   │                         #     WebRTC, Isaac standalone app (see its README)
+│   │                         #     GPU-free stub, robot-model registry, world, farm_scene
+│   │                         #     (orchard layer + route guide), WebRTC, standalone app
 │   ├── fiware/               #   NGSI-LD client, entity mapping, sync daemon
 │   ├── telemetry/            #   Real ZETRABOT telemetry (inbound only, see below)
 │   │   ├── model.py          #     TelemetryMessage, ZetrabotTelemetry, TelemetrySource seam

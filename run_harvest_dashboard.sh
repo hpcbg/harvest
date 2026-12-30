@@ -425,7 +425,12 @@ case "$MODE" in
   devices) PROFILES="--profile devices";                              BACKEND="devices" ;;
   fiware)  PROFILES="--profile devices --profile fiware";             BACKEND="devices" ;;
   full)    PROFILES="--profile devices --profile fiware --profile ros2"; BACKEND="devices" ;;
-  dashboard|isaac)
+  dashboard)
+           # No ROS 2, no Isaac bridge: the CPU engines need neither.  The
+           # controller brings the Isaac bridge up only when Isaac Sim is the
+           # engine that is started.
+           PROFILES="--profile devices --profile fiware"; BACKEND="devices" ;;
+  isaac)
            PROFILES="--profile devices --profile fiware --profile isaac"; BACKEND="devices" ;;
   isaac-demo)
            PROFILES="--profile devices --profile fiware --profile isaac --profile isaac-demo"
@@ -445,6 +450,20 @@ case "$MODE" in
   *)         export HARVEST_BIND_ADDRESS="${HARVEST_BIND_ADDRESS:-0.0.0.0}" ;;
 esac
 export HARVEST_SIMULATOR_CONTROL="$CONTROL"
+
+# ── The farm the live stack starts with ──────────────────────────────────────
+# A profile ID from harvest_integrations/farm/profiles.py.  The canonical launch
+# opens the Pilot 6 kiwi plantation (grid baseline); a launch that names its own
+# HARVEST_CONFIG_PROFILE keeps exactly that farm.  Changed afterwards from the
+# Live Farm tab (Farm selector), which restarts the device simulator with it.
+if [ -z "${HARVEST_FARM_PROFILE:-}" ]; then
+  if [ "$CONTROL" = "1" ] && [ -z "${HARVEST_CONFIG_PROFILE:-}" ]; then
+    HARVEST_FARM_PROFILE="pilot6_grid"
+  else
+    HARVEST_FARM_PROFILE="default"
+  fi
+fi
+export HARVEST_FARM_PROFILE HARVEST_PORT
 
 # ── Port guard ────────────────────────────────────────────────────────────────
 # WISEPACK pattern, with one refinement: if the port is held by OUR harvest
@@ -527,7 +546,10 @@ case "$MODE" in
   dashboard)
     echo
     echo "Open http://localhost:$HARVEST_PORT — it starts on the Live Farm tab."
-    echo "The simulation is STOPPED: click Start simulation there when you want it."
+    echo "The simulation is STOPPED: choose a simulator (Automatic picks the best one"
+    echo "this computer can run) and click Start simulation when you want it."
+    echo "Farm profile: $HARVEST_FARM_PROFILE.  No GPU, ROS 2 or Isaac Sim is needed for the"
+    echo "Lightweight CPU engine; the ROS 2 bridge starts only with Isaac Sim."
     echo "Operations, ROI & Investment and Diagnostics work without it."
     echo
     if [ "$HARVEST_BIND_ADDRESS" = "127.0.0.1" ] || [ "$HARVEST_BIND_ADDRESS" = "::1" ]; then

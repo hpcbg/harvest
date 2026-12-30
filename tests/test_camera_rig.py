@@ -274,6 +274,125 @@ class TestPendingCommand(unittest.TestCase):
                 rig.apply_command(rig.RigState(), rig.Applied(), bad, scene())
 
 
+class TestPanAndFocus(unittest.TestCase):
+    """Moving the view over the ground without turning it (Phase 2)."""
+
+    def run_ops(self, operations, s=None, follow=None, state=None, marks=None):
+        s = s or scene(pan_bounds=(0.0, 180.0, 0.0, 120.0), row=((80.0, 60.0), (10.0, 60.0)))
+        state, marks = state or rig.RigState(), marks or rig.Applied()
+        command, notice = None, None
+        for index, fields in enumerate(operations, start=1):
+            command = rig.merge_command(command, op(**fields), index, "e1")
+            state, marks, notice, _ = rig.apply_command(state, marks, command, s, follow)
+        return state, marks, notice, s
+
+    def test_validation(self):
+        self.assertEqual(op(pan=[3, -4])["pan"], [3.0, -4.0])
+        self.assertEqual(op(focus=[30, 62])["focus"], [30.0, 62.0])
+        self.assertEqual(op(preset="orchard_row")["preset"], "orchard_row")
+        for bad, reason in (({"pan": [0, 0]}, "out_of_range"),
+                            ({"pan": [rig.MAX_PAN_STEP_M + 1, 0]}, "out_of_range"),
+                            ({"pan": [1]}, "bad_point"), ({"pan": "1,2"}, "bad_point"),
+                            ({"pan": [float("nan"), 1]}, "bad_point"),
+                            ({"focus": ["a", 1]}, "bad_point"), ({"focus": [1, 2, 3]}, "bad_point"),
+                            ({"pan": [1, 1], "yaw": 5}, "one_operation"),
+                            ({"pan": [1, 1], "target_id": "tractor_1"}, "target_not_allowed")):
+            with self.assertRaises(rig.CameraError, msg=bad) as caught:
+                op(**bad)
+            self.assertEqual(caught.exception.reason, reason, bad)
+
+    def test_pan_moves_eye_and_target_together_and_keeps_the_angle(self):
+        before, _, _, s = self.run_ops([{"yaw": 45}, {"yaw": 45}, {"zoom": 0.5}])
+        eye0, target0, _ = rig.pose(before, s)
+        after, _, _, _ = self.run_ops([{"yaw": 45}, {"yaw": 45}, {"zoom": 0.5}, {"pan": [20, -7]}])
+        eye1, target1, _ = rig.pose(after, s)
+        for axis, delta in ((0, 20.0), (1, -7.0), (2, 0.0)):
+            self.assertAlmostEqual(target1[axis] - target0[axis], delta, places=6)
+            self.assertAlmostEqual(eye1[axis] - eye0[axis], delta, places=6)   # no rotation, no zoom
+        self.assertEqual((after.yaw_deg, after.zoom), (before.yaw_deg, before.zoom))
+        self.assertTrue(after.to_dict()["panned"])
+
+    def test_pans_add_up_and_reading_twice_applies_nothing_twice(self):
+        state, marks, _, s = self.run_ops([{"pan": [5, 0]}, {"pan": [5, 2]}])
+        command = rig.merge_command(rig.merge_command(None, op(pan=[5, 0]), 1, "e1"),
+                                    op(pan=[5, 2]), 2, "e1")
+        again, marks2, _, changed = rig.apply_command(state, marks, command, s)
+        self.assertFalse(changed)
+        self.assertEqual(again.anchor, state.anchor)
+        start = rig.pose(rig.RigState(preset="top_down"), s)[1]
+        self.assertAlmostEqual(state.anchor[0] - rig.pose(rig.RigState(), s)[1][0], 10.0, places=6)
+        self.assertIsNotNone(start)
+
+    def test_the_target_is_clamped_to_the_padded_farm(self):
+        state, _, _, s = self.run_ops([{"pan": [400, 400]}] * 3)
+        x0, x1, y0, y1 = s.pan_bounds
+        self.assertAlmostEqual(state.anchor[0], x1 + rig.PAN_PADDING_M)
+        self.assertAlmostEqual(state.anchor[1], y1 + rig.PAN_PADDING_M)
+        state, _, _, _ = self.run_ops([{"focus": [-5000 + 4000, -900]}])
+        self.assertAlmostEqual(state.anchor[0], x0 - rig.PAN_PADDING_M)
+        self.assertAlmostEqual(state.anchor[1], y0 - rig.PAN_PADDING_M)
+
+    def test_focus_centres_there_and_keeps_angle_and_zoom(self):
+        state, _, _, s = self.run_ops([{"yaw": 30}, {"zoom": 0.6}, {"pan": [9, 9]}, {"focus": [30, 62]}])
+        _, target, _ = rig.pose(state, s)
+        self.assertEqual((round(target[0], 6), round(target[1], 6)), (30.0, 62.0))
+        self.assertEqual((state.yaw_deg, round(state.zoom, 4)), (30.0, 0.6))
+        # the centre of the picture is the focused point
+        eye, target, up = rig.pose(state, s)
+        x, y, depth = project((30.0, 62.0, 0.0), eye, target, up)
+        self.assertAlmostEqual(x, 0.0, places=6)
+        self.assertAlmostEqual(y, 0.0, places=6)
+        self.assertGreater(depth, 0)
+
+    def test_orbit_and_zoom_keep_following_and_a_pan_leaves_it_where_it_is(self):
+        follow = (40.0, 50.0)
+        ops = [{"preset": "follow_tractor", "target_id": "tractor_1"}, {"yaw": 30}, {"zoom": 0.7}]
+        state, marks, _, s = self.run_ops(ops, follow=follow)
+        self.assertTrue(state.following)
+        target = rig.pose(state, s, follow)[1]
+        self.assertEqual((round(target[0], 6), round(target[1], 6)), follow)
+        state, _, _, _ = self.run_ops(ops + [{"pan": [5, 5]}], follow=follow)
+        self.assertFalse(state.following)
+        self.assertEqual(state.preset, "follow_tractor")           # the look of it stays
+        target = rig.pose(state, s, (90.0, 90.0))[1]                # the tractor drives on...
+        self.assertEqual((round(target[0], 6), round(target[1], 6)), (45.0, 55.0))   # ...the view stays
+
+    def test_a_preset_clears_pan_focus_and_follow(self):
+        state, _, _, s = self.run_ops([{"pan": [30, 30]}, {"focus": [10, 10]}, {"preset": "whole_farm"}])
+        self.assertIsNone(state.anchor)
+        self.assertTrue(state.is_default)
+        self.assertEqual(rig.pose(state, s)[:2], (s.default_eye, s.default_target))
+
+    def test_orchard_row_looks_along_the_lane_and_needs_rows(self):
+        state, _, _, s = self.run_ops([{"preset": "orchard_row"}])
+        eye, target, _ = rig.pose(state, s)
+        self.assertAlmostEqual(eye[1], 60.0, places=6)               # standing in the lane
+        self.assertAlmostEqual(target[1], 60.0, places=6)
+        self.assertGreater(eye[0], target[0])                         # looking from the entrance in
+        self.assertLess(eye[2], 6.0)                                  # at orchard level
+        self.assertIn("orchard_row", s.capabilities()["presets"])
+        bare = scene()
+        self.assertNotIn("orchard_row", bare.capabilities()["presets"])
+        state, _, notice, _ = self.run_ops([{"preset": "orchard_row"}], s=bare)
+        self.assertEqual(notice, "no_rows")
+
+    def test_the_depot_view_can_be_given_its_direction(self):
+        plain, turned = scene(), scene(depot_azimuth=-65.0)
+        state = rig.RigState(preset="charging_depot")
+        eye_a, target_a, _ = rig.pose(state, plain)
+        eye_b, target_b, _ = rig.pose(state, turned)
+        self.assertEqual(target_a, target_b)
+        self.assertLess(eye_a[1], target_a[1])                        # default: from the south
+        self.assertGreater(eye_b[1], target_b[1])                     # layout says: from the north
+        self.assertAlmostEqual(math.dist(eye_a, target_a), math.dist(eye_b, target_b), places=6)
+
+    def test_capabilities_name_the_operations_and_the_lens(self):
+        caps = scene().capabilities()
+        self.assertEqual(caps["operations"], ["preset", "yaw", "pitch", "zoom", "pan", "focus"])
+        self.assertEqual(caps["limits"]["pan_step_m"], rig.MAX_PAN_STEP_M)
+        self.assertAlmostEqual(caps["lens"]["tan_half_h"], rig.TAN_HALF_H, places=5)
+
+
 class TestLensMatchesTheScene(unittest.TestCase):
     def test_constants_mirror_scene_py(self):
         text = (REPO / "harvest_integrations/simulators/isaac/scene.py").read_text()

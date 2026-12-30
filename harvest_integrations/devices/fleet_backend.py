@@ -103,6 +103,7 @@ class DeviceFleetInterface(FleetInterface):
                     pv_kw=vals.get("pv_kw", 0.0),
                     tariff=_TARIFF_BY_CODE.get(int(vals.get("tariff_code", 0)), "valle"),
                     price_eur_per_kwh=vals.get("price_eur_per_kwh", 0.0),
+                    energy=_energy(vals),
                 )
             elif ep.kind == "tractor":
                 pos = None
@@ -214,3 +215,17 @@ def _endpoint_label(ep: DeviceEndpoint) -> str:
     if ep.protocol == "opcua":
         return str(ep.options.get("endpoint", "?"))
     return ep.protocol
+
+
+def _energy(vals):
+    """The supply-model readings of the grid meter, when it reports them."""
+    if "supply_flags" not in vals:
+        return None
+    flags = int(vals.get("supply_flags") or 0) & 0xFFFF
+    keys = ("unmet_kw", "unmet_charging_kw", "storage_kw", "storage_soc_pct",
+            "storage_capacity_kwh", "grid_import_kwh", "unmet_kwh", "pv_used_kwh",
+            "pv_curtailed_kw")
+    out = {key: round(float(vals.get(key, 0.0)), 2) for key in keys}
+    out.update(off_grid=bool(flags & 1), limit_enforced=bool(flags & 2),
+               storage_installed=bool(flags & 4))
+    return out

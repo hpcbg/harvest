@@ -1,0 +1,250 @@
+# Live Farm: plantation, vehicle and simulation engines
+
+One command starts HARVEST; the simulation itself starts only when an operator
+clicks **Start simulation**.
+
+```bash
+./run_harvest_dashboard.sh          # then open http://localhost:8765 (Live Farm tab)
+./run_harvest_dashboard.sh stop
+```
+
+The page opens with the simulation **stopped**, the farm clock **held** and a
+drawing of the configured plantation labelled *Preview · simulation stopped*.
+Loading, refreshing, opening another tab, switching views and polling never
+start a simulator. Pick a simulator and a farm, click once, and the page shows
+the stages the launch actually reaches and then switches to live by itself.
+
+```
+Simulator [Automatic ▾]   Farm [Pilot 6 · grid ▾]   [Start simulation]
+Automatic selected Lightweight CPU · Isaac Sim is unavailable
+View [Browser 3D ▾]   Camera [Whole farm ▾]   [Reset view] [Fullscreen]
+```
+
+**Stop simulation** ends a session HARVEST started (it asks first when tasks are
+unfinished) and returns to the stopped preview. The simulator and the farm can
+only be changed while stopped. Starting begins a **new farm day** with the
+chosen farm's tasks, tractor positions and energy inputs; your view, camera,
+selection and the Operations / ROI results carry over. *Run another farm day*
+restarts the day inside the running session.
+
+| | |
+|---|---|
+| ![Stopped preview, Browser 3D](media/live-farm/stopped-preview-browser3d.jpg) Stopped preview (Browser 3D, off-grid profile) | ![ZETRABOT model](media/live-farm/zetrabot-closeup-browser3d.jpg) ZETRABOT-inspired model with a mower, Lightweight CPU session |
+| ![Kiwi row](media/live-farm/kiwi-row-browser3d.jpg) Orchard-row view | ![Depot](media/live-farm/depot-browser3d.jpg) Charging depot |
+| ![Farm map](media/live-farm/farm-map.jpg) Farm map (no WebGL needed) | ![Isaac Sim](media/live-farm/isaac-whole-farm.jpg) The same farm in the real Isaac Sim camera |
+| ![Isaac row](media/live-farm/isaac-kiwi-row.jpg) Isaac Sim, orchard-row preset | ![Isaac vehicle](media/live-farm/isaac-zetrabot.jpg) Isaac Sim, follow view |
+
+These are screenshots of real sessions on the development machine (the Isaac ones
+from Isaac Sim 6.0.1 on an RTX 4090), not generated illustrations. Phone-width
+captures: [map](media/live-farm/mobile-farm-map.jpg),
+[Browser 3D](media/live-farm/mobile-browser3d.jpg).
+
+## Simulation engines
+
+| | Lightweight CPU | MuJoCo CPU | Isaac Sim |
+|---|---|---|---|
+| Shown as | Kinematic simulation | CPU rigid-body physics | PhysX vehicle physics, RTX camera |
+| Needs | nothing beyond `requirements.txt` | `requirements-mujoco.txt` (headless, no OpenGL) | NVIDIA GPU, Isaac Sim 6, the ROS 2 bridge container |
+| Motion | positions advanced along planned routes at a set speed | rigid chassis on four driven wheels; contact with ground and obstacles | PhysX wheeled vehicle driven by the same goals |
+| What HARVEST sets | the pose (it is kinematic, and says so) | bounded wheel-velocity commands only | drive commands; routes from the shared planner |
+| What is read back | — | position, heading, velocity, contacts | pose, speed, docking, from PhysX |
+| Blocked route | cannot happen (no collision) | tractor stays blocked; the task cannot complete | tractor stops; the task does not complete (no "blocked" flag yet) |
+| Views | Browser 3D, Farm map | Browser 3D, Farm map | Browser 3D, Farm map, Isaac camera |
+
+**Automatic** prefers Isaac Sim, then MuJoCo, then Lightweight, using cheap
+checks (is the install there, is there a GPU, does a tiny MuJoCo model step) and
+says which engine it chose and why the others were not chosen — before launch.
+An explicit choice is never substituted: if it cannot start, the session is
+marked failed with the cause and offers *Try again* or *Start with … instead*.
+The engine never changes during a run.
+
+**One authority.** HARVEST's task service owns task progress and farm time. An
+engine reports through one endpoint (`POST /api/tasks/progress`), and a report
+is accepted only from the engine and launch of the current session, in order.
+Reports from a stopped, superseded or different engine are refused and counted
+(`refused` in `/api/simulator/state`); a failed session is suspended rather than
+continued on a clock.
+
+### MuJoCo approximations
+
+Skid steering on four equal wheels; rigid wheels and chassis, no suspension and
+no tyre model; flat ground; trellis rows, buildings, tanks, cabinets and other
+vehicles as boxes and cylinders from the shared inventory (not the display
+meshes — the high-detail orchard is never loaded into physics). Wheel commands
+are velocity targets limited in speed and torque. With a wheelbase longer than
+the track, skid steering scrubs: the measured yaw authority is about 0.30 rad/s,
+so the controller stops and pivots at corners sharper than 30°. A tractor that
+is told to move and makes neither 0.25 m nor 8° of progress in 5 s is reported
+`blocked`, and a blocked tractor cannot report arrival.
+
+### Isaac Sim
+
+The launcher, controller, ROS 2 bridge, MJPEG preview, camera commands and the
+optional native WebRTC stream are unchanged. When the session's farm profile
+matches the scene the bridge sends, Isaac loads the orchard as a generated USD
+layer of instanced assets and dresses the driveable proxy with the ZETRABOT
+visual model; otherwise it logs why and uses the plain field. Vehicle motion is
+PhysX-driven (wheel torques on a rigid body); the vines, posts and canopy are
+static colliders/visuals, and task "work" is a timed dwell at the task — no
+cutting, pruning or harvesting process is simulated in any engine.
+
+## Views are separate from engines
+
+| View | What draws it | Camera |
+|---|---|---|
+| Browser 3D | this browser (WebGL, packaged three.js) from the positions the engine reports | yours alone |
+| Farm map | this browser (Canvas 2D) — used automatically when WebGL is unavailable, lost or disabled; includes an HTML fleet and task list | yours alone |
+| Isaac camera | Isaac Sim's RTX camera, relayed as MJPEG | **shared**: one camera, every viewer sees it; pause, snapshot and fullscreen are local |
+
+The label on the picture names both, e.g. *View: Farm map · Engine: MuJoCo CPU*.
+Switching views keeps the mission, the selection and the session. Recorded
+examples stay in their own panel marked *RECORDING · NOT THE FARM RUNNING NOW*.
+
+### Controls
+
+| Action | Browser 3D / Isaac camera | Farm map |
+|---|---|---|
+| Left drag | orbit | pan |
+| Right drag, middle drag, Shift + left drag | pan without rotating | pan |
+| Wheel | zoom | zoom |
+| Double-click the ground | centre there (angle and zoom kept) | centre there |
+| Shift + arrow keys | pan | pan |
+| Reset view | whole farm; follow and pan cleared | same |
+
+Presets: Whole farm, Charging depot, Top down, Orchard row, Follow tractor,
+Task zone. Panning leaves *Follow tractor* at the current pose; orbit and zoom
+keep following. In the Isaac camera a pan moves eye and target together so the
+grabbed ground point stays under the pointer (letterboxing and fullscreen are
+accounted for), the target is clamped to the farm plus 15 m, and each gesture is
+sent as bounded `pan` / `focus` commands through the same validated camera
+pipeline and applied on the Kit thread. Only operators can move the shared
+camera.
+
+## Farm profiles
+
+A profile changes the drawn equipment **and** the simulation inputs together.
+`config.yaml` is untouched and remains available as *Launch configuration*.
+
+| Profile | Grid | PV | Storage | Drawn |
+|---|---|---|---|---|
+| `pilot6_grid` (default for the launcher) | 10.5 kW connection (distinct from the 6.6 kW per charger) | none | none | orchard, depot, two charging bays |
+| `pilot6_offgrid_solar` | none (0 kW; imports stay zero) | 20 kWp ground array for charging and irrigation | only if configured (none by default) | + ground PV array; unmet demand is reported when energy runs out |
+| `pilot6_agrivoltaics` | 10.5 kW | 12 kWp elevated panels over rows 3–6 of Block B | none | + panel tables over those rows; labelled *Study scenario* |
+
+The agrivoltaics profile is a study input. HARVEST models no shading or crop
+effect and claims no energy saving from it.
+
+### Sources and assumptions
+
+| Item | Value | Basis |
+|---|---|---|
+| Grid connection | 10.5 kW, no installed PV or stationary storage | O-CEI Pilot 6 description |
+| Tractor battery (pilot preset) | 44 kWh nominal, 96 V, four 11 kWh 24 V packs in series | O-CEI Pilot 6 description; configurable in the profile |
+| ZETRABOT published figures | 4 motors, 25.6 kW nominal / 45.2 kW peak, 18 km/h, 44.8 kWh in eight 5.6 kWh modules, 6.6 kW AC, 10 kW PTO | Zetrack specification; kept separately in `farm/vehicle.py` (`published`) |
+| Field 180 × 120 m, four blocks, tracks, yard | design assumption | **not surveyed** |
+| Row, vine and post spacing 5 m; T-bar trellis | design assumption typical of pergola/T-bar kiwi | **not surveyed** |
+| Depot: shed, two bays, cabinets, grid cabinet, weather station, pump house, tank | design assumption | shed, weather station, tank are decorative; chargers, grid, pump are simulated |
+| Six tasks of the demonstration day | design assumption | task markers are point goals with a work radius, not parcel boundaries |
+| PV sizes in the off-grid and agrivoltaics profiles | scenario inputs | not an installation |
+
+The plantation is a **representative reconstruction** of a kiwi plantation of
+the kind GARAIA manages in Spain. It is not a survey of a real site.
+
+## ZETRABOT model
+
+ZETRABOT is made by **Zetrack**; **MyZetrack** is its application. The model
+here is an original, ZETRABOT-*inspired* **approximation**: dimensions were
+estimated from the manufacturer's published photographs, no CAD was available,
+and no manufacturer artwork or logo is used.
+
+| Estimated | Value | | Physics estimate | Value |
+|---|---|---|---|---|
+| Length × width | 2.60 × 1.36 m | | Mass | 1450 kg |
+| Deck / frame height | 1.02 / 2.28 m | | Wheel mass | 38 kg |
+| Wheelbase / track | 1.46 / 1.06 m | | Work / top speed | 2.8 / 5.0 m/s |
+| Wheel radius / width | 0.40 / 0.30 m | | Accel / brake | 1.2 / 2.5 m/s² |
+| Ground clearance | 0.34 m | | Route clearance radius | 1.6 m |
+
+A low flat deck on four equal tyres, an open driving position inside a tubular
+frame, a sensor bar with two GNSS domes, lights, tread, a charging inlet and a
+fleet number. Three levels of detail (detailed, medium, low-cost). Wheels turn
+with distance travelled and the body turns with the reported heading. A mower,
+pruning platform or bin trailer is drawn when the assigned task names one.
+
+## Shared farm model and assets
+
+`harvest_integrations/farm/` is the one description every engine and view uses.
+
+* **Frame:** metres; origin at the field's south-west corner; **Z up**; x east,
+  y north; heading in degrees counter-clockwise from +x; quaternions `(w, x, y, z)`.
+  Browser (three.js, Y up): `(X, Y, Z) = (x, z, −y)`. The tests use an
+  asymmetric layout so a mirrored axis fails.
+* **Layout** (`layout.py`): rows, posts, vines, tracks, yard, bays, equipment and
+  camera targets with stable IDs and a fingerprint, computed from the profile.
+* **Inventory** (`inventory.py`): what is simulated vs decorative, and the coarse
+  collision shapes used by MuJoCo, the route planner and Isaac.
+* **Routes** (`routes.py`): one grid planner (obstacles inflated by the vehicle's
+  clearance), used by all three engines.
+* **Assets** (`assets.py`, `export.py`): procedural meshes exported once to a
+  versioned bundle — `farm/assets/farm_assets.glb` (1.2 MB) + `manifest.json`
+  for the browser and `farm_assets.usda` for OpenUSD. Assets are **placed at
+  run time** from the layout (instanced), so changing a task list or a profile
+  rebuilds no USD. Dynamic poses and task state are never baked into a layer.
+
+```bash
+python -m harvest_integrations.farm build       # regenerate the bundle (authoring only)
+python -m harvest_integrations.farm check       # bundle matches the generator; IDs, scale, transforms
+python -m harvest_integrations.farm layout --profile pilot6_grid
+python -m harvest_integrations.farm inventory --profile pilot6_grid
+```
+
+The bundle is committed; nothing is downloaded or built at run time, and
+OpenUSD tooling is not needed to run HARVEST. Provenance: all geometry is
+generated by this repository (same licence), with no third-party assets.
+
+**REHEARSE.** The structure above (shared layout, reusable USD layers with
+instanced scenery and simplified collision, compact GLB + JSON browser bundle,
+versioned fingerprints) follows the architecture the assignment describes.
+REHEARSE's flattened USD-to-MJCF converter was **not evaluated**: no REHEARSE
+checkout was available where this was built. MuJoCo models come from a small
+deterministic direct exporter (`simulators/mujoco_backend.build_mjcf`) fed by
+the shared inventory.
+
+## API additions
+
+* `POST /api/simulator/start` — `{}` still works (Automatic, current farm).
+  Optional `backend` (`auto`, `isaac`, `mujoco`, `lightweight`) and `profile`
+  (a known profile ID). Anything else is refused. Concurrent starts make one
+  session.
+* `POST /api/simulator/stop` — `{"session_id": "<launch id>"}`; operators only;
+  only the session HARVEST manages.
+* `GET /api/simulator/status` — adds `engines` (choices, availability, reasons,
+  what Automatic resolves to), `farm` (profiles), `actions`, session and launch
+  IDs, `views`, stage, scene and layout fingerprints, safe messages.
+* `GET /api/farm/layout[?profile=]` — the plantation, once per fingerprint.
+* `GET /api/simulator/state` — time-stamped dynamic state with a sequence number.
+* `POST /api/simulator/camera` — adds `{"pan": [dx, dy]}` (ground metres) and
+  `{"focus": [x, y]}`, and the `orchard_row` preset.
+
+Loopback binding by default, operator sign-in for remote access, CSRF checks,
+the private controller socket and process-ownership checks are unchanged. Engine
+command lines are fixed in `control/engines.py`; no request carries a path or a
+command.
+
+**External simulator.** If a simulator HARVEST did not start is running, the page
+shows *External simulator · view only*, offers no Stop, and never terminates or
+adopts it. Stop it where it was started; Start returns when it exits. This is
+shown differently from an unreachable controller ("Simulation control is
+unavailable").
+
+## Troubleshooting
+
+| Symptom | Cause / what to do |
+|---|---|
+| Automatic chose Lightweight CPU | The line under the selector says why (no GPU, Isaac Sim not found, MuJoCo not installed). |
+| MuJoCo is "unavailable here" | `pip install -r requirements-mujoco.txt` into `.venv`, or set `HARVEST_MUJOCO_PYTHON`. |
+| Start is disabled | The chosen engine cannot run here; choose another or Automatic. |
+| Farm map instead of Browser 3D | WebGL is unavailable or was lost; the note on the view says so. The map shows the same live farm. |
+| Isaac shows a plain field | The Isaac log line `farm: …` gives the reason (profile unknown, or the scene does not match the layout). |
+| Clock stays held ~15 s after Start | Normal: the device simulator is recreated for a clean farm day before tasks may advance. |
+| "External simulator · view only" | Another Isaac process is running; HARVEST will not stop it. |

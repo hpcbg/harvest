@@ -152,7 +152,7 @@ class TestStatus(ApiCase):
     def test_running_offers_camera_and_new_day(self):
         self.controller.process = "running"
         doc = self.status()
-        self.assertEqual(doc["actions"], ["camera", "restart_day"])
+        self.assertEqual(doc["actions"], ["camera", "restart_day", "stop"])
         self.assertEqual(doc["camera"]["session_id"], "sess0001")
         self.assertEqual(doc["simulator"]["session_id"], "sess0001")
 
@@ -221,7 +221,8 @@ class TestStart(ApiCase):
 
     def test_unknown_action_and_wrong_method(self):
         self.assertEqual(self.post("shell", {})[0], 404)
-        self.assertEqual(self.post("stop", {})[0], 404)      # stopping is not a browser action
+        # Stop exists, but only for a named session: an empty body stops nothing.
+        self.assertEqual(self.post("stop", {})[0], 400)
         self.assertEqual(self.controller.sent("start", "stop"), [])
 
 

@@ -97,6 +97,27 @@ class FarmState:
     pv_kw: float = 0.0
     grid_draw_kw: float = 0.0
     tariff_code: int = 1
+    # ---- supply model (all off by default: the original behaviour) ----------
+    #: Hold site demand within what the supply can deliver.  Without it the
+    #: meter simply reports whatever is drawn, as before.
+    enforce_limit: bool = False
+    #: No grid connection at all: imports are zero by construction.
+    off_grid: bool = False
+    #: Stationary storage, only when a capacity is configured.
+    storage_capacity_kwh: float = 0.0
+    storage_power_kw: float = 0.0
+    storage_kwh: float = 0.0
+    storage_kw: float = 0.0              # + discharging to the site, - charging
+    #: Demand that could not be served this tick (chargers held back + loads).
+    unmet_kw: float = 0.0
+    unmet_charging_kw: float = 0.0
+    pv_curtailed_kw: float = 0.0
+    # Energy since the farm day began (kWh): measured sums, not estimates.
+    grid_import_kwh: float = 0.0
+    grid_export_kwh: float = 0.0
+    pv_used_kwh: float = 0.0
+    unmet_kwh: float = 0.0
+    charged_kwh: float = 0.0
 
     # ---- construction -------------------------------------------------------
     @classmethod
@@ -106,6 +127,16 @@ class FarmState:
         state = cls()
         state.grid_cap_kw = float(cfg.get("grid", {}).get("max_power_kw", state.grid_cap_kw))
         state.pv_peak_kw = float(cfg.get("pv", {}).get("farm_fixed_peak_kw", state.pv_peak_kw))
+        fleet_cfg = (cfg.get("integrations") or {}).get("fleet") or {}
+        state.off_grid = state.grid_cap_kw <= 0.0 and bool(fleet_cfg.get("off_grid", False))
+        state.enforce_limit = bool(fleet_cfg.get("enforce_grid_limit", False)) or state.off_grid
+        storage = cfg.get("storage") or {}
+        state.storage_capacity_kwh = max(0.0, float(storage.get("capacity_kwh", 0.0) or 0.0))
+        if state.storage_capacity_kwh > 0.0:
+            state.storage_power_kw = float(storage.get("max_power_kw",
+                                                       state.storage_capacity_kwh / 2.0))
+            state.storage_kwh = state.storage_capacity_kwh * min(1.0, max(0.0, float(
+                storage.get("initial_soc_percent", 50.0)) / 100.0))
 
         model = cfg.get("tractors", {}).get("model", {})
         cap = float(model.get("battery_capacity_kwh", 44.8))
@@ -182,6 +213,43 @@ class FarmState:
                     t.docked_charger = free.id
                     docked_ids.add(t.id)
 
+        # What the site asks for this tick, before anything is delivered.
+        requests = []                                  # (charger, tractor, kW)
+        v2l_offer = 0.0
+        for c in self.chargers:
+            t = self.tractor(c.docked) if c.docked else None
+            if t is None:
+                continue
+            if t.v2l_kw > 0.0:
+                v2l_offer += min(t.v2l_kw, c.rated_kw)
+            elif t.soc_pct < 100.0:
+                requests.append((c, t, c.rated_kw * LEVEL_FACTOR.get(c.level, 1.0)))
+        for l in self.loads:
+            l.power_kw = l.base_kw if l.active(hour) else 0.0
+        load_request = sum(l.power_kw for l in self.loads)
+        charge_request = sum(p for _, _, p in requests)
+
+        # What the supply can deliver.  Chargers give way before the farm's
+        # loads do; whatever cannot be served is REPORTED as unmet demand.
+        charge_factor = load_factor = 1.0
+        self.storage_kw = self.unmet_kw = self.unmet_charging_kw = self.pv_curtailed_kw = 0.0
+        if self.enforce_limit:
+            storage_out = 0.0
+            if self.storage_capacity_kwh > 0.0 and dt_h > 0.0:
+                storage_out = min(self.storage_power_kw, self.storage_kwh / dt_h)
+            grid_available = 0.0 if self.off_grid else self.grid_cap_kw
+            available = self.pv_kw + v2l_offer + storage_out + grid_available
+            if load_request > available:
+                load_factor = available / load_request if load_request > 0 else 0.0
+                charge_factor = 0.0
+            elif load_request + charge_request > available:
+                charge_factor = ((available - load_request) / charge_request
+                                 if charge_request > 0 else 0.0)
+            self.unmet_charging_kw = charge_request * (1.0 - charge_factor)
+            self.unmet_kw = self.unmet_charging_kw + load_request * (1.0 - load_factor)
+            for l in self.loads:
+                l.power_kw *= load_factor
+
         # Charging / V2L energy flow.
         charge_total = 0.0
         v2l_total = 0.0
@@ -196,7 +264,7 @@ class FarmState:
                 c.power_kw = -out
                 v2l_total += out
             elif t.charge_request and t.soc_pct < 100.0:
-                p = c.rated_kw * LEVEL_FACTOR.get(c.level, 1.0)
+                p = c.rated_kw * LEVEL_FACTOR.get(c.level, 1.0) * charge_factor
                 t.soc_pct = min(
                     100.0,
                     t.soc_pct + p * CHARGING_EFFICIENCY * dt_h / t.capacity_kwh * 100.0,
@@ -204,12 +272,42 @@ class FarmState:
                 c.power_kw = p
                 charge_total += p
 
-        load_total = 0.0
-        for l in self.loads:
-            l.power_kw = l.base_kw if l.active(hour) else 0.0
-            load_total += l.power_kw
+        load_total = sum(l.power_kw for l in self.loads)
 
-        self.grid_draw_kw = load_total + charge_total - self.pv_kw - v2l_total
+        # Balance: PV and V2L first, then storage, then the grid connection.
+        net = load_total + charge_total - self.pv_kw - v2l_total
+        if self.storage_capacity_kwh > 0.0 and dt_h > 0.0:
+            if net > 0.0:
+                out = min(net, self.storage_power_kw, self.storage_kwh / dt_h)
+                self.storage_kwh -= out * dt_h
+                self.storage_kw = out
+            else:
+                room = (self.storage_capacity_kwh - self.storage_kwh) / dt_h
+                taken = min(-net, self.storage_power_kw, room)
+                self.storage_kwh += taken * dt_h
+                self.storage_kw = -taken
+            net -= self.storage_kw
+        if self.off_grid:
+            # No connection: a surplus is PV that has nowhere to go.
+            self.pv_curtailed_kw = max(0.0, -net)
+            net = 0.0
+        self.grid_draw_kw = net
+
+        if self.clock_min < sim_dt_s / 60.0:           # midnight: a new accounting day
+            self.grid_import_kwh = self.grid_export_kwh = self.pv_used_kwh = 0.0
+            self.unmet_kwh = self.charged_kwh = 0.0
+        self.grid_import_kwh += max(0.0, self.grid_draw_kw) * dt_h
+        self.grid_export_kwh += max(0.0, -self.grid_draw_kw) * dt_h
+        self.pv_used_kwh += max(0.0, self.pv_kw - self.pv_curtailed_kw
+                                - max(0.0, -self.grid_draw_kw)) * dt_h
+        self.unmet_kwh += self.unmet_kw * dt_h
+        self.charged_kwh += charge_total * dt_h
+
+    @property
+    def storage_soc_pct(self) -> float:
+        if self.storage_capacity_kwh <= 0.0:
+            return 0.0
+        return 100.0 * self.storage_kwh / self.storage_capacity_kwh
 
     @property
     def price_eur_per_kwh(self) -> float:
