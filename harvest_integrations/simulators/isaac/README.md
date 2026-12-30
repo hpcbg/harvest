@@ -56,11 +56,49 @@ pretends to be Isaac).
 ### Watching it in a browser: the Live Farm tab
 
 ```bash
-./run_harvest_dashboard.sh isaac        # then open http://localhost:8765 → Live Farm
+./run_harvest_dashboard.sh        # then open http://localhost:8765 and click Start simulation
 ```
 
+The bare command leaves Isaac Sim **stopped**; the Live Farm tab's **Start simulation**
+button launches it through the host controller
+([how, and who may](../../../docs/integrations.md#simulator-control)), shows each
+observed startup stage, and switches to the camera when frames arrive.
+`./run_harvest_dashboard.sh isaac` remains for automation: the same stack with the
+simulator started at once.
+
+**Camera controls** (operators): a selector — *Whole farm*, *Charging depot*,
+*Top down*, *Follow tractor_N*, *Task zone task_NNN* — plus Reset view, orbit, tilt
+and zoom (buttons; arrow keys, `+`, `-`, `0` with the picture focused; drag; the wheel
+while focused or fullscreen).  They move the real `/World/HarvestFieldCamera` prim on
+the simulation thread, so every viewer — and NVIDIA's native stream, which shows the
+same camera — sees the change; the page says so and shows each change as pending until
+the simulator acknowledges it.  Physics, routes, task scheduling and the telemetry
+contract are untouched: the camera code reads tractor poses and writes one transform.
+
+| preset | framing |
+|---|---|
+| Whole farm | the scene's original eye and target, bit for bit; *Reset view* returns here and cancels a follow |
+| Charging depot | the chargers' centroid with a 14 m apron for pads and approach lanes |
+| Follow tractor | 26 m from the tractor's measured pose at 32°, eased (0.4 s time constant) so a pivoting vehicle does not shake the picture; your zoom and orbit are kept |
+| Task zone | a task's work zone, from its real coordinates; absent from the list when a task has none |
+| Top down | straight down over the field's bounds with a 10 % margin and a horizontal up vector (never the degenerate Z-up) |
+
+Orbit, tilt and zoom are bounded (elevation 8°–90°, distance multiplier 0.2–3, at
+least 6 m from the target, at least 1 m above the ground).  If a followed tractor or
+task disappears, or the stage is rebuilt, the view returns to *Whole farm* and the page
+says why.
+
+```bash
+HARVEST_ISAAC_VIEW_MODE=none ./scripts/run_isaac_sim.sh --self-test-camera
+# passes with:  [harvest-isaac] self-test-camera ok
+```
+
+boots Isaac Sim, follows a driving tractor through the real command mailbox, applies
+top-down + orbit + tilt, resets, and requires the camera prim's transform to equal the
+original in all 16 values.
+
 No client to install. The dashboard's **Live Farm** tab shows the simulator's own
-spectator camera (`/World/HarvestFieldCamera`) as a **view-only MJPEG preview**: about
+spectator camera (`/World/HarvestFieldCamera`) as an **MJPEG preview** over read-only routes: about
 5 frames a second at 960×540. It is on by default for the real Isaac launcher and
 works in every view mode (`desktop`, `webrtc`, `none`), because it does not use Kit's
 livestream at all. It is **not** a second simulation, a desktop mirror or an animation:
@@ -178,12 +216,16 @@ same run with the preview off, for comparing the printed loop rates.
 
 | what you see in Live Farm | cause | fix |
 |---|---|---|
-| *No live camera is connected.* | no simulator has written to the preview directory | `./run_harvest_dashboard.sh isaac`; on a custom setup check both sides agree on `HARVEST_ISAAC_PREVIEW_DIR` |
+| *Start the farm simulation* | the simulator is stopped | click **Start simulation** |
+| *The simulation did not start* · a cause | the launch failed; the card names the cause and the next step | follow it; the simulator's own log is `/tmp/harvest-isaac-<uid>/isaac.log` |
+| *Simulation control is unavailable* | the host controller is not reachable from the dashboard | `./run_harvest_dashboard.sh` (starts it again, touches nothing else); its log is `/tmp/harvest-isaac-<uid>/controller.log`. With rootless Docker the container cannot open the private socket directory |
+| no Start button, *You are watching…* | the dashboard is published to a network and you are not signed in | *Operator sign-in* with the token in `$HARVEST_CONTROL_DIR/operator.token` |
+| *No live camera is connected.* | a launch mode without browser control, and no simulator has written to the preview directory | use the default launch; on a custom setup check both sides agree on `HARVEST_ISAAC_PREVIEW_DIR` |
 | *GPU-free stand-in · telemetry only.* | `isaac-demo` — the stand-in renders nothing | expected; use `isaac` on a GPU host for a picture |
 | *Waiting for the first camera frame.* for more than a minute | Isaac still booting, or the scene not applied yet | `tail -f /tmp/harvest-isaac-<uid>/isaac.log`; the Diagnostics tab shows the simulator's state |
 | *The browser preview was switched off…* | `HARVEST_ISAAC_PREVIEW=0` | restart Isaac without it (`isaac-restart`) |
 | *…cannot encode images* | Pillow missing from the Python running `harvest_isaac.py` | use Isaac Sim's own `python.sh` (the launcher does) |
-| *Camera lost · last update N s ago* | frames stopped: Isaac paused, crashed or was killed | automatic retry; `./run_harvest_dashboard.sh status`, then `isaac-restart` |
+| *Camera reconnecting · last frame N s ago* | frames stopped while the simulator process is still running | automatic; nothing is restarted. If it persists, `./run_harvest_dashboard.sh isaac-restart` |
 | picture arrives in bursts through a proxy | proxy buffering | `proxy_buffering off` on the stream route |
 | `503` from the stream | no fresh frame, or `HARVEST_PREVIEW_MAX_VIEWERS` reached | wait (`Retry-After`), or raise the limit |
 | the dashboard stops answering after about a minute in `isaac` / `isaac-demo`, logs say *Too many open files* | an image built with `asyncua` 3 before the `opcua_io.py` fix in this change | rebuild/restart from this revision |

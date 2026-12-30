@@ -393,9 +393,10 @@ class DashboardBrowserTest(unittest.TestCase):
         self.wait_live()
         first_session = self.js("LV.session")
         self.stop_camera(clean=False)                       # the producer just vanishes
-        self.wait_js("document.getElementById('lv-flag').textContent === 'Last frame · connection lost'")
+        self.wait_js("document.getElementById('lv-flag').textContent.startsWith('Last frame · ')")
         self.assertTrue(self.page.is_visible("#lv-flag"))
-        self.assertRegex(self.text("#lv-status"), r"^Camera lost · last update .* ago · retrying automatically")
+        self.assertRegex(self.text("#lv-flag"), r"^Last frame · .* old$")
+        self.assertRegex(self.text("#lv-status"), r"^Camera lost · last frame .* ago · retrying automatically")
         self.assertNotRegex(self.text("#lv-status"), r"^(Live|Test fixture) ·")
         self.assertTrue(self.js("document.getElementById('lv-stage').classList.contains('dim')"))
         self.assertFalse(self.js("document.getElementById('lv-retry').disabled"))
@@ -506,8 +507,11 @@ class DashboardBrowserTest(unittest.TestCase):
         self.page.click("#lv-rec-stop")
         self.page.wait_for_timeout(2500)
         self.assertEqual([(m, u) for m, u in self.requests if m in MUTATING], [])
+        # Passive viewing reads; it never writes.  (/api/simulator/status is the
+        # read-only state of the Start button; the deliberate actions and the
+        # exact requests they send are in tests/test_simulator_browser.py.)
         allowed = ("/api/visualization", "/api/tasks", "/api/fleet/snapshot", "/media/",
-                   "/health", "/api/config", "/chart.js")
+                   "/health", "/api/config", "/chart.js", "/api/simulator/status")
         paths = {urlsplit(u).path for _m, u in self.requests if u.startswith("http")} - {"/"}
         self.assertFalse([p for p in paths if not p.startswith(allowed)], paths)
 

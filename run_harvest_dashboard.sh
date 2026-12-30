@@ -2,24 +2,41 @@
 # ----------------------------------------------------------------------------
 # HARVEST — one-command startup (WISEPACK-style launcher)
 #
-#   ./run_harvest_dashboard.sh [mode]
+#   ./run_harvest_dashboard.sh
+#
+# That is the whole startup.  Open the URL it prints: the dashboard opens on
+# the Live Farm tab with a "Start simulation" button.  Nothing heavy has been
+# started — Isaac Sim is NOT running, no GPU memory is in use and the farm day
+# has not begun — so Operations, ROI and Diagnostics are usable at once, on a
+# machine with or without a GPU.  Clicking Start simulation asks a small host
+# controller (started here, unprivileged, as you) to launch Isaac Sim; the page
+# shows each startup stage and then the live farm camera, with camera controls.
+# Running this script again never starts or restarts the simulator.
+#
+#   ./run_harvest_dashboard.sh [mode]     explicit modes, for automation and
+#                                         compatibility (not needed day to day)
 #
 # Modes (cumulative — each adds services to the previous one):
+#   dashboard  [DEFAULT] devices + FIWARE + the host-network ROS 2 / Isaac
+#              bridges + the host controller, with the simulator left STOPPED
+#              until someone clicks Start simulation.  Published on this
+#              computer only (127.0.0.1) so that "whoever can open the page" is
+#              a user of this machine; see HARVEST_BIND_ADDRESS below.
 #   lite       Run server.py directly on the host (no Docker; uses .venv if
 #              present).  Exactly the pre-integration HARVEST experience.
 #   core       Dashboard/API in Docker, reference-sim fleet backend.
 #   devices    + farm-device simulator; fleet backend switches to real
 #              Modbus TCP / OPC-UA clients talking to it.
 #   fiware     + Orion-LD context broker, MongoDB and the NGSI-LD sync daemon.
-#              [DEFAULT — the full integration stack without ROS]
+#              (the default before the dashboard mode existed; ask for it by
+#              name where a script relied on that)
 #   full       + ROS 2 fleet bridge (ros:jazzy image, DDS stays in-container).
-#   isaac      fiware + the ROS 2 fleet & Isaac bridges on the HOST network so
-#              NVIDIA Isaac Sim (running on the host, outside Docker) can join
-#              over DDS, AND the real Isaac Sim itself, started for you on the
-#              host by scripts/run_isaac_sim.sh — see
+#   isaac      the dashboard mode's services, AND Isaac Sim started at once
+#              (through the same host controller the Start button uses), with
+#              the dashboard published on all interfaces as before — see
 #              harvest_integrations/simulators/isaac/README.md.
 #              Watch it in ANY BROWSER: open the dashboard and choose the
-#              Live Farm tab — the farm camera is relayed as a view-only MJPEG
+#              Live Farm tab — the farm camera is relayed as a read-only MJPEG
 #              preview, on by default (HARVEST_ISAAC_PREVIEW=0 switches it off).
 #              Or, independently, watch it over WebRTC with NVIDIA's native
 #              client (the WISEPACK-proven recipe):
@@ -55,13 +72,24 @@
 #                                        across restarts otherwise)
 #   ./run_harvest_dashboard.sh status    Show service state and health
 #   ./run_harvest_dashboard.sh logs [service]
-#   ./run_harvest_dashboard.sh isaac-stop     Stop only Isaac Sim
+#   ./run_harvest_dashboard.sh isaac-stop     Stop only Isaac Sim (the page
+#                                        then offers Start simulation again)
 #   ./run_harvest_dashboard.sh isaac-restart  Restart only Isaac Sim — the stack
 #                                        keeps running and the bridge
 #                                        re-discovers the simulator on its own
 #
 # Environment overrides:
 #   HARVEST_PORT (8765) | ORION_PORT (1026) | ROS_DOMAIN_ID (42)
+#   HARVEST_BIND_ADDRESS  interface the dashboard port is published on.
+#                127.0.0.1 in the default mode: only this computer can open the
+#                page, and whoever does may start the simulation and move the
+#                camera.  0.0.0.0 (the default of every other mode) publishes
+#                it to the network: other people can then WATCH, and starting
+#                the simulation or moving the camera needs the operator token
+#                in the file this script names (it is never printed).
+#   HARVEST_CONTROL_DIR  private directory for the controller's Unix socket
+#                (/tmp/harvest-control-<uid>), mounted into the dashboard
+#                container only.
 #   HARVEST_READY_TIMEOUT (120) seconds per health gate before failing
 #   HARVEST_CONFIG_PROFILE  optional YAML merged over config.yaml for this run
 #                (unset = the default farm), e.g. examples/isaac_fast_demo.yaml
@@ -90,7 +118,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO"
 
-MODE="${1:-fiware}"
+MODE="${1:-dashboard}"
 HARVEST_PORT="${HARVEST_PORT:-8765}"
 READY_TIMEOUT="${HARVEST_READY_TIMEOUT:-120}"
 
@@ -123,7 +151,7 @@ if [ "$MODE" = "replay" ]; then
   [ -f "$REPLAY_FILE" ] || { echo "replay: file not found: $REPLAY_FILE" >&2; exit 2; }
   case "$REPLAY_STACK" in
     lite) ;;
-    core|devices|fiware|full|isaac|isaac-demo)
+    core|devices|fiware|full|dashboard|isaac|isaac-demo)
       # Docker: the container sees the repo at /harvest -> make the path
       # repo-relative and refuse files outside the bind mount.
       abs="$(cd "$(dirname "$REPLAY_FILE")" && pwd)/$(basename "$REPLAY_FILE")"
@@ -183,70 +211,70 @@ ISAAC_RUN_DIR="${HARVEST_ISAAC_RUN_DIR:-${TMPDIR:-/tmp}/harvest-isaac-$(id -u)}"
 ISAAC_PIDFILE="$ISAAC_RUN_DIR/isaac.pid"
 ISAAC_LOGFILE="$ISAAC_RUN_DIR/isaac.log"
 
-isaac_pid() {   # echoes a LIVE pid, or nothing
-  [ -f "$ISAAC_PIDFILE" ] || return 0
-  local pid; pid="$(cat "$ISAAC_PIDFILE" 2>/dev/null || true)"
-  case "$pid" in ''|*[!0-9]*) return 0 ;; esac
-  kill -0 "$pid" 2>/dev/null && printf '%s' "$pid"
-}
+# ONE OWNER.  Starting, stopping and identifying the simulator is done by
+# harvest_integrations/control (plain python3, standard library only) -- the
+# same code the dashboard's Start simulation button reaches through the host
+# controller, under the same interprocess lock.  So this script and a browser
+# can never start two simulators between them, and a pid that was recycled by
+# an unrelated process is never signalled (identity = pid + kernel start time).
+control_cli() { python3 -m harvest_integrations.control "$@"; }
+isaac_pid()   { control_cli pid 2>/dev/null || true; }
+isaac_start() { control_cli start; }
+isaac_stop()  { control_cli stop; }
 
-isaac_start() {
-  if [ -n "$(isaac_pid)" ]; then
-    echo "Isaac Sim is already running (pid $(isaac_pid)); leaving it alone."
-    echo "  log: $ISAAC_LOGFILE"
-    return 0
-  fi
-  mkdir -p "$ISAAC_RUN_DIR"
-  # setsid so Isaac gets its own process group: Kit spawns a tree of helpers
-  # (renderer, telemetry transmitter, streaming server) and stopping the group
-  # is the only way to stop all of them.  Its output is a file, not this
-  # terminal: the stack is started detached and Kit logs thousands of lines.
-  setsid "$REPO/scripts/run_isaac_sim.sh" >"$ISAAC_LOGFILE" 2>&1 &
-  local pid=$!
-  echo "$pid" >"$ISAAC_PIDFILE"
-  # Give it long enough to fail LOUDLY (a bad view mode, no Isaac install, an
-  # occupied signal port) rather than reporting a pid that is already gone.
-  local waited=0
-  while [ "$waited" -lt 6 ]; do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 1; waited=$((waited + 1))
-  done
-  if ! kill -0 "$pid" 2>/dev/null; then
-    echo "Isaac Sim exited immediately — it did not start:" >&2
-    sed 's/^/    /' "$ISAAC_LOGFILE" | tail -20 >&2
-    rm -f "$ISAAC_PIDFILE"
+# ── The host controller: what the Start simulation button talks to ───────────
+# A small unprivileged daemon, run as you, listening on a Unix socket in a
+# private (0700) directory that is bind-mounted into the dashboard container
+# and nowhere else.  No TCP port, no Docker socket, no shell: it accepts four
+# fixed operations and launches the simulator with the arguments and
+# environment it was started with here.  Prepared BEFORE compose runs, for the
+# same reason as the preview directory: a bind-mount source Docker has to
+# create would be root-owned.
+HARVEST_CONTROL_DIR="${HARVEST_CONTROL_DIR:-/tmp/harvest-control-$(id -u)}"
+export HARVEST_CONTROL_DIR
+export HARVEST_ISAAC_RUN_DIR="$ISAAC_RUN_DIR"
+CONTROLLER_LOG="$ISAAC_RUN_DIR/controller.log"
+OPERATOR_TOKEN_FILE="$HARVEST_CONTROL_DIR/operator.token"
+
+control_dir_prepare() {
+  mkdir -p -m 700 "$HARVEST_CONTROL_DIR" "$ISAAC_RUN_DIR" 2>/dev/null || true
+  if [ ! -O "$HARVEST_CONTROL_DIR" ]; then
+    echo "WARNING: $HARVEST_CONTROL_DIR is not owned by you; browser control of" >&2
+    echo "         the simulator will be unavailable.  Remove it (it was probably" >&2
+    echo "         created by a plain 'docker compose up') and run this again." >&2
     return 1
   fi
-  echo "Isaac Sim starting on the host (pid $pid, process group $pid)."
-  echo "  log:  $ISAAC_LOGFILE"
-  echo "  NOTE: the first launch compiles shaders and can take a few minutes."
-  echo "        HARVEST does not wait for it; the Diagnostics tab shows its state."
+  chmod 700 "$HARVEST_CONTROL_DIR"
+  # The operator token, for signing in from another computer.  Created once,
+  # readable by you only, and never printed -- only its path is.
+  if [ ! -s "$OPERATOR_TOKEN_FILE" ]; then
+    ( umask 077; python3 -c "import secrets; print(secrets.token_urlsafe(32))" \
+        >"$OPERATOR_TOKEN_FILE" )
+  fi
   return 0
 }
 
-isaac_stop() {
-  local pid; pid="$(isaac_pid)"
-  [ -n "$pid" ] || { rm -f "$ISAAC_PIDFILE" 2>/dev/null || true; return 0; }
-  echo "Stopping Isaac Sim (process group $pid) ..."
-  kill -TERM "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+controller_running() { control_cli ping >/dev/null 2>&1; }
+
+controller_start() {   # idempotent: a running controller is left alone
+  control_dir_prepare || return 1
+  controller_running && return 0
+  # Detached from this terminal (it must outlive the script) and in its own
+  # session; its output goes to a log outside the shared directory.
+  HARVEST_CONTROL_PREPARE="device-sim" \
+    setsid nohup python3 -m harvest_integrations.control serve \
+      >>"$CONTROLLER_LOG" 2>&1 </dev/null &
   local waited=0
-  while [ "$waited" -lt 20 ]; do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 1; waited=$((waited + 1))
+  while [ "$waited" -lt 50 ]; do
+    controller_running && return 0
+    sleep 0.1; waited=$((waited + 1))
   done
-  if kill -0 "$pid" 2>/dev/null; then
-    echo "Isaac Sim did not exit on TERM — sending KILL." >&2
-    kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
-  fi
-  rm -f "$ISAAC_PIDFILE"
-  # A stopped simulator has no camera: clear its last frame so the Live Farm
-  # tab says "no live camera" rather than "camera lost".
-  preview_dir_clear
-  # Isaac's own Fast DDS segments go with it; a killed participant leaves its
-  # shared memory behind and the next run then hangs scanning it.
-  [ -x "$REPO/scripts/clean_dds_shm.sh" ] && "$REPO/scripts/clean_dds_shm.sh" || true
-  return 0
+  echo "WARNING: the simulator controller did not start (see $CONTROLLER_LOG)." >&2
+  echo "         The dashboard works; Start simulation will say it is unavailable." >&2
+  return 1
 }
+
+controller_stop() { control_cli quit >/dev/null 2>&1 || true; }
 
 isaac_stream_url() {
   local host="${HARVEST_ISAAC_STREAM_HOST:-127.0.0.1}"
@@ -276,10 +304,20 @@ print_banner() {   # $1 = headline
   if [ "${HARVEST_TELEMETRY_SOURCE:-none}" != "none" ]; then
     row "Telemetry" "http://localhost:$HARVEST_PORT/api/telemetry  (${HARVEST_TELEMETRY_SOURCE})"
   fi
-  case "$MODE" in fiware|full|isaac|isaac-demo)
+  case "$MODE" in fiware|full|dashboard|isaac|isaac-demo)
     row "NGSI-LD"   "http://localhost:${ORION_PORT:-1026}/ngsi-ld/v1/entities" ;;
   esac
   case "$MODE" in
+    dashboard)  if [ -n "$(isaac_pid)" ]; then
+                  row "Simulation" "running - watch it on the Live Farm tab"
+                else
+                  row "Simulation" "stopped - click Start simulation (Live Farm)"
+                fi
+                if controller_running; then
+                  row "Controller" "ready (host, unprivileged)"
+                else
+                  row "Controller" "NOT RUNNING - see $CONTROLLER_LOG"
+                fi ;;
     full)       row "ROS 2" "/harvest/* topics (inside ros2-bridge)" ;;
     isaac)      row "ROS 2" "/harvest/* topics (host network, domain ${ROS_DOMAIN_ID:-42})"
                 if [ -n "$(isaac_pid)" ]; then
@@ -309,29 +347,29 @@ case "$MODE" in
 
   stop)
     isaac_stop
+    controller_stop
     compose $ALL down --remove-orphans
     echo "HARVEST stack stopped."
     exit 0 ;;
 
   clean)
     isaac_stop
+    controller_stop
     compose $ALL down --remove-orphans --volumes
     echo "HARVEST stack stopped and broker database removed."
     exit 0 ;;
 
   isaac-stop)
     isaac_stop
-    echo "Isaac Sim stopped; the HARVEST stack is untouched."
-    echo "Diagnostics will report the Isaac Sim component as FAILED"
-    echo "(connection lost) — which is the honest state, not INACTIVE."
+    echo "The HARVEST stack and the controller are untouched: the Live Farm tab"
+    echo "offers Start simulation again."
     exit 0 ;;
 
   isaac-restart)
     # The point of having this at all: the bridge re-discovers a restarted
     # simulator over DDS and re-sends the latched scene until the new process
     # acknowledges its fingerprint, so HARVEST itself never has to restart.
-    isaac_stop
-    isaac_start || exit 1
+    control_cli restart || exit 1
     exit 0 ;;
 
   status)
@@ -341,8 +379,13 @@ case "$MODE" in
       echo "Isaac Sim: running on the host, pid $(isaac_pid) (log $ISAAC_LOGFILE)"
     else
       echo
-      echo "Isaac Sim: not running on this host (start it with"
-      echo "           ./run_harvest_dashboard.sh isaac, or ./scripts/run_isaac_sim.sh)"
+      echo "Isaac Sim: not running on this host (click Start simulation on the"
+      echo "           Live Farm tab)"
+    fi
+    if controller_running; then
+      echo "Controller: ready ($HARVEST_CONTROL_DIR)"
+    else
+      echo "Controller: not running (./run_harvest_dashboard.sh starts it)"
     fi
     exit 0 ;;
 
@@ -364,7 +407,7 @@ case "$MODE" in
     fi
     exec "$PY" server.py ;;
 
-  core|devices|fiware|full|isaac|isaac-demo) ;;
+  core|devices|fiware|full|dashboard|isaac|isaac-demo) ;;
 
   # (isaac-stop / isaac-restart are handled above, before profile selection.)
 
@@ -382,12 +425,26 @@ case "$MODE" in
   devices) PROFILES="--profile devices";                              BACKEND="devices" ;;
   fiware)  PROFILES="--profile devices --profile fiware";             BACKEND="devices" ;;
   full)    PROFILES="--profile devices --profile fiware --profile ros2"; BACKEND="devices" ;;
-  isaac)   PROFILES="--profile devices --profile fiware --profile isaac"; BACKEND="devices" ;;
+  dashboard|isaac)
+           PROFILES="--profile devices --profile fiware --profile isaac"; BACKEND="devices" ;;
   isaac-demo)
            PROFILES="--profile devices --profile fiware --profile isaac --profile isaac-demo"
            BACKEND="devices" ;;
 esac
 export HARVEST_FLEET_BACKEND="$BACKEND"
+
+# ── Browser control of the simulator (dashboard and isaac modes) ─────────────
+# HARVEST_SIMULATOR_CONTROL tells server.py that a controller exists for this
+# launch.  HARVEST_BIND_ADDRESS is used by Compose for the port mapping AND
+# handed to the server, so the server's idea of "published on this computer
+# only" cannot disagree with what Docker actually did.
+CONTROL=0
+case "$MODE" in
+  dashboard) CONTROL=1; export HARVEST_BIND_ADDRESS="${HARVEST_BIND_ADDRESS:-127.0.0.1}" ;;
+  isaac)     CONTROL=1; export HARVEST_BIND_ADDRESS="${HARVEST_BIND_ADDRESS:-0.0.0.0}" ;;
+  *)         export HARVEST_BIND_ADDRESS="${HARVEST_BIND_ADDRESS:-0.0.0.0}" ;;
+esac
+export HARVEST_SIMULATOR_CONTROL="$CONTROL"
 
 # ── Port guard ────────────────────────────────────────────────────────────────
 # WISEPACK pattern, with one refinement: if the port is held by OUR harvest
@@ -403,7 +460,12 @@ except OSError:
 sys.exit(0)       # in use
 PY
 then
-  if docker ps --filter "name=harvest-harvest" --format '{{.Names}}' | grep -q harvest; then
+  # "Ours" = the harvest service of THIS Compose project, running (asked of
+  # Compose, so a custom COMPOSE_PROJECT_NAME or checkout name works too).
+  if [ -n "$(compose ps -q --status running harvest 2>/dev/null)" ]; then
+    # Converge, never restart: the stack is up, so make sure its controller is
+    # too (it may have been killed) and leave the simulator exactly as it is.
+    if [ "$CONTROL" = "1" ]; then controller_start || true; fi
     print_banner "HARVEST is already running"
     echo
     echo "Note: mode/profile changes need './run_harvest_dashboard.sh stop' first."
@@ -416,6 +478,10 @@ fi
 
 echo "── HARVEST mode: $MODE  (fleet backend: $BACKEND) ──────────────────────"
 preview_dir_prepare
+# The control directory exists before Compose mounts it in EVERY Docker mode
+# (so Docker never creates it root-owned); the controller itself only where
+# this launch offers browser control.
+if [ "$CONTROL" = "1" ]; then controller_start || true; else control_dir_prepare || true; fi
 compose $PROFILES up --build -d
 
 # ── Bounded, checked health gates (each gate gets its own full timeout) ──────
@@ -436,7 +502,7 @@ wait_http() {   # $1 = label, $2 = url
 }
 
 wait_http "HARVEST API on :$HARVEST_PORT" "http://127.0.0.1:$HARVEST_PORT/health"
-case "$MODE" in fiware|full|isaac|isaac-demo)
+case "$MODE" in fiware|full|dashboard|isaac|isaac-demo)
   wait_http "Orion-LD on :${ORION_PORT:-1026}" "http://127.0.0.1:${ORION_PORT:-1026}/version" ;;
 esac
 
@@ -458,6 +524,22 @@ fi
 
 print_banner "HARVEST is up"
 case "$MODE" in
+  dashboard)
+    echo
+    echo "Open http://localhost:$HARVEST_PORT — it starts on the Live Farm tab."
+    echo "The simulation is STOPPED: click Start simulation there when you want it."
+    echo "Operations, ROI & Investment and Diagnostics work without it."
+    echo
+    if [ "$HARVEST_BIND_ADDRESS" = "127.0.0.1" ] || [ "$HARVEST_BIND_ADDRESS" = "::1" ]; then
+      echo "The dashboard is published on this computer only.  From another machine:"
+      echo "  ssh -L $HARVEST_PORT:127.0.0.1:$HARVEST_PORT <user>@<this-host>"
+    else
+      echo "The dashboard is published on $HARVEST_BIND_ADDRESS: anyone who can reach it"
+      echo "can watch.  Starting the simulation or moving the camera from there"
+      echo "needs the operator token stored in: $OPERATOR_TOKEN_FILE"
+    fi
+    echo
+    echo "Stop everything: ./run_harvest_dashboard.sh stop" ;;
   core|devices)
     echo
     echo "Optional services not started in this mode: FIWARE (fiware), ROS 2 (full)," ;
@@ -477,7 +559,7 @@ case "$MODE" in
     if [ "${HARVEST_ISAAC_PREVIEW:-1}" != "0" ]; then
       echo "TO WATCH THE FARM IN A BROWSER (no client to install):"
       echo "  open http://localhost:$HARVEST_PORT and choose the Live Farm tab."
-      echo "  It shows the simulator's own farm camera, view-only, about"
+      echo "  It shows the simulator's own farm camera, about"
       echo "  ${HARVEST_ISAAC_PREVIEW_FPS:-5} frames a second, and says 'Waiting for the first camera"
       echo "  frame' until Isaac has booted.  From another machine, reach the"
       echo "  dashboard port over a route you control, e.g."

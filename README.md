@@ -237,9 +237,10 @@ HTTP API and FIWARE (`harvest_integrations/codec.py`).
 ### NVIDIA Isaac Sim digital twin
 
 HARVEST drives an optional physical layer: **real NVIDIA Isaac Sim 6.0.1** on the
-host (`./run_harvest_dashboard.sh isaac`, viewable **in any browser** on the
-dashboard's Live Farm tab, or over NVIDIA's native **WebRTC** client), or a **GPU-free
-stand-in** (`isaac-demo`) that exercises the same loop anywhere. Tractors are PhysX
+host (started from the dashboard's Live Farm tab with **Start simulation**, and
+watched there **in any browser** with camera controls, or over NVIDIA's native
+**WebRTC** client), or a **GPU-free stand-in** (`isaac-demo`) that exercises the same
+loop anywhere. Tractors are PhysX
 vehicles (chassis, four wheels, velocity-driven joints) that **physically drive** to
 chargers and to task work zones drawn in the field, reporting measured poses and
 progress back over ROS 2 (`harvest-sim/1.1` contract).
@@ -345,14 +346,69 @@ prims.
 
 #### Watching the farm in a browser — Live Farm
 
-Open the dashboard and choose **Live Farm**: the tab shows the running Isaac Sim farm
-camera, view-only, with nothing to install. Beside the picture it explains *why a
-tractor moved and whether its task finished*: a five-step "follow one task" guide, the
-task colour key (the scene's own colours, with a symbol and a word for each), what the
-beams and the tractor colours mean, and the current task assigned to each tractor.
+```bash
+./run_harvest_dashboard.sh        # the only command; then open the URL it prints
+```
 
-The figure below is a **real capture of the Live Farm tab showing real Isaac Sim
-6.0.1** (fast demonstration profile, RTX 4090): three tractors have arrived and are
+The dashboard opens on **Live Farm** with a **Start simulation** button. Nothing heavy
+is running yet: Isaac Sim is stopped, no GPU memory is in use and the farm day has not
+begun (its tasks wait, unconsumed), so Operations, ROI and Diagnostics can be explored
+first, on a machine with or without a GPU. Reloading, opening more tabs or running the
+launcher again never starts the simulator. One click does:
+
+[![Live Farm before the simulation is started: an example image of the farm, clearly labelled EXAMPLE IMAGE, behind a card titled Start the farm simulation with a single Start simulation button; the task list below shows six pending tasks and says the farm day has not started.](images/live-farm-start.png)](images/live-farm-start.png)
+
+*Stopped: an example image, labelled as one, and the one action that matters.*
+
+[![Live Farm while Isaac Sim is starting: the card lists the startup stages, with Checking this computer and Starting Isaac Sim ticked, Isaac Sim is loading in progress with the elapsed seconds, and the remaining stages waiting; it says You can leave this tab open.](images/live-farm-starting.png)](images/live-farm-starting.png)
+
+*Starting: each stage is shown only when it has been observed — the process exists,
+Kit's heartbeat appeared, the farm day was reset, the scene was built, a frame arrived
+— with the elapsed time and no invented percentage. The page switches to the camera by
+itself.*
+
+| the page says | because |
+|---|---|
+| **Start the farm simulation** · Start simulation | the controller is ready and the simulator is stopped |
+| **Starting the farm simulation** · stage · elapsed time | your click was accepted (the button is disabled at once; a second click, a second tab or a retried request joins the same launch) |
+| the live picture, the camera selector and the task list | frames are arriving |
+| **Camera reconnecting** · last frame *n* s ago | the simulator process is running but frames stopped; nothing is restarted |
+| **The simulation did not start** / **stopped** · cause · next step · Try again | the launch failed or the simulator exited (no Isaac install, no GPU, a busy port, a crash …); Try again appears only when retrying can help |
+| **Simulation control is unavailable** | the host controller cannot be reached; whether the simulator runs is *not known*, so no Start button is offered until it reconnects |
+| *You are watching. An operator can start the simulation or change the shared view.* | you opened the dashboard from another computer without signing in as operator |
+| **Farm day complete** · Run another farm day | every task is completed or missed, from HARVEST's task state; a confirmed click restarts the simulator, the farm's devices and the schedule together |
+
+**Camera controls.** There is one farm camera, and every viewer sees it — the page
+says so next to the selector. Choose **Whole farm** (the original framing, restored
+exactly by **Reset view**), **Charging depot**, **Top down**, **Follow** a tractor by
+its real id, or a **Task zone**; then orbit, tilt and zoom with the buttons, the arrow
+/ `+` / `-` / `0` keys while the picture has focus, or by dragging. Changes are applied
+to the actual Isaac Sim camera on the simulation thread — not by scaling the image —
+and each is shown as *Applying…* until the simulator acknowledges it. Pause, Snapshot
+and Fullscreen stay local to your own screen.
+
+[![Live Farm following a tractor in real Isaac Sim: a close view of a white tractor proxy with a coloured roof stripe at a bright green task zone with a beam; the camera selector reads Follow tractor_1 and the status beside it names the task and that it is working.](images/live-farm-follow.png)](images/live-farm-follow.png)
+
+*Follow tractor, real Isaac Sim 6.0.1: the camera tracks the vehicle's measured pose
+while it travels, works and charges, keeping the zoom and orbit you chose.*
+
+**Who may start it.** By default the dashboard is published on this computer only
+(`127.0.0.1`), and whoever can open it may start the simulation and move the camera.
+Published to a network (`HARVEST_BIND_ADDRESS=0.0.0.0 ./run_harvest_dashboard.sh`),
+everyone can watch, and control needs the operator token from the file the launcher
+names (*Operator sign-in* on the page). The browser never talks to the host directly:
+the dashboard forwards four fixed operations over a Unix socket to a small
+unprivileged controller on the host — no Docker socket, no extra port, no shell. See
+[docs/integrations.md](docs/integrations.md#simulator-control).
+
+Beside the picture the tab explains *why a tractor moved and whether its task
+finished*: a five-step "follow one task" guide, the task colour key (the scene's own
+colours, with a symbol and a word for each), what the beams and the tractor colours
+mean, and the current task assigned to each tractor.
+
+The figures above and below are **real captures of the Live Farm tab showing real
+Isaac Sim 6.0.1** (fast demonstration profile, RTX 4090). Below, the whole-farm view
+an earlier release shipped as its only view: three tractors have arrived and are
 working, so their zones are bright green with a beam, and the task list — refreshed
 independently of the picture — agrees: 3 working, 3 pending.
 
@@ -375,18 +431,28 @@ dashboard, whose relay serves the newest frame to every viewer:
  Isaac Sim ──── NVIDIA WebRTC, optional ─────► NVIDIA's native client               (separate; never proxied or embedded)
 ```
 
-| route (GET only) | what it returns |
+| route | what it does |
 |---|---|
-| `/api/visualization` | JSON, always: mode, preview state and reason, session, sequence, age, size, the two relative paths below, and whether a native viewer is configured |
-| `/api/visualization/stream.mjpg` | `multipart/x-mixed-replace`: the newest frame at once, then each newer one; `503` + `Retry-After` when there is no fresh frame |
-| `/api/visualization/frame.jpg` | the current frame as one JPEG, `no-store` |
+| `GET /api/simulator/status` | read-only: your role, whether control is reachable, the simulator's process state and observed startup stage, session id, the actions you may take, the applied camera state and what the scene offers (tractor and task ids) |
+| `POST /api/simulator/start` | body `{}` only. `202` for a new launch, `200` with the current state for a duplicate, a reason when unavailable; never waits for Isaac |
+| `POST /api/simulator/camera` | the session id and exactly one operation (`preset` [+ `target_id`], `yaw`, `pitch` or `zoom`); `202` + a command id, confirmed by the next status |
+| `POST /api/simulator/restart-day` | body `{"confirm": "new_farm_day"}`: Run another farm day |
+| `GET /api/visualization` | JSON, always: mode, preview state and reason, session, sequence, age, size, the two relative paths below, and whether a native viewer is configured |
+| `GET /api/visualization/stream.mjpg` | `multipart/x-mixed-replace`: the newest frame at once, then each newer one; `503` + `Retry-After` when there is no fresh frame |
+| `GET /api/visualization/frame.jpg` | the current frame as one JPEG, `no-store` |
+
+The picture routes are read-only and unchanged. The `POST` routes need an operator,
+the dashboard's own origin, `Content-Type: application/json` and the CSRF token from
+the status document; they are size- and rate-limited and answer no cross-origin
+preflight.
 
 **The view never blurs what it is showing.** There are four kinds of content, each
 labelled where it appears:
 
 | what | where | how it is labelled |
 |---|---|---|
-| **Live image** | Live Farm picture | "Live · 0.4 s ago" — only after this browser has received a frame *and* the source is fresh; otherwise "Last frame · connection lost" over a greyed frame |
+| **Live image** | Live Farm picture | "Live · 0.4 s ago" — only after this browser has received a frame *and* the source is fresh; otherwise "Last frame · 12 s old" over a greyed frame |
+| **Example image** | behind the Start / starting / failure card | "EXAMPLE IMAGE · not the farm running now" |
 | **Recorded example** | its own dashed panel on Live Farm | "RECORDING · NOT THE FARM RUNNING NOW"; a still until you press play; never shown in place of a lost camera |
 | **Stand-in telemetry** | Live Farm task list in `isaac-demo` | "GPU-free stand-in · telemetry only." — tasks and tractors are live, there is no camera |
 | **Calculated scenario results** | Operations and ROI tabs | computed by the HARVEST simulator from the sliders; never sent to the running farm |
@@ -723,15 +789,26 @@ python -m roi --config config.yaml --start 2026-01-01 --end 2026-12-31 --horizon
 **Docker stacks** — the integration layers (Docker + Compose only):
 
 ```bash
-./run_harvest_dashboard.sh              # dashboard + Modbus/OPC-UA device simulator + FIWARE (default)
+./run_harvest_dashboard.sh              # everything: open the printed URL, click Start simulation
+./run_harvest_dashboard.sh stop         # tear everything down (also: status, logs [service])
+```
+
+That one command starts the dashboard, the Modbus/OPC-UA device simulator, FIWARE, the
+ROS 2 / Isaac bridges and a small host controller, and leaves Isaac Sim **stopped**
+until someone clicks **Start simulation** on the Live Farm tab — so it works the same
+with or without a GPU. No mode, environment variable or second terminal is needed.
+
+For automation and compatibility the explicit modes remain:
+
+```bash
+./run_harvest_dashboard.sh fiware       # dashboard + devices + FIWARE only (the default before this release)
 ./run_harvest_dashboard.sh full         # + ROS 2 bridge
-./run_harvest_dashboard.sh isaac        # + ROS 2 / Isaac bridges; starts real Isaac Sim on the host
-                                        #   then open the dashboard -> Live Farm to watch it in a browser
+./run_harvest_dashboard.sh isaac        # the default stack, with Isaac Sim started at once
 ./run_harvest_dashboard.sh isaac-demo   # the same loop with the GPU-free simulator stand-in
 ./run_harvest_dashboard.sh replay --file telemetry/telemetria_mision_63.csv --speed 20
                                         # replay the ZETRABOT mission (add --stack fiware for NGSI-LD)
+./run_harvest_dashboard.sh isaac-stop   # stop only Isaac Sim; the page offers Start simulation again
 ./validate_harvest_stack.sh             # end-to-end check of what is running (exit code = failures)
-./run_harvest_dashboard.sh stop         # tear everything down (also: status, logs [service])
 ```
 
 **Local overrides.** Put personal settings in `config.local.yaml` (git-ignored,
@@ -784,11 +861,15 @@ numbers above are what the currently committed configuration reproduces.
 - **No direct control:** the real ZETRABOT is **not directly controlled** in this
   deployment; Modbus / OPC-UA control runs against the bundled device simulator.
 - **Isaac Sim** uses a **functional proxy vehicle**, not an exact ZETRABOT model.
-- **Live Farm** is a **view-only preview**: about 5 frames a second at 960×540, one
-  fixed camera, no sound and no camera control. The task list is refreshed on its own
-  and is not frame-locked to the picture. Like the rest of the dashboard it has **no
-  authentication** — anyone who can reach the port can watch. Full-rate viewing remains
-  NVIDIA's native WebRTC client.
+- **Live Farm** is a **preview**: about 5 frames a second at 960×540, no sound, and
+  **one shared camera** — a camera change is seen by everyone watching, and there are
+  no per-viewer views. The task list is refreshed on its own and is not frame-locked to
+  the picture. Watching needs **no authentication** — anyone who can reach the port can
+  watch, which is why the default launch publishes it on this computer only; starting
+  the simulator and moving the camera need a local or signed-in operator. The operator
+  token is a single shared secret, not per-user accounts, and travels in clear text
+  unless you put TLS in front of the dashboard. Full-rate viewing remains NVIDIA's
+  native WebRTC client.
 - **MARL** agents are **rule-based**. The learned-policy (PPO) hooks exist, but no
   trained policy is shipped.
 - **Forecasting:** `ForecastBundle` headroom forecasts are available but not yet used

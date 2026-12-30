@@ -120,7 +120,16 @@ def _parse_args() -> argparse.Namespace:
                              "preview forced on: drives, then checks that real "
                              "camera frames were captured, encoded and "
                              "published, and reports the measured rates")
-    return parser.parse_args()
+    parser.add_argument("--self-test-camera", action="store_true",
+                        help="--self-test-preview plus the Live Farm camera: "
+                             "follows the driving tractor through the real "
+                             "command mailbox, checks the camera prim moved, "
+                             "then resets and checks its transform is EXACTLY "
+                             "the original")
+    args = parser.parse_args()
+    if args.self_test_camera:
+        args.self_test_preview = True
+    return args
 
 
 def _list_models() -> int:
@@ -205,6 +214,21 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
     preview: Optional[ViewportPreview] = None
     if not is_self_test:
         preview = ViewportPreview(preview_settings).start()
+    # The Live Farm camera controls.  Only with a preview (its session id is
+    # what a camera request names) and only where the host controller has
+    # provided a mailbox directory; otherwise the camera stays fixed, as before.
+    camera_director = None
+    if preview is not None:
+        from harvest_integrations.simulators.isaac.camera_control import (  # noqa: PLC0415
+            CameraDirector)
+        selftest_dir = None
+        if args.self_test_camera:
+            import tempfile                                  # noqa: PLC0415
+            selftest_dir = tempfile.mkdtemp(prefix="harvest-camera-selftest-")
+        camera_director = CameraDirector(lambda: preview.publisher.session_id,
+                                         directory=selftest_dir)
+        if not camera_director.enabled:
+            camera_director = None
 
     world = HarvestWorld(model)
     world_problems: list = []
@@ -242,6 +266,8 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
         # spectator camera.
         if preview is not None:
             preview.on_stage_built(selected)
+        if camera_director is not None:
+            camera_director.on_stage_built(world)
         print(f"{_LOG} scene applied: {len(world.robots)} tractors "
               f"({attached} driveable), {len(world.chargers)} chargers, "
               f"{len(world.tasks)} task markers, fingerprint {fingerprint}",
@@ -250,7 +276,8 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
     # ---- the self-test that needs no ROS at all -----------------------------
     if args.self_test_drive or args.self_test_preview:
         return _self_test_drive(simulation_app, app_utils, world, build_world,
-                                args, model, preview)
+                                args, model, preview,
+                                camera_director if args.self_test_camera else None)
 
     # ---- ROS 2: the bridge extension first, THEN rclpy (Isaac's own build) --
     app_utils.enable_extension("isaacsim.ros2.bridge")
@@ -377,6 +404,8 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
                 # The browser preview's own account of itself (counts and
                 # rates only; the pixels never travel over ROS).
                 "preview": preview.stats() if preview is not None else {},
+                "camera": (camera_director.stats()
+                           if camera_director is not None else {}),
                 "robot_model": model.describe(),
                 "physics": "PhysX articulation, skid-steer wheel drives",
                 "problems": world_problems,
@@ -409,6 +438,8 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
             # After the update that rendered it: schedule (never wait for) the
             # next preview capture, at most HARVEST_ISAAC_PREVIEW_FPS times a
             # second by the wall clock.
+            if camera_director is not None:
+                camera_director.tick(world)
             if preview is not None:
                 preview.tick()
             rclpy.spin_once(node, timeout_sec=0.0)
@@ -533,6 +564,8 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
         # The preview first: its worker is stopped and the directory is left
         # saying "stopped", so the dashboard reports a stopped simulator rather
         # than a lost camera.
+        if camera_director is not None:
+            camera_director.close()
         if preview is not None:
             preview.close()
         rclpy.shutdown()
@@ -543,8 +576,40 @@ def main() -> int:                                     # noqa: PLR0915, PLR0912
 # --------------------------------------------------------------------------- #
 #  Physics self-test: no ROS, no HARVEST, no network
 # --------------------------------------------------------------------------- #
+def _camera_matrix():
+    """The spectator camera prim's authored transform, as 16 floats."""
+    import omni.usd                                          # noqa: PLC0415
+    from pxr import UsdGeom                                  # noqa: PLC0415
+
+    from harvest_integrations.simulators.isaac import streaming  # noqa: PLC0415
+
+    prim = omni.usd.get_context().get_stage().GetPrimAtPath(streaming.SPECTATOR_CAMERA)
+    matrix = UsdGeom.Xformable(prim).GetOrderedXformOps()[0].Get()
+    return tuple(float(matrix[r][c]) for r in range(4) for c in range(4))
+
+
+def _camera_send(director, command, operation):
+    """Put one operation in the director's mailbox exactly as the host
+    controller does (visualization.camera.merge_command + an atomic replace)."""
+    import json as _json                                     # noqa: PLC0415
+
+    from harvest_integrations.simulators.isaac import camera_control  # noqa: PLC0415
+    from harvest_integrations.visualization import camera as rig      # noqa: PLC0415
+
+    session = director._session_id()
+    checked = rig.validate_operation({"session_id": session, **operation})
+    checked.pop("session_id")
+    command = rig.merge_command(command, checked, (command or {}).get("id", 0) + 1,
+                                "selftest")
+    path = director.directory / camera_control.COMMAND_FILE
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(_json.dumps({"session_id": session, "command": command}))
+    os.replace(tmp, path)
+    return command
+
+
 def _self_test_drive(simulation_app, app_utils, world, build_world, args,
-                     model, preview=None) -> int:
+                     model, preview=None, camera=None) -> int:
     """Build a one-tractor scene locally and prove the vehicle DRIVES.
 
     This is the test that would have caught every way a wheeled articulation can
@@ -638,9 +703,23 @@ def _self_test_drive(simulation_app, app_utils, world, build_world, args,
     top_speed = 0.0
     report_at = started_at + 2.0
     updates = 0
+    # ---- the Live Farm camera, through its real mailbox ---------------------
+    camera_original = _camera_matrix() if camera is not None else None
+    camera_command = None
+    camera_follow_at = started_at + 3.0
+    camera_followed = None
     while time.time() < deadline:
         simulation_app.update()
         updates += 1
+        if camera is not None:
+            camera.tick(world)
+            if camera_follow_at and time.time() >= camera_follow_at:
+                camera_follow_at = 0.0
+                camera_command = _camera_send(camera, camera_command, {
+                    "preset": "follow_tractor", "target_id": "tractor_selftest"})
+                camera_command = _camera_send(camera, camera_command, {"zoom": 0.85})
+            if camera.state.preset == "follow_tractor":
+                camera_followed = (_camera_matrix()[12:15], tuple(robot.pose))
         if preview is not None:
             preview.tick()
         robot.measure()
@@ -659,7 +738,53 @@ def _self_test_drive(simulation_app, app_utils, world, build_world, args,
     # number to compare between a run with the preview and one without.
     print(f"{_LOG} loop rate: {updates / loop_seconds:.1f} updates/s over "
           f"{loop_seconds:.0f}s (browser preview "
-          f"{'ON' if preview is not None else 'off'})", flush=True)
+          f"{'ON' if preview is not None else 'off'}, camera "
+          f"{'FOLLOWING' if camera is not None else 'fixed'})", flush=True)
+    camera_ok = True
+    if camera is not None:
+        def _spin(seconds: float) -> None:
+            until = time.time() + seconds
+            while time.time() < until:
+                simulation_app.update()
+                camera.tick(world)
+                if preview is not None:
+                    preview.tick()
+        problems = []
+        if camera_followed is None:
+            problems.append("the follow command was never applied")
+        else:
+            eye, pose = camera_followed
+            gap = math.hypot(eye[0] - pose[0], eye[1] - pose[1])
+            print(f"{_LOG} camera: following -- eye {tuple(round(v, 1) for v in eye)} "
+                  f"is {gap:.1f} m (horizontally) from the tractor at "
+                  f"{tuple(round(v, 1) for v in pose)}; zoom {camera.state.zoom}",
+                  flush=True)
+            if gap > 40.0 or camera.state.zoom != 0.85:
+                problems.append("the camera was not following the tractor")
+        for operation in ({"preset": "top_down"}, {"yaw": 30.0}, {"pitch": 20.0}):
+            camera_command = _camera_send(camera, camera_command, operation)
+        _spin(1.0)
+        top = _camera_matrix()
+        print(f"{_LOG} camera: top-down + orbit + tilt applied -- state "
+              f"{camera.state.to_dict()}", flush=True)
+        if top == camera_original:
+            problems.append("the camera prim did not move for top_down")
+        camera_command = _camera_send(camera, camera_command, {"preset": "whole_farm"})
+        _spin(1.0)
+        restored = _camera_matrix()
+        exact = restored == camera_original
+        print(f"{_LOG} camera: reset -- transform "
+              f"{'IDENTICAL to the original (all 16 values)' if exact else 'DIFFERS from the original'}; "
+              f"applied {camera.operations_applied} command(s), refused "
+              f"{camera.operations_refused}", flush=True)
+        if not exact:
+            problems.append("Reset view did not restore the original transform exactly")
+        camera_ok = not problems
+        for problem in problems:
+            print(f"{_LOG} self-test-camera FAILED: {problem}", file=sys.stderr,
+                  flush=True)
+        if camera_ok:
+            print(f"{_LOG} self-test-camera ok", flush=True)
     preview_ok = True
     if preview is not None:
         # Hold the final view for a moment so the last frames are of the parked
@@ -677,6 +802,9 @@ def _self_test_drive(simulation_app, app_utils, world, build_world, args,
           f"heading {robot.heading_deg:.0f} deg, travelled {travelled:.1f} m, "
           f"{remaining:.1f} m to go, top speed {top_speed:.2f} m/s", flush=True)
     docked = remaining <= args.dock_radius
+    if docked and not camera_ok:
+        _shutdown(simulation_app, preview)
+        return 5
     if docked and not preview_ok:
         print(f"{_LOG} self-test-preview FAILED: the tractor drove, but the "
               f"browser preview did not publish usable frames (see above)",

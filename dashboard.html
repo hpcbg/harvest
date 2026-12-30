@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Which view opens first.  The server changes this to "live" when the
+       launch offers "Start simulation"; a #ops / #live / #roi / #diag link wins. -->
+  <meta name="harvest-landing" content="ops">
   <title>HARVEST — Smart Recharging Dashboard</title>
   <!-- Fonts loaded from system stack - no external dependencies -->
   <script>
@@ -381,9 +384,50 @@
     .lv-empty .le-t{font-size:15px;font-weight:600;color:#f2efe2}
     .lv-empty .le-s{font-size:12px;line-height:1.5;max-width:60ch;color:#b9b6a8}
     .lv-empty .le-a{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px}
-    .lv-stage:fullscreen{border-radius:0;border:none;aspect-ratio:auto;width:100vw;height:100vh}
+    /* Fullscreen is the picture AND its controls, so the camera stays usable. */
+    .lv-shell:fullscreen{background:var(--bg);padding:10px;display:flex;flex-direction:column;width:100vw;height:100vh;overflow:auto}
+    .lv-shell:fullscreen .lv-stage{flex:1;min-height:0;aspect-ratio:auto!important;border-radius:0}
     .lv-exitfs{position:absolute;right:10px;bottom:10px;display:none}
-    .lv-stage:fullscreen .lv-exitfs{display:inline-block}
+    .lv-shell:fullscreen .lv-exitfs{display:inline-block}
+    .lv-stage:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+    .lv-stage.can-drag{cursor:grab;user-select:none;-webkit-user-select:none}
+    .lv-stage img{-webkit-user-drag:none}
+    .lv-stage.dragging{cursor:grabbing}
+    /* No picture yet: an example image, always labelled as one, under a card. */
+    .lv-stage img.lv-example{display:none;object-fit:cover;filter:saturate(.55) brightness(.5)}
+    .lv-stage.example:not(.has-image) img.lv-example{display:block}
+    .lv-flag.ex{left:auto;right:10px;top:10px;background:rgba(0,0,0,.78);letter-spacing:.04em}
+    .lv-card{background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:var(--rl);padding:16px 20px;max-width:min(520px,94%);box-shadow:0 6px 28px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:9px;align-items:center;position:relative}
+    .lv-card .le-t{color:var(--text);font-size:16px}
+    .lv-card .le-s{color:var(--text2)}
+    .lv-card .le-n{font-size:11px;color:var(--text3);line-height:1.5}
+    .lv-card .le-n:empty,.lv-card .le-s:empty,.lv-card .le-a:empty,.lv-stages:empty{display:none}
+    .lv-primary{background:var(--amber);border:1px solid var(--amber-dk);color:#161616;font-weight:700;font-size:14px;padding:10px 22px;border-radius:7px;cursor:pointer;font-family:var(--sans)}
+    .lv-primary:hover:not(:disabled){filter:brightness(1.07)}
+    .lv-primary:disabled{opacity:.55;cursor:progress}
+    .lv-stages{list-style:none;text-align:left;font-size:12px;line-height:1.75;color:var(--text3);align-self:stretch;margin:0;padding:0}
+    .lv-stages li{display:flex;gap:8px;align-items:baseline}
+    .lv-stages li .m{width:14px;text-align:center;flex-shrink:0;font-family:var(--mono)}
+    .lv-stages li.done{color:var(--text2)}
+    .lv-stages li.done .m{color:var(--green)}
+    .lv-stages li.active{color:var(--text);font-weight:600}
+    .lv-stages li.active .m{color:var(--amber);animation:lvpulse 1.2s ease-in-out infinite}
+    @keyframes lvpulse{50%{opacity:.25}}
+    @media(prefers-reduced-motion:reduce){.lv-stages li.active .m{animation:none}}
+    /* Camera toolbar */
+    .lv-cam{row-gap:8px}
+    .lv-cam .lv-btn{min-height:34px}
+    .lv-cam select{background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:7px 9px;font-size:12px;color:var(--text);font-family:var(--sans);max-width:260px;min-height:34px}
+    .lv-seg{display:inline-flex;gap:4px;align-items:center}
+    .lv-ico{min-width:38px;min-height:34px;padding:6px 9px;font-size:14px;line-height:1}
+    .lv-cam-state{font-size:12px;color:var(--text2)}
+    .lv-cam-state.pending{color:var(--amber)}
+    .lv-shared{font-size:11px;color:var(--text3);margin-top:8px;line-height:1.5}
+    .lv-day{display:none;margin-bottom:10px;padding:10px 12px;border:1px solid var(--green);border-radius:var(--r);background:var(--green-lt);color:var(--text);font-size:12px;line-height:1.5}
+    .lv-day.show{display:block}
+    .lv-day strong{font-size:13px}
+    .lv-signin{margin-top:10px}
+    .lv-signin input{background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:7px 9px;font-size:12px;color:var(--text);min-width:220px}
     .lv-ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
     .lv-btn{background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:7px 13px;font-size:12px;cursor:pointer;color:var(--text2);font-family:var(--sans)}
     .lv-btn:hover:not(:disabled){border-color:var(--amber);color:var(--amber)}
@@ -544,14 +588,12 @@
         <summary>For operators</summary>
         <div id="lv-operators">
           <div id="lv-operator-fix" style="margin-bottom:8px"></div>
-          Real farm camera (needs Isaac Sim and a GPU on the host):
-          <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac</span></div>
-          GPU-free stand-in (telemetry only, no camera):
+          HARVEST is started with one command; the simulation itself is started from this page:
+          <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh</span></div>
+          Stop only the simulator (this page then offers Start simulation again):
+          <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac-stop</span></div>
+          GPU-free stand-in for automation (telemetry only, no camera):
           <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac-demo</span></div>
-          Restart only the simulator:
-          <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac-restart</span></div>
-          Switch the browser preview off:
-          <div class="diag-cmd"><span class="c">HARVEST_ISAAC_PREVIEW=0</span></div>
         </div>
       </details>
     </div><!-- /live-controls -->
@@ -720,16 +762,41 @@
           <span class="lv-title" id="lv-cam-title">Farm camera</span>
           <span class="lv-status"><span class="lv-pill lv-off" id="lv-pill">checking</span><span id="lv-status">Checking the farm camera…</span></span>
         </div>
-        <div class="lv-stage" id="lv-stage">
-          <img id="lv-img" alt="Live view of the farm from the simulator's fixed field camera">
+        <div class="lv-shell" id="lv-shell">
+        <div class="lv-stage" id="lv-stage" tabindex="0" aria-label="Farm camera picture. With the camera controls available: arrow keys orbit and tilt, plus and minus zoom, 0 resets the view.">
+          <img id="lv-img" alt="Live view of the farm from the simulator's camera">
+          <img id="lv-example" class="lv-example" alt="" aria-hidden="true">
           <div class="lv-flag" id="lv-flag"></div>
           <div class="lv-flag fx" id="lv-fxflag">TEST FIXTURE · not Isaac Sim</div>
+          <div class="lv-flag ex" id="lv-exflag">EXAMPLE IMAGE · not the farm running now</div>
           <div class="lv-empty" id="lv-empty">
-            <div class="le-t" id="lv-empty-t">Checking the farm camera…</div>
-            <div class="le-s" id="lv-empty-s"></div>
-            <div class="le-a" id="lv-empty-a"></div>
+            <div class="lv-card">
+              <div class="le-t" id="lv-empty-t">Checking the farm camera…</div>
+              <div class="le-s" id="lv-empty-s"></div>
+              <ol class="lv-stages" id="lv-stages" aria-label="Startup stages"></ol>
+              <div class="le-a" id="lv-empty-a"></div>
+              <div class="le-n" id="lv-empty-n"></div>
+            </div>
           </div>
           <button class="lv-btn lv-exitfs" type="button" onclick="liveFullscreen(false)">Exit fullscreen</button>
+        </div>
+        <div class="lv-ctl lv-cam" id="lv-cam" role="group" aria-label="Farm camera controls" style="display:none">
+          <label class="lv-hint" for="lv-cam-select">Camera</label>
+          <select id="lv-cam-select" onchange="camSelect(this.value)"></select>
+          <button class="lv-btn" type="button" id="lv-cam-reset" onclick="camPreset('whole_farm')">Reset view</button>
+          <span class="lv-seg" role="group" aria-label="Orbit">
+            <button class="lv-btn lv-ico" type="button" id="lv-cam-left" aria-label="Orbit left" onclick="camNudge('yaw',-15)">⟲</button>
+            <button class="lv-btn lv-ico" type="button" id="lv-cam-right" aria-label="Orbit right" onclick="camNudge('yaw',15)">⟳</button>
+          </span>
+          <span class="lv-seg" role="group" aria-label="Tilt">
+            <button class="lv-btn lv-ico" type="button" id="lv-cam-up" aria-label="Tilt up" onclick="camNudge('pitch',10)">▲</button>
+            <button class="lv-btn lv-ico" type="button" id="lv-cam-down" aria-label="Tilt down" onclick="camNudge('pitch',-10)">▼</button>
+          </span>
+          <span class="lv-seg" role="group" aria-label="Zoom">
+            <button class="lv-btn lv-ico" type="button" id="lv-cam-out" aria-label="Zoom out" onclick="camNudge('zoom',1/0.85)">−</button>
+            <button class="lv-btn lv-ico" type="button" id="lv-cam-in" aria-label="Zoom in" onclick="camNudge('zoom',0.85)">+</button>
+          </span>
+          <span class="lv-cam-state" id="lv-cam-state" role="status" aria-live="polite"></span>
         </div>
         <div class="lv-ctl">
           <button class="lv-btn" type="button" id="lv-pause" onclick="liveTogglePause()" aria-pressed="false">Pause view</button>
@@ -738,6 +805,21 @@
           <button class="lv-btn" type="button" id="lv-retry" onclick="liveRetry()">Retry now</button>
           <span class="lv-hint" id="lv-hint">Pausing freezes this view only. The farm keeps running.</span>
         </div>
+        </div><!-- /lv-shell -->
+        <div class="lv-shared" id="lv-shared" style="display:none"></div>
+        <details class="lv-more lv-signin" id="lv-signin" style="display:none">
+          <summary>Operator sign-in</summary>
+          <div>
+            <p style="margin-bottom:8px">You are watching. To start the simulation or move the shared camera from this
+              computer, enter the operator token. It is stored on the HARVEST computer in the file the launcher names.</p>
+            <form onsubmit="simSignIn(event)" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <label class="sr-only" for="lv-token">Operator token</label>
+              <input id="lv-token" type="password" autocomplete="off" spellcheck="false" placeholder="Operator token">
+              <button class="lv-btn" type="submit" id="lv-signin-btn">Sign in</button>
+              <span class="lv-hint" id="lv-signin-msg" role="status"></span>
+            </form>
+          </div>
+        </details>
       </section>
 
       <section class="lv-panel" aria-labelledby="lv-task-title">
@@ -745,6 +827,7 @@
           <span class="lv-title" id="lv-task-title">Current tasks and tractor assignments</span>
           <span class="lv-hint" id="lv-task-age">waiting for task data…</span>
         </div>
+        <div class="lv-day" id="lv-day" role="status"></div>
         <div id="lv-task-body" style="font-size:12px;color:var(--text3)">Loading task data…</div>
       </section>
 
@@ -1228,9 +1311,11 @@ function switchTab(i){
    ═══════════════════════════════════════════════════════════════════════ */
 let currentView='ops';
 const VIEWS=['ops','live','roi','diag'];
-function switchView(v){
+function switchView(v,fromLink){
   if(!VIEWS.includes(v))return;
   currentView=v;
+  // The address names the view, so a reload or a shared link returns to it.
+  if(!fromLink&&SERVED){try{history.replaceState(null,'','#'+v);}catch(_){ }}
   for(const k of VIEWS){
     const tab=document.getElementById('vtab-'+k);
     tab.classList.toggle('active',v===k);
@@ -2118,12 +2203,19 @@ function exportRoiCSV(){
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   Live Farm view — the running simulator's own camera, view-only.
+   Live Farm view — the running simulator's own camera.
 
-   WHAT THIS VIEW MAY DO: three kinds of GET — the status document
-   (/api/visualization), the picture (its stream and snapshot routes) and the
-   task/fleet documents.  It sends no command and no POST, and it never
-   touches the Operations controls, results or the ROI run.
+   WHAT THIS VIEW DOES BY ITSELF: GETs only — the status documents
+   (/api/visualization, /api/simulator/status), the picture (its stream and
+   snapshot routes) and the task/fleet documents.  Opening, refreshing,
+   polling or leaving it sends NO mutating request.
+
+   WHAT A DELIBERATE CLICK OR KEY PRESS MAY SEND (simPost, and nothing else):
+     POST /api/simulator/start        {}                 Start simulation / Try again
+     POST /api/simulator/restart-day  {"confirm":…}      Run another farm day (after confirming)
+     POST /api/simulator/camera       one operation      camera selector, orbit, tilt, zoom, reset
+     POST /api/simulator/session      {"token":…}        Operator sign-in
+   It never touches the Operations controls, results or the ROI run.
 
    FOUR KINDS OF PICTURE, never blurred together:
      live image       frames from the simulator camera, received just now
@@ -2131,7 +2223,8 @@ function exportRoiCSV(){
      stand-in         the GPU-free simulator: telemetry only, no camera
      (Operations)     calculated scenario results live on the other tab
    ═══════════════════════════════════════════════════════════════════════ */
-const LIVE_STATUS_MS=2000, LIVE_TASKS_MS=3000, LIVE_BACKOFF_MAX_MS=30000;
+const LIVE_STATUS_MS=2000, LIVE_TASKS_MS=3000, LIVE_BACKOFF_MAX_MS=30000, SIM_STATUS_MS=1000;
+const LIVE_EXAMPLE_STILL='media/isaac-sim-farm-overview.jpg';
 const LIVE_STREAM_MAX_RETRIES=3, LIVE_SNAPSHOT_MS=1000, LIVE_SNAPSHOT_MAX_FAILS=5;
 const LIVE_MAX_PART_BYTES=8*1024*1024, LIVE_CONNECT_TIMEOUT_MS=8000;
 
@@ -2154,6 +2247,10 @@ const LV={on:false,paused:false,suspended:false,epoch:0,
   playback:'idle',streamCtl:null,retryTimer:null,snapTimer:null,streamRetries:0,snapFails:0,connectAt:0,
   session:null,blob:null,blobUrl:null,hasImage:false,shownAt:0,frames:0,requests:0,
   tick:null,kind:'',recPlaying:false,recReady:false};
+/* Simulator control state.  `doc` is the last /api/simulator/status answer. */
+const SIM={doc:null,fails:0,timer:null,ctl:null,unsupported:false,
+  starting:false,startAt:0,startErr:'',confirmDay:false,
+  pendingId:0,pendingSel:null,camErr:'',camNote:'',nudge:null,nudgeTimer:null,optsSig:'',posts:0};
 const lvEl=id=>document.getElementById(id);
 const lvEsc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function liveUrl(path){return SRV+'/'+String(path||'').replace(/^\/+/,'');}
@@ -2169,7 +2266,7 @@ function startLiveFarm(){
   LV.on=true;LV.epoch++;
   liveRender();
   if(!SERVED)return;                 // opened as a file: nothing to poll, the view says why
-  livePollStatus();livePollTasks();
+  livePollStatus();livePollTasks();simPoll();
   LV.tick=setInterval(liveTick,500);
 }
 function stopLiveFarm(){
@@ -2179,6 +2276,8 @@ function stopLiveFarm(){
   LV.statusTimer=LV.tasksTimer=LV.tick=null;
   if(LV.statusCtl){LV.statusCtl.abort();LV.statusCtl=null;}
   if(LV.tasksCtl){LV.tasksCtl.abort();LV.tasksCtl=null;}
+  clearTimeout(SIM.timer);SIM.timer=null;if(SIM.ctl){SIM.ctl.abort();SIM.ctl=null;}
+  clearTimeout(SIM.nudgeTimer);SIM.nudge=null;SIM.confirmDay=false;   // an unsent nudge is dropped, not sent on leaving
   liveStopPlayback();
   if(!LV.paused)liveClearImage();    // a frame the visitor froze on purpose is kept
   liveRecorded(false);
@@ -2368,7 +2467,7 @@ function liveTogglePause(){
 function liveRetry(){
   if(!LV.on||!SERVED)return;
   liveStopPlayback();LV.streamRetries=0;LV.snapFails=0;LV.statusFails=0;LV.tasksFails=0;
-  livePollStatus();livePollTasks();
+  livePollStatus();livePollTasks();simPoll();
 }
 function liveSnapshot(){
   if(!LV.blob)return;
@@ -2379,7 +2478,7 @@ function liveSnapshot(){
   setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
 function liveFullscreen(enter){
-  const stage=lvEl('lv-stage');
+  const stage=lvEl('lv-shell');
   if(enter&&stage.requestFullscreen)stage.requestFullscreen().catch(()=>{});
   else if(!enter&&document.fullscreenElement)document.exitFullscreen().catch(()=>{});
 }
@@ -2414,11 +2513,295 @@ function liveAgo(ms){
   if(s<5400)return Math.round(s/60)+' min';
   return (s/3600).toFixed(1)+' h';
 }
+/* ── simulator control: read the state, and send only what was clicked ── */
+async function simPoll(){
+  clearTimeout(SIM.timer);
+  if(!LV.on||!SERVED||SIM.unsupported)return;
+  const epoch=LV.epoch;
+  if(SIM.ctl)SIM.ctl.abort();
+  const ctl=SIM.ctl=new AbortController();
+  const timeout=setTimeout(()=>ctl.abort(),5000);
+  try{
+    const r=await liveFetch(liveUrl('api/simulator/status'),{signal:ctl.signal});
+    if(r.status===404||r.status===501){SIM.unsupported=true;SIM.doc=null;return;}
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const doc=await r.json();
+    if(epoch!==LV.epoch)return;
+    SIM.fails=0;simApply(doc);
+  }catch(e){
+    if(epoch!==LV.epoch)return;
+    SIM.fails++;
+  }finally{
+    clearTimeout(timeout);if(SIM.ctl===ctl)SIM.ctl=null;
+    if(epoch===LV.epoch&&LV.on&&!SIM.unsupported){
+      liveRender();
+      SIM.timer=setTimeout(simPoll,SIM.fails?liveBackoff(SIM.fails,SIM_STATUS_MS):SIM_STATUS_MS);
+    }
+  }
+}
+function simApply(doc){
+  const before=SIM.doc&&SIM.doc.simulator,sim=doc.simulator||{};
+  SIM.doc=doc;
+  if(SIM.starting&&(sim.process==='starting'||sim.process==='running'||sim.process==='failed'
+      ||performance.now()-SIM.startAt>15000))SIM.starting=false;      // the server has taken over
+  const cam=doc.camera;
+  if(cam){
+    if(SIM.pendingId&&cam.applied_id>=SIM.pendingId){SIM.pendingId=0;SIM.pendingSel=null;}
+    if(cam.notice&&cam.notice!==SIM.lastNotice){SIM.camNote=CAM_NOTICES[cam.notice]||'';}
+    SIM.lastNotice=cam.notice||null;
+  }else{SIM.pendingId=0;SIM.pendingSel=null;SIM.lastNotice=null;}
+  if(before&&before.session_id&&sim.session_id&&before.session_id!==sim.session_id){SIM.pendingId=0;SIM.pendingSel=null;SIM.camErr='';SIM.camNote='';}
+}
+/* The ONLY function in this view that sends a mutating request. */
+async function simPost(action,body){
+  SIM.posts++;
+  const headers={'Content-Type':'application/json'};
+  if(SIM.doc&&SIM.doc.csrf)headers['X-HARVEST-CSRF']=SIM.doc.csrf;
+  const r=await fetch(liveUrl('api/simulator/'+action),{method:'POST',headers,body:JSON.stringify(body),
+    cache:'no-store',credentials:'same-origin'});
+  let json={};try{json=await r.json();}catch(_){ }
+  return {status:r.status,json};
+}
+const simCan=a=>!!(SIM.doc&&Array.isArray(SIM.doc.actions)&&SIM.doc.actions.includes(a));
+async function simStart(){                       // click: Start simulation / Try again
+  if(SIM.starting||!simCan('start'))return;
+  SIM.starting=true;SIM.startAt=performance.now();SIM.startErr='';
+  liveRender();                                  // the button is disabled before the request leaves
+  try{
+    const {status,json}=await simPost('start',{});
+    if(status===202||status===200){if(json&&json.simulator)simApply(json);}
+    else{SIM.starting=false;SIM.startErr=(json.refusal&&json.refusal.message)||json.message||'The simulation could not be started.';}
+  }catch(e){SIM.starting=false;SIM.startErr='Could not reach the HARVEST server. Nothing was started.';}
+  liveRender();simPoll();
+}
+function simAskNewDay(show){SIM.confirmDay=!!show;liveRender();if(show){const b=lvEl('lv-day-yes');if(b)b.focus();}}
+async function simNewDay(){                      // click: confirmed "Run another farm day"
+  if(SIM.starting||!simCan('restart_day'))return;
+  SIM.confirmDay=false;SIM.starting=true;SIM.startAt=performance.now();SIM.startErr='';
+  liveRender();
+  try{
+    const {status,json}=await simPost('restart-day',{confirm:'new_farm_day'});
+    if(status===202||status===200){if(json&&json.simulator)simApply(json);}
+    else{SIM.starting=false;SIM.startErr=json.message||'The farm day could not be restarted.';}
+  }catch(e){SIM.starting=false;SIM.startErr='Could not reach the HARVEST server. Nothing was restarted.';}
+  liveRender();simPoll();livePollTasks();
+}
+async function simSignIn(ev){                    // submit: operator sign-in
+  ev.preventDefault();
+  const input=lvEl('lv-token'),msg=lvEl('lv-signin-msg'),token=input.value;
+  if(!token)return;
+  lvEl('lv-signin-btn').disabled=true;msg.textContent='Checking…';
+  try{
+    const {status,json}=await simPost('session',{token});
+    input.value='';
+    msg.textContent=status===200?'Signed in as operator.':(json.message||'Sign-in failed.');
+  }catch(e){msg.textContent='Could not reach the HARVEST server.';}
+  lvEl('lv-signin-btn').disabled=false;
+  simPoll();
+}
+
+/* ── camera: one shared view; every change is an explicit action ── */
+const CAM_NOTICES={target_gone:'The tractor or task being followed is no longer in the scene, so the view returned to the whole farm.',
+  stage_changed:'The farm scene was rebuilt, so the view returned to the whole farm.',
+  bad_target:'That tractor or task is not in the scene, so the view returned to the whole farm.'};
+const CAM_PRESET_LABEL={whole_farm:'Whole farm',charging_depot:'Charging depot',top_down:'Top down'};
+function camSend(op,sel){
+  const S=SIM.doc;
+  if(!S||!S.camera||!simCan('camera'))return;
+  if(sel)SIM.pendingSel=sel;
+  SIM.camErr='';SIM.camNote='';
+  SIM.pendingId=Math.max(SIM.pendingId,(S.camera.applied_id||0)+1);     // pending until acknowledged
+  liveRender();
+  simPost('camera',Object.assign({session_id:S.camera.session_id},op)).then(({status,json})=>{
+    if(status===202){SIM.pendingId=Math.max(SIM.pendingId,json.command_id||0);}
+    else{SIM.pendingId=0;SIM.pendingSel=null;SIM.camErr=json.message||'The camera did not accept that.';}
+  }).catch(()=>{SIM.pendingId=0;SIM.pendingSel=null;SIM.camErr='Could not reach the HARVEST server. The view was not changed.';})
+    .finally(()=>{liveRender();simPoll();});
+}
+function camPreset(preset,target){
+  clearTimeout(SIM.nudgeTimer);SIM.nudge=null;
+  camSend(target?{preset,target_id:target}:{preset},target?preset+':'+target:preset);
+}
+function camSelect(value){
+  const [preset,target]=String(value||'').split(':');
+  if(!preset)return;
+  camPreset(preset,target);
+}
+/* Rapid input (a held key, a drag, the wheel) is gathered for a moment and
+   sent as ONE bounded operation per kind. */
+function camNudge(kind,amount){
+  if(!simCan('camera'))return;
+  const n=SIM.nudge||(SIM.nudge={yaw:0,pitch:0,zoom:1});
+  if(kind==='zoom')n.zoom=Math.min(2,Math.max(0.5,n.zoom*amount));
+  else n[kind]=Math.min(kind==='yaw'?90:45,Math.max(kind==='yaw'?-90:-45,n[kind]+amount));
+  if(!SIM.nudgeTimer)SIM.nudgeTimer=setTimeout(camFlush,120);
+}
+function camFlush(){
+  SIM.nudgeTimer=null;
+  const n=SIM.nudge;SIM.nudge=null;
+  if(!n||!LV.on)return;
+  if(Math.abs(n.yaw)>=0.5)camSend({yaw:+n.yaw.toFixed(2)});
+  if(Math.abs(n.pitch)>=0.5)camSend({pitch:+n.pitch.toFixed(2)});
+  if(Math.abs(n.zoom-1)>=0.005)camSend({zoom:+n.zoom.toFixed(4)});
+}
+function camAppliedValue(cam){
+  const a=cam&&cam.applied;if(!a)return 'whole_farm';
+  return a.target_id?a.preset+':'+a.target_id:a.preset;
+}
+function camDescribe(cam){
+  const a=cam.applied||{},tasks=(LV.tasksDoc&&LV.tasksDoc.tasks)||[];
+  const stateWord=t=>{const k=LIVE_TASK_KEY.find(x=>x.state===t.state);return k?k.label.toLowerCase():t.state;};
+  let text;
+  if(a.preset==='follow_tractor'){
+    const t=tasks.find(x=>x.assigned_tractor===a.target_id&&(x.state==='assigned'||x.state==='active'));
+    text='Following '+a.target_id+(t?' · '+t.id+' '+t.name+' — '+stateWord(t)+(t.state==='active'?' '+(+t.progress_pct||0).toFixed(0)+'%':''):' · no task assigned');
+  }else if(a.preset==='task_zone'){
+    const t=tasks.find(x=>x.id===a.target_id);
+    text='Task zone '+a.target_id+(t?' · '+t.name+' — '+stateWord(t):'');
+  }else text=(CAM_PRESET_LABEL[a.preset]||'Whole farm')+(a.is_default?' · default view':'');
+  if(!a.is_default&&(a.yaw_deg||a.pitch_deg||a.zoom!==1))text+=' · adjusted';
+  return text;
+}
+function camRender(m){
+  const S=SIM.doc,cam=S&&S.camera,bar=lvEl('lv-cam'),shared=lvEl('lv-shared');
+  const show=!!cam&&(m.kind==='live'||m.kind==='fixture'||m.kind==='paused'||m.kind==='connecting'||m.kind==='stale');
+  bar.style.display=show?'flex':'none';
+  lvEl('lv-stage').classList.toggle('can-drag',show&&simCan('camera'));
+  const viewer=S&&S.control&&S.control.configured&&!S.can_control;
+  let note='';
+  if(show)note='Camera changes affect everyone watching: there is one farm camera, and every viewer sees it. Pause and fullscreen are yours alone.';
+  if(viewer)note=(show?note+' ':'')+'You are watching. An operator can start the simulation or change the shared view.';
+  shared.textContent=note;shared.style.display=note?'block':'none';
+  lvEl('lv-signin').style.display=(S&&S.sign_in_available)?'block':'none';
+  if(!show)return;
+  const can=simCan('camera'),caps=cam.capabilities||{},presets=caps.presets||[];
+  const details=cam.task_details||[];
+  const sig=JSON.stringify([presets,caps.tractors,details.map(t=>[t.id,t.state])]);
+  const select=lvEl('lv-cam-select');
+  if(sig!==SIM.optsSig&&document.activeElement!==select){
+    SIM.optsSig=sig;
+    const opt=(v,l,dis)=>`<option value="${lvEsc(v)}"${dis?' disabled':''}>${lvEsc(l)}</option>`;
+    let html=opt('whole_farm','Whole farm')
+      +opt('charging_depot',presets.includes('charging_depot')?'Charging depot':'Charging depot — no chargers in this scene',!presets.includes('charging_depot'))
+      +opt('top_down','Top down');
+    html+='<optgroup label="Follow tractor">'+((caps.tractors||[]).map(id=>opt('follow_tractor:'+id,'Follow '+id)).join('')||opt('','No tractors in the scene',true))+'</optgroup>';
+    html+='<optgroup label="Task zone">'+(details.length
+      ?details.map(t=>{const k=LIVE_TASK_KEY.find(x=>x.state===t.state);return opt('task_zone:'+t.id,t.id+' · '+(t.name||'task')+' — '+(k?k.label.toLowerCase():t.state));}).join('')
+      :opt('','No task locations available',true))+'</optgroup>';
+    select.innerHTML=html;
+  }
+  const pending=!!SIM.pendingId;
+  if(document.activeElement!==select||!pending){
+    const want=(pending&&SIM.pendingSel)||camAppliedValue(cam);
+    if(select.value!==want&&[...select.options].some(o=>o.value===want))select.value=want;
+  }
+  const why=can?'':'Only an operator can change the shared camera';
+  select.disabled=!can;select.title=why;
+  for(const id of ['lv-cam-reset','lv-cam-left','lv-cam-right','lv-cam-up','lv-cam-down','lv-cam-out','lv-cam-in']){
+    const b=lvEl(id);b.disabled=!can;b.title=can?(b.getAttribute('aria-label')||''):why;}
+  const state=lvEl('lv-cam-state');
+  state.classList.toggle('pending',pending);
+  state.textContent=pending?'Applying to the farm camera…':(SIM.camErr||SIM.camNote||camDescribe(cam));
+}
+/* keyboard, drag and wheel on the picture: all go through camNudge / camPreset */
+(function(){
+  const stage=lvEl('lv-stage');
+  stage.addEventListener('keydown',e=>{
+    if(!simCan('camera')||e.target!==stage||e.ctrlKey||e.metaKey||e.altKey)return;
+    const k=e.key;let hit=true;
+    if(k==='ArrowLeft')camNudge('yaw',-15);else if(k==='ArrowRight')camNudge('yaw',15);
+    else if(k==='ArrowUp')camNudge('pitch',10);else if(k==='ArrowDown')camNudge('pitch',-10);
+    else if(k==='+'||k==='=')camNudge('zoom',0.85);else if(k==='-'||k==='_')camNudge('zoom',1/0.85);
+    else if(k==='0'||k==='Home')camPreset('whole_farm');else hit=false;
+    if(hit)e.preventDefault();
+  });
+  let drag=null;
+  // A picture is draggable by default, and a native drag cancels the pointer.
+  stage.addEventListener('dragstart',e=>e.preventDefault());
+  stage.addEventListener('pointerdown',e=>{
+    if(!simCan('camera')||e.pointerType==='touch'||e.button!==0||e.target.closest('button'))return;
+    drag={x:e.clientX,y:e.clientY,id:e.pointerId};stage.classList.add('dragging');
+    try{stage.setPointerCapture(e.pointerId);}catch(_){ }
+  });
+  stage.addEventListener('pointermove',e=>{
+    if(!drag||e.pointerId!==drag.id)return;
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y,w=stage.clientWidth||800;
+    if(Math.abs(dx)>=4){camNudge('yaw',-dx/w*120);drag.x=e.clientX;}
+    if(Math.abs(dy)>=4){camNudge('pitch',-dy/w*90);drag.y=e.clientY;}
+  });
+  const end=e=>{if(drag&&e.pointerId===drag.id){drag=null;stage.classList.remove('dragging');}};
+  stage.addEventListener('pointerup',end);stage.addEventListener('pointercancel',end);
+  // The wheel zooms only while the picture has focus (or is fullscreen), so
+  // scrolling the page over it never moves the shared camera by accident.
+  stage.addEventListener('wheel',e=>{
+    if(!simCan('camera')||!(document.activeElement===stage||document.fullscreenElement))return;
+    e.preventDefault();camNudge('zoom',e.deltaY>0?1.08:1/1.08);
+  },{passive:false});
+})();
+function diagFocus(word){
+  switchView('diag');
+  let tries=0;
+  const look=()=>{
+    const card=[...document.querySelectorAll('#diag-services .diag-card')].find(c=>c.textContent.includes(word));
+    if(card){card.scrollIntoView({block:'center'});card.style.outline='2px solid var(--amber)';setTimeout(()=>{card.style.outline='';},6000);}
+    else if(++tries<20&&currentView==='diag')setTimeout(look,300);
+  };
+  look();
+}
+function simElapsed(s){s=Math.max(0,Math.round(s));return s<60?s+' s':Math.floor(s/60)+' min '+String(s%60).padStart(2,'0')+' s';}
+/* What the stopped / starting / failed simulator looks like.  null = not our
+   business here (a picture is arriving, or this launch has no control). */
+function simModel(p,A){
+  const S=SIM.doc;
+  if(!S||!S.control||!S.control.configured)return null;
+  const sim=S.simulator||{},can=S.can_control;
+  const viewerNote=can?'':'You are watching. An operator can start the simulation or change the shared view.';
+  if(SIM.starting&&sim.process!=='starting')return {kind:'sim-starting',pill:['starting','lv-wait'],example:true,
+    text:'Starting the simulation…',title:'Starting the farm simulation',
+    sub:'Request sent · '+simElapsed((performance.now()-SIM.startAt)/1000),
+    stages:[],actions:[['Starting…','',{primary:true,disabled:true,id:'lv-start'}]],note:'You can leave this tab open.'};
+  if(!S.control.reachable){
+    if(p.state==='live'||p.state==='stale')return null;        // the picture still plays; the toolbar is simply absent
+    return {kind:'ctl-down',pill:['control unavailable','lv-lost'],example:true,
+      text:'Simulation control is unavailable · reconnecting automatically',
+      title:'Simulation control is unavailable',
+      sub:(S.control.message||'The simulator controller cannot be reached.')+' Whether the simulation is running is not known. Reconnecting automatically.',
+      actions:[A.ops,A.diag],note:'Operations, ROI and Diagnostics keep working.'};
+  }
+  if(sim.process==='starting'){
+    const active=(sim.stages||[]).find(x=>x.state==='active');
+    return {kind:'sim-starting',pill:['starting','lv-wait'],example:true,
+      text:(sim.stage_label||'Starting')+' · '+simElapsed(sim.elapsed_s||0),
+      title:'Starting the farm simulation',
+      sub:(active?active.label:(sim.stage_label||'Starting'))+' · '+simElapsed(sim.elapsed_s||0)+' so far',
+      stages:sim.stages||[],actions:[],
+      note:'You can leave this tab open. The first start compiles graphics shaders and can take a few minutes.'};
+  }
+  if(sim.process==='stopped'){
+    return {kind:'sim-stopped',pill:['stopped','lv-off'],example:true,
+      text:'The simulation is stopped',title:'Start the farm simulation',
+      sub:can?'Isaac Sim starts on the HARVEST computer and a new farm day begins. Usually about a minute.'
+        :'The simulation is not running.',
+      actions:can?[['Start simulation','simStart()',{primary:true,id:'lv-start'}]]:[A.ops],
+      note:SIM.startErr||viewerNote};
+  }
+  if(sim.process==='failed'){
+    const retry=can&&sim.retryable!==false&&simCan('start');
+    return {kind:'sim-failed',pill:['not running','lv-lost'],example:true,
+      text:sim.message||'The simulation is not running',
+      title:sim.reason==='exited_unexpectedly'?'The simulation stopped':'The simulation did not start',
+      sub:(sim.message||'')+' '+(sim.next_action||''),
+      actions:(retry?[[sim.reason==='exited_unexpectedly'?'Start simulation':'Try again','simStart()',{primary:true,id:'lv-start'}]]:[]).concat([A.simdiag]),
+      note:SIM.startErr||viewerNote};
+  }
+  return null;        // running or external: the camera states below describe it
+}
 const LIVE_MODE_LABEL={isaac:'Isaac Sim — physical simulation','stand-in':'GPU-free stand-in · telemetry only',
   replay:'Recorded telemetry replay','test-fixture':'Test fixture — not Isaac Sim',none:'No simulator connected',unknown:'Unknown'};
 function liveModel(){
   const A={ops:['Go to Operations',"switchView('ops')"],rec:['See a recorded example','liveShowRecorded()'],
-    diag:['Open Diagnostics',"switchView('diag')"],retry:['Retry now','liveRetry()']};
+    diag:['Open Diagnostics',"switchView('diag')"],retry:['Retry now','liveRetry()'],
+    simdiag:['See the simulator in Diagnostics',"diagFocus('Isaac')"]};
   if(!SERVED)return {kind:'file',pill:['not available','lv-off'],text:'The live farm needs the HARVEST server.',
     title:'Open this dashboard from the HARVEST server to watch the farm.',
     sub:'This page was opened as a file, so it can run Operations against '+SRV_FALLBACK+' but cannot show the farm camera. Start the server and open its address instead.',actions:[A.ops]};
@@ -2438,6 +2821,8 @@ function liveModel(){
     sub:'Retrying automatically. The farm itself is not affected.',actions:[A.retry]};
   if(LV.paused&&LV.hasImage)return {kind:'paused',pill:['paused','lv-wait'],flag:'Paused · this view only',fixture,
     text:'Paused on this screen. The farm keeps running.',title:'',sub:'',actions:[]};
+  const sm=simModel(p,A);
+  if(sm)return sm;
   if(p.state==='live'){
     if(LV.paused)return {kind:'paused',pill:['paused','lv-wait'],text:'Paused on this screen. The farm keeps running.',
       title:'View paused.',sub:'The farm keeps running. Press Resume view to watch it again.',actions:[]};
@@ -2454,9 +2839,15 @@ function liveModel(){
       text:LV.streamRetries?('Playback interrupted · retrying ('+LV.streamRetries+' of '+LIVE_STREAM_MAX_RETRIES+')'):'Connecting to the farm camera…',
       title:'Connecting to the farm camera…',sub:'',actions:[]};
   }
-  if(p.state==='stale')return {kind:'stale',pill:['camera lost','lv-lost'],dim:true,flag:LV.hasImage?'Last frame · connection lost':'',fixture,
-    text:'Camera lost · last update '+liveAgo(p.age_ms)+' ago · retrying automatically',
-    title:'Camera lost.',sub:(p.message||'')+' Last update '+liveAgo(p.age_ms)+' ago. Retrying automatically.',actions:[A.retry,A.diag]};
+  if(p.state==='stale'){
+    // The simulator process is known to be running: the camera is reconnecting,
+    // and nothing here starts another process.
+    const S=SIM.doc,alive=S&&S.control&&S.control.reachable&&S.simulator&&S.simulator.process==='running';
+    const word=alive?'Camera reconnecting':'Camera lost';
+    return {kind:'stale',pill:[alive?'reconnecting':'camera lost',alive?'lv-wait':'lv-lost'],dim:true,flag:LV.hasImage?'Last frame · '+liveAgo(p.age_ms)+' old':'',fixture,
+      text:word+' · last frame '+liveAgo(p.age_ms)+' ago · retrying automatically',
+      title:word+'.',sub:(alive?'The simulator is still running. ':(p.message||'')+' ')+'Last frame '+liveAgo(p.age_ms)+' ago. Retrying automatically.',actions:[A.retry,A.diag]};
+  }
   if(p.state==='starting')return {kind:'starting',pill:['starting','lv-wait'],text:'Waiting for the first camera frame',
     title:'Waiting for the first camera frame.',sub:(p.message||'')+' This page will show the farm as soon as a frame arrives.',actions:[A.diag]};
   if(p.state==='disabled'||p.state==='error'){
@@ -2487,7 +2878,10 @@ function liveRender(tickOnly){
   if(!lvEl('live-main'))return;
   const m=liveModel(),doc=LV.doc,p=(doc&&doc.preview)||{};
   lvEl('lv-status').textContent=m.text;
-  if(tickOnly&&m.kind===LV.kind)return;          // only the age changed: touch nothing else
+  if(tickOnly&&m.kind===LV.kind){
+    if(m.kind==='sim-starting')lvEl('lv-empty-s').textContent=m.sub||'';   // elapsed time
+    return;                                      // only the age changed: touch nothing else
+  }
   const stage=lvEl('lv-stage');
   stage.classList.toggle('has-image',!!LV.hasImage);
   stage.classList.toggle('dim',!!m.dim);
@@ -2496,7 +2890,18 @@ function liveRender(tickOnly){
   lvEl('lv-fxflag').classList.toggle('show',!!m.fixture&&LV.hasImage);
   lvEl('lv-empty-t').textContent=m.title||'';
   lvEl('lv-empty-s').textContent=m.sub||'';
-  lvEl('lv-empty-a').innerHTML=(m.actions||[]).map(a=>`<button class="lv-btn" type="button" onclick="${a[1]}">${lvEsc(a[0])}</button>`).join('');
+  // No black rectangle: with no picture, an example image stands behind the
+  // card, always under its "EXAMPLE IMAGE" label.
+  const example=!LV.hasImage&&SERVED&&m.kind!=='loading';
+  stage.classList.toggle('example',example);
+  if(example&&!LV.exampleSet){LV.exampleSet=true;lvEl('lv-example').src=liveUrl(LIVE_EXAMPLE_STILL);}
+  lvEl('lv-exflag').classList.toggle('show',example);
+  lvEl('lv-stages').innerHTML=(m.stages||[]).map(x=>`<li class="${lvEsc(x.state)}"><span class="m" aria-hidden="true">${x.state==='done'?'✓':x.state==='active'?'●':'○'}</span><span>${lvEsc(x.label)}${x.state==='done'?'<span class="sr-only"> — done</span>':x.state==='active'?'<span class="sr-only"> — in progress</span>':''}</span></li>`).join('');
+  lvEl('lv-empty-n').textContent=m.note||'';
+  lvEl('lv-empty-a').innerHTML=(m.actions||[]).map(a=>{const o=a[2]||{};
+    return `<button class="${o.primary?'lv-primary':'lv-btn'}" type="button"${o.id?' id="'+o.id+'"':''}${o.disabled?' disabled':''} onclick="${a[1]}">${lvEsc(a[0])}</button>`;}).join('');
+  camRender(m);
+  simRenderDay();
   // controls: every disabled control says why
   const setBtn=(id,enabled,why)=>{const b=lvEl(id);b.disabled=!enabled;b.title=enabled?'':why;};
   const pause=lvEl('lv-pause');
@@ -2541,6 +2946,26 @@ function liveRender(tickOnly){
     LV.kind=m.kind;
     lvEl('lv-announce').textContent=(m.title||m.text||'').replace(/ · .*$/,'');   // state changes only
   }
+}
+
+/* "Farm day complete": only from the authoritative task state the server reports. */
+function simRenderDay(){
+  const box=lvEl('lv-day'),S=SIM.doc,t=S&&S.tasks;
+  const done=!!(t&&t.day_complete&&S.simulator&&(S.simulator.process==='running'||S.simulator.process==='external'));
+  box.classList.toggle('show',done);
+  if(!done){box.innerHTML='';return;}
+  const c=t.counts||{},sig=[c.completed,c.missed,SIM.confirmDay,simCan('restart_day'),SIM.starting].join('|');
+  if(box.dataset.sig===sig)return;
+  box.dataset.sig=sig;
+  let html=`<strong>Farm day complete</strong><div>Every task for this farm day is finished: ${c.completed||0} completed, ${c.missed||0} missed. The tractors are idle or charging, so a still picture is expected.</div>`;
+  if(simCan('restart_day')){
+    html+=SIM.confirmDay
+      ?`<div style="margin-top:8px">This stops the simulator, resets the farm's devices and task schedule, and starts a new farm day — for everyone watching. Operations results are not affected.</div>
+        <div class="lv-ctl"><button class="lv-btn on" type="button" id="lv-day-yes" onclick="simNewDay()">Yes, start a new farm day</button>
+        <button class="lv-btn" type="button" onclick="simAskNewDay(false)">Cancel</button></div>`
+      :`<div class="lv-ctl"><button class="lv-btn" type="button" id="lv-day-again" onclick="simAskNewDay(true)">Run another farm day</button></div>`;
+  }
+  box.innerHTML=html;
 }
 
 /* ── tasks and assignments: telemetry, refreshed on its own clock ── */
@@ -2605,11 +3030,13 @@ function liveRenderTasks(){
   }).join('');
   const chips=LIVE_TASK_KEY.map(k=>`<span class="lv-chip"><span class="lv-sw" style="background:${k.color};color:${(k.state==='completed'||k.state==='missed')?'#fff':'#111'}" aria-hidden="true">${k.symbol}</span>${counts[k.state]||0} ${k.label.toLowerCase()}</span>`).join('');
   const physical=d.execution==='physical';
-  const who=physical
+  const who=d.execution==='held'
+    ?'the farm day has not started — it begins when the simulation is started'
+    :physical
     ?(d.physical_source==='stub'?'the GPU-free stand-in simulator':d.physical_source==='isaac'?'Isaac Sim':'the simulator')+' reports each tractor\'s progress'
     :'no simulator is reporting, so tasks advance on HARVEST\'s own clock';
   body.innerHTML=`
-    <div style="color:var(--text2)">Farm time <strong style="font-family:var(--mono)">${lvEsc(liveHM(d.clock))}</strong>
+    <div style="color:var(--text2)">${d.execution==='held'?'Farm time <strong style="font-family:var(--mono)">not started</strong>':'Farm time <strong style="font-family:var(--mono)">'+lvEsc(liveHM(d.clock))+'</strong>'}
       <span class="lv-hint">on ${lvEsc(d.day||'')} · ${lvEsc(who)}</span></div>
     <div class="lv-chips">${chips}</div>
     <div style="overflow-x:auto"><table class="task-table"><thead><tr><th>Tractor</th><th>Assigned task</th><th>State</th><th>Deadline (farm time)</th></tr></thead>
@@ -2623,7 +3050,8 @@ function liveRenderTasks(){
     const upcoming=rows.filter(t=>t.state==='pending'&&t.earliest_start&&String(t.earliest_start)>clock)
       .sort((a,b)=>String(a.earliest_start)<String(b.earliest_start)?-1:1)[0];
     const waiting=rows.filter(t=>t.state==='pending'||t.state==='deferred').length;
-    if(!rows.length)note='No tasks are scheduled for this farm day, so the tractors are parked.';
+    if(d.execution==='held')note='The farm day has not started: its tasks are waiting for the simulation. Nothing is being consumed.';
+    else if(!rows.length)note='No tasks are scheduled for this farm day, so the tractors are parked.';
     else if(upcoming)note='The farm is idle right now: no task is assigned. The next task window opens at '+liveHM(upcoming.earliest_start)+' farm time ('+upcoming.name+').';
     else if(waiting)note='The farm is idle right now: '+waiting+' task(s) are waiting for a tractor to become available or charged.';
     else note='Nothing is assigned: today\'s tasks are finished ('+(counts.completed||0)+' completed, '+(counts.missed||0)+' missed). A still picture is expected.';
@@ -2870,6 +3298,15 @@ function xsBusy(run,ex){
 }
 
 renderExercises();
+/* Which view opens first: a deliberate link (#ops, #live, #roi, #diag) wins;
+   otherwise the server's choice (Live Farm when it offers Start simulation). */
+(function(){
+  const fromHash=()=>(location.hash||'').replace(/^#/,'');
+  const landing=((document.querySelector('meta[name="harvest-landing"]')||{}).content)||'ops';
+  const first=VIEWS.includes(fromHash())?fromHash():(SERVED&&VIEWS.includes(landing)?landing:'ops');
+  if(first!=='ops')switchView(first,true);
+  window.addEventListener('hashchange',()=>{const v=fromHash();if(VIEWS.includes(v)&&v!==currentView)switchView(v,true);});
+})();
 (function(){let hidden=false;try{hidden=localStorage.getItem('hguide')==='0';}catch(_){ }
   if(hidden)document.getElementById('guide').style.display='none';})();
 </script>

@@ -1,0 +1,221 @@
+"""The dashboard server's side of simulator control.  Standard library only.
+
+``SimulatorControl`` is what ``server.py`` holds: it knows whether control is
+configured for this launch, who is an operator, how to reach the host
+controller, and how to describe all of that in one status document.  It never
+starts anything by itself -- only ``start`` / ``restart_day`` / ``camera``,
+called from an authorised POST, send anything to the controller.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from harvest_integrations.visualization import camera as rig
+
+from . import access, client
+from .manager import CONTAINER_CONTROL_DIR, STAGES, TOKEN_NAME
+
+ENABLE_ENV = "HARVEST_SIMULATOR_CONTROL"
+BIND_ENV = "HARVEST_PUBLISHED_BIND"
+SCHEMA = "harvest-simulator/1"
+
+#: The order stages are shown in.  A stage is "done" only when a later one has
+#: been observed; nothing here is a timer or a percentage.
+STAGE_ORDER = ("checking", "launching", "kit_loading", "preparing",
+               "waiting_for_scene", "waiting_for_frames", "live")
+
+CONTROL_REASONS = {
+    "not_configured": "This launch has no browser control of the simulator.",
+    "no_socket": "The simulator controller on the host is not running.",
+    "not_listening": "The simulator controller on the host is not running.",
+    "not_permitted": "The dashboard is not allowed to reach the simulator controller.",
+    "timeout": "The simulator controller on the host did not answer.",
+    "socket_error": "The simulator controller on the host cannot be reached.",
+    "bad_reply": "The simulator controller on the host gave an unusable answer.",
+}
+
+
+def enabled_from_env() -> bool:
+    return os.environ.get(ENABLE_ENV, "").strip() == "1"
+
+
+class SimulatorControl:
+    def __init__(self, *, configured: bool, control_dir: Optional[Path] = None,
+                 operator_access: Optional[access.OperatorAccess] = None,
+                 requester: Optional[Callable[..., Dict[str, Any]]] = None) -> None:
+        self.configured = configured
+        self.control_dir = Path(control_dir) if control_dir else None
+        self.access = operator_access or access.OperatorAccess()
+        self._request = requester or self._socket_request
+        self._lock = threading.Lock()
+        self._cached: Optional[Dict[str, Any]] = None
+        self._cached_at = 0.0
+        self._last_day_token: Optional[str] = None
+
+    @classmethod
+    def from_env(cls) -> "SimulatorControl":
+        configured = enabled_from_env()
+        in_container = os.path.exists("/.dockerenv")
+        directory = None
+        if configured:
+            directory = Path(os.environ.get("HARVEST_CONTROL_DIR")
+                             or (CONTAINER_CONTROL_DIR if in_container
+                                 else client.socket_path().parent))
+        token = None
+        if directory is not None:
+            try:
+                token = (directory / TOKEN_NAME).read_text(encoding="ascii").strip()
+            except (OSError, UnicodeDecodeError):
+                token = None
+        return cls(configured=configured, control_dir=directory,
+                   operator_access=access.OperatorAccess(
+                       published_bind=os.environ.get(BIND_ENV),
+                       in_container=in_container,
+                       gateway=access.container_gateway() if in_container else None,
+                       operator_token=token))
+
+    # ---------------------------------------------------------- controller --
+    def _socket_request(self, operation: str, payload: Optional[Dict[str, Any]] = None,
+                        timeout: float = 3.0) -> Dict[str, Any]:
+        return client.request(operation, payload,
+                              path=self.control_dir / client.SOCKET_NAME
+                              if self.control_dir else None, timeout=timeout)
+
+    def controller_status(self, max_age_s: float = 0.4) -> Dict[str, Any]:
+        """``{"reachable": bool, "reason": ..., "status": {...}|None}``.
+
+        An unreachable controller yields NO simulator state at all: unknown is
+        never reported as stopped.
+        """
+        if not self.configured:
+            return {"reachable": False, "reason": "not_configured", "status": None}
+        with self._lock:
+            if self._cached is not None and time.monotonic() - self._cached_at < max_age_s:
+                return self._cached
+        try:
+            reply = self._request("status")
+            if not reply.get("ok") or not isinstance(reply.get("status"), dict):
+                raise client.ControllerUnavailable(
+                    "not_permitted" if reply.get("reason") == "not_permitted"
+                    else "bad_reply")
+            result = {"reachable": True, "reason": None, "status": reply["status"]}
+            status = reply["status"]
+            if not status.get("day_ready"):
+                self._last_day_token = None
+            elif status.get("managed"):
+                self._last_day_token = f"launch:{status.get('launch_id')}"
+            else:
+                self._last_day_token = f"external:{status.get('session_id')}"
+        except client.ControllerUnavailable as exc:
+            result = {"reachable": False, "reason": exc.reason, "status": None}
+        with self._lock:
+            self._cached, self._cached_at = result, time.monotonic()
+        return result
+
+    def day_ready(self) -> Optional[str]:
+        """For the task layer: the identity of the simulator launch whose farm
+        day may run, or None.  Keeps its last known answer while the controller
+        cannot be asked (unknown is not "stopped")."""
+        self.controller_status(max_age_s=0.8)
+        return self._last_day_token
+
+    def _forget(self) -> None:
+        with self._lock:
+            self._cached = None
+
+    # -------------------------------------------------------------- status --
+    def document(self, headers: Any, peer: str, *,
+                 preview: Optional[Dict[str, Any]] = None,
+                 tasks: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        role = self.access.role(headers, peer) if self.configured else access.ROLE_VIEWER
+        operator = role != access.ROLE_VIEWER
+        controller = self.controller_status()
+        status = controller["status"]
+        now = time.time()
+
+        simulator: Dict[str, Any] = {
+            "process": "unknown", "managed": False, "stage": None, "stage_label": None,
+            "stages": [], "elapsed_s": None, "session_id": None, "launch_id": None,
+            "reason": None, "message": None, "next_action": None, "retryable": None,
+        }
+        camera = None
+        if status is not None:
+            for key in ("process", "managed", "stage", "stage_label", "session_id",
+                        "launch_id", "reason", "message", "next_action", "retryable"):
+                simulator[key] = status.get(key)
+            started = status.get("started_unix") or status.get("stage_since_unix")
+            if started and simulator["process"] in ("starting", "running"):
+                simulator["elapsed_s"] = max(0, int(now - float(started)))
+            if simulator["process"] == "starting" and simulator["stage"] in STAGE_ORDER:
+                reached = STAGE_ORDER.index(simulator["stage"])
+                simulator["stages"] = [
+                    {"id": name, "label": STAGES[name],
+                     "state": ("done" if index < reached
+                               else "active" if index == reached else "waiting")}
+                    for index, name in enumerate(STAGE_ORDER[:-1])]
+            camera = status.get("camera")
+            if camera and tasks:
+                known = set((camera.get("capabilities") or {}).get("tasks") or [])
+                camera["task_details"] = [
+                    {"id": row["id"], "name": row.get("name"), "state": row.get("state")}
+                    for row in tasks.get("tasks", []) if row.get("id") in known][:64]
+
+        actions: List[str] = []
+        process = simulator["process"]
+        if operator and controller["reachable"]:
+            if process in ("stopped", "failed"):
+                actions.append("start")
+            if camera and process == "running" and simulator["managed"]:
+                actions.append("camera")
+            if (process == "running" and simulator["managed"]
+                    and status.get("can_reset_day")):
+                actions.append("restart_day")
+
+        return {
+            "schema": SCHEMA,
+            "server_time_unix": round(now, 3),
+            "control": {
+                "configured": self.configured,
+                "reachable": controller["reachable"],
+                "reason": controller["reason"],
+                "message": CONTROL_REASONS.get(controller["reason"] or ""),
+            },
+            "role": role,
+            "can_control": operator,
+            "sign_in_available": (self.configured and not operator
+                                  and self.access.sign_in_available),
+            "csrf": self.access.csrf_token(headers, peer) if operator else None,
+            "actions": actions,
+            "simulator": simulator,
+            "camera": camera,
+            "tasks": None if not tasks else {
+                "held": bool(tasks.get("held")),
+                "day_complete": bool(tasks.get("day_complete")),
+                "day_serial": tasks.get("day_serial"),
+                "execution": tasks.get("execution"),
+                "counts": tasks.get("counts"),
+            },
+            "preview": preview,
+        }
+
+    # ------------------------------------------------------------- actions --
+    def start(self, restart: bool = False) -> Dict[str, Any]:
+        """Ask the controller to launch.  Returns its reply, or raises
+        ``ControllerUnavailable``."""
+        reply = self._request("start", {"restart": True} if restart else {},
+                              timeout=5.0)
+        self._forget()
+        return reply
+
+    def camera(self, operation: Dict[str, Any]) -> Dict[str, Any]:
+        reply = self._request("camera", operation, timeout=3.0)
+        self._forget()
+        return reply
+
+
+__all__ = ["BIND_ENV", "CONTROL_REASONS", "ENABLE_ENV", "SCHEMA", "STAGE_ORDER",
+           "SimulatorControl", "enabled_from_env"]

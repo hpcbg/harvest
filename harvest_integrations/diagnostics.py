@@ -512,6 +512,9 @@ def _tasks_row(service: Any) -> tuple[str, str, str, Dict[str, Any]]:
     if execution == "physical":
         facts.append(f"execution: physical, reported by "
                      f"{document.get('physical_source') or 'the simulator'}")
+    elif execution == "held":
+        facts.append("execution: waiting - the farm day starts when the "
+                     "simulator is started from Live Farm")
     else:
         facts.append("execution: HARVEST's clock (no simulator reporting "
                      "physical progress)")

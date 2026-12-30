@@ -67,10 +67,41 @@ class TestViewerRules(unittest.TestCase):
         self.assertEqual(ours, ["http://localhost:8765"], ours)
         self.assertIn("const SRV = SERVED ? new URL('.', location.href)", OURS)
 
-    def test_live_view_code_only_reads(self):
+    @staticmethod
+    def _function(source, name):
+        """The text of one top-level ``function name(...) {...}``."""
+        start = re.search(r"^(?:async )?function %s\(" % re.escape(name), source, re.M).start()
+        end = re.search(r"^}\n", source[start:], re.M).end()
+        return source[start:start + end]
+
+    def test_live_view_writes_only_through_one_function(self):
         live = OURS.split("Live Farm view — the running simulator's own camera", 1)[1]
         live = live.split("Operations: the Start-here guide", 1)[0]
-        self.assertNotRegex(live, r"method\s*:")
+        code = re.sub(r"/\*.*?\*/", "", live, flags=re.S)
+        # Exactly one place can send a mutating request, and only to the
+        # simulator-control routes.
+        self.assertEqual(len(re.findall(r"method\s*:", code)), 1)
+        post = self._function(code, "simPost")
+        self.assertIn("method:'POST'", post)
+        self.assertIn("liveUrl('api/simulator/'+action)", post)
+        self.assertIn("X-HARVEST-CSRF", post)
+        self.assertEqual(sorted(set(re.findall(r"simPost\('([a-z-]+)'", code))),
+                         ["camera", "restart-day", "session", "start"])
+        # Nothing that runs by itself -- opening, polling, rendering, leaving,
+        # timers -- can reach it.  Only handlers of explicit user actions do.
+        senders = ("simPost(", "simStart(", "simNewDay(", "simSignIn(", "camSend(",
+                   "camPreset(", "camSelect(", "camNudge(", "camFlush(")
+        passive = ("startLiveFarm", "stopLiveFarm", "liveSuspend", "liveResume",
+                   "livePollStatus", "livePollTasks", "liveApply", "liveTick", "liveRetry",
+                   "liveStartStream", "liveStartSnapshots", "simPoll", "simApply",
+                   "liveRender", "liveRenderTasks", "camRender", "simRenderDay",
+                   "liveTogglePause", "liveSnapshot", "liveFullscreen", "switchView")
+        for name in passive:
+            body = self._function(OURS, name)
+            body = body.split("{", 1)[1]
+            for sender in senders:
+                self.assertNotIn(sender, re.sub(r'onclick="[^"]*"', "", body),
+                                 f"{name} must not send a command")
         self.assertNotIn("/simulate", live)
         self.assertNotIn("diagnostics/demo", live)
         for helper in ("markRoiStale", "markRoiReady", "upd(", "runSim"):

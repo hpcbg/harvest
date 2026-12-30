@@ -38,7 +38,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from harvest_control.interface import Command, FleetSnapshot
 
@@ -74,10 +74,31 @@ class LiveTaskService:
     """HARVEST's live task layer.  Thread-safe; ticks on its own thread."""
 
     def __init__(self, raw_cfg: Dict[str, Any], runtime: Any,
-                 *, tick_period_s: float = 1.0):
+                 *, tick_period_s: float = 1.0,
+                 require_simulator: bool = False,
+                 simulator_ready: Optional[Callable[[], Optional[str]]] = None):
         import main                                            # noqa: PLC0415
 
         self._runtime = runtime
+        #: THE MISSION WAITS FOR THE SIMULATOR (set by the dashboard launch that
+        #: offers "Start simulation").  While no simulator is reporting, the
+        #: farm day does not advance at all: no task is assigned, progressed,
+        #: completed or allowed to expire, and the task clock stands still.
+        #: Without it (every other launch mode) the day runs on HARVEST's own
+        #: clock when no simulator is attached, exactly as before.
+        self.require_simulator = bool(require_simulator)
+        #: Optional second condition for leaving the hold: a callable that
+        #: returns the identity of the simulator launch whose farm day is ready
+        #: (see control.manager "preparing"), or None while there is none.  A
+        #: NEW identity is a new farm day: the schedule restarts with it, so a
+        #: restarted simulator never inherits a half-finished mission.
+        self._simulator_ready = simulator_ready
+        self._day_token: Optional[str] = None
+        self._settle_token: Optional[str] = None
+        self._settle: List[float] = []
+        self._settle_since = 0.0
+        self._held = self.require_simulator
+        self._day_serial = 0
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._raw = raw_cfg
@@ -189,10 +210,48 @@ class LiveTaskService:
         self._roll_day()
 
     def _roll_day(self) -> None:
-        import main                                            # noqa: PLC0415
-
         self._day = self._day + timedelta(days=1)
         self._days_rolled += 1
+        self._load_day()
+
+    def begin_day(self) -> List[Command]:
+        """Start the CURRENT farm day again from its first minute.
+
+        For "Start simulation" and "Run another farm day": the simulator and the
+        device simulator are being restarted, and the schedule must restart with
+        them -- a process restart alone does not reset a mission.  The day's
+        tasks are regenerated through the same authoritative path as at startup,
+        every assignment is released (the returned commands tell the fleet so),
+        earlier simulator reports are forgotten, and with ``require_simulator``
+        the day then waits, clock stopped, for the new simulator to report.
+        """
+        with self._lock:
+            self._load_day()
+            self._day_serial += 1
+            self._physical, self._physical_ts, self._physical_kind = {}, 0.0, ""
+            self._now_min = float(self.config.start_time.hour * 60
+                                  + self.config.start_time.minute)
+            self._prev_clock_min = None
+            self._held = self.require_simulator
+            commands = self._assignment_commands()
+        if commands:
+            try:
+                self._runtime.submit(commands)
+            except Exception as exc:                           # noqa: BLE001
+                self._last_error = f"{type(exc).__name__}: {exc}"
+        return commands
+
+    def _gate_token(self) -> Optional[str]:
+        if self._simulator_ready is None:
+            return "simulator"
+        try:
+            return self._simulator_ready() or None
+        except Exception:                                      # noqa: BLE001
+            return None
+
+    def _load_day(self) -> None:
+        import main                                            # noqa: PLC0415
+
         self._pending_roll = False
         raw = {**self._raw}
         simulation = {**(raw.get("simulation") or {})}
@@ -234,6 +293,43 @@ class LiveTaskService:
         snapshot = self._runtime.snapshot()
         with self._lock:
             self._ticks += 1
+            if self.require_simulator:
+                token = self._gate_token()
+                if not (self._fresh_physical() and token):
+                    # Held: observe the fleet, change nothing, keep the clock still.
+                    self._held = True
+                    self._prev_clock_min = None
+                    self._sync_from_fleet(snapshot)
+                    return
+                if token != self._day_token:
+                    # A new launch.  Its farm clock has just been restarted, and
+                    # the device layer may still be handing out the reading from
+                    # before (a reconnecting client repeats its last value).
+                    # Acting on that would expire tasks against yesterday's
+                    # clock and then "roll the day" when the real one appears
+                    # -- measured: the first live start did exactly that.  So
+                    # wait until the clock is seen RUNNING: three consecutive
+                    # readings that advance (or twenty seconds, for a clock
+                    # that is deliberately slow).
+                    clock = float(snapshot.grid.clock_min)
+                    if self._settle_token != token:
+                        self._settle_token, self._settle = token, []
+                        self._settle_since = time.time()
+                    if self._settle and clock < self._settle[-1]:
+                        self._settle = []
+                    if not self._settle or clock > self._settle[-1]:
+                        self._settle.append(clock)
+                    if len(self._settle) < 4 and time.time() - self._settle_since < 20.0:
+                        self._held = True
+                        self._prev_clock_min = None
+                        self._sync_from_fleet(snapshot)
+                        return
+                    self._day_token = token
+                    self._settle_token, self._settle = None, []
+                    self._load_day()
+                    self._day_serial += 1
+                    self._prev_clock_min = None
+            self._held = False
             self._now_min = float(snapshot.grid.clock_min)
             self._maybe_roll_day()
             now = self._now()
@@ -494,7 +590,16 @@ class LiveTaskService:
                 "clock": now.isoformat(sep=" "),
                 "clock_min": round(self._now_min, 1),
                 # Which layer is actually driving execution, stated plainly.
-                "execution": ("physical" if physical_fresh else "clock"),
+                "execution": ("held" if self._held
+                              else "physical" if physical_fresh else "clock"),
+                # True while the farm day is waiting for a simulator: nothing
+                # is being assigned, progressed or allowed to expire.
+                "held": bool(self._held),
+                "requires_simulator": self.require_simulator,
+                "day_serial": self._day_serial,
+                # Every task is finished or missed -- from task state alone.
+                "day_complete": bool(rows) and not self._held and all(
+                    row["state"] in ("completed", "missed") for row in rows),
                 "physical_source": self._physical_kind if physical_fresh else None,
                 "scheduler": "main.Scheduler (HARVEST)",
                 "day": self._day.date().isoformat(),

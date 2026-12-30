@@ -135,17 +135,23 @@ adapted from WISEPACK):
 ### One-command startup
 
 ```bash
-./run_harvest_dashboard.sh [mode]
+./run_harvest_dashboard.sh
 ```
+
+That is the whole startup: open the URL it prints and click **Start simulation** on
+the Live Farm tab when you want the simulator.  The explicit modes below remain for
+automation and compatibility (`./run_harvest_dashboard.sh <mode>`); nothing in the
+dashboard or the onboarding needs them.
 
 | Mode | What runs | Fleet backend |
 |---|---|---|
+| `dashboard` *(default)* | Dashboard, farm-device simulator, Orion-LD/MongoDB/NGSI-LD sync, the host-network fleet & Isaac bridges, and the **host controller** — with Isaac Sim left **stopped** until Start simulation is clicked. Published on `127.0.0.1` only | `devices` |
 | `lite` | `server.py` on the host, no Docker (original behaviour) | lazy `sim` |
 | `core` | Dashboard/API container only | `sim` |
 | `devices` | + farm-device simulator (real Modbus TCP + OPC-UA on the wire) | `devices` |
-| `fiware` *(default)* | + Orion-LD, MongoDB, NGSI-LD sync daemon | `devices` |
+| `fiware` | + Orion-LD, MongoDB, NGSI-LD sync daemon (the default before `dashboard` existed) | `devices` |
 | `full` | + ROS 2 fleet bridge (`ros:jazzy`, DDS stays in-container) | `devices` |
-| `isaac` | fiware + fleet & Isaac bridges on the **host network**, plus real Isaac Sim started on the host (`HARVEST_ISAAC_AUTOSTART=0` to start it yourself with `./scripts/run_isaac_sim.sh`) | `devices` |
+| `isaac` | the `dashboard` services with real Isaac Sim started at once through the same controller, published on all interfaces as before (`HARVEST_ISAAC_AUTOSTART=0` leaves it stopped) | `devices` |
 | `isaac-demo` | isaac + a GPU-free simulator stand-in — the full HARVEST→ROS 2→simulator loop with no Isaac install | `devices` |
 | `replay --file <csv> [--speed N] [--stack <mode>]` | **Real ZETRABOT telemetry** replayed on its original timestamps (see [telemetry.md](telemetry.md)); `lite` unless `--stack` names a mode above | as per stack |
 
@@ -248,6 +254,81 @@ The bridge (`ros2_ws/src/harvest_ros`) needs only `rclpy` + `std_msgs` and
 talks to HARVEST over HTTP, so the coupling is one-way and fully
 containerised — plain `ros:jazzy-ros-base`, no Vulcanexus requirement.
 
+### Simulator control
+
+The dashboard runs in a container; Isaac Sim runs on the GPU host.  Start
+simulation and the camera controls cross that boundary on one narrow path:
+
+```text
+browser ──HTTPS/HTTP──► server.py (container)                 host
+  click                  authorises: operator? same origin?    ┌──────────────────────────────┐
+                         JSON? CSRF token? size? rate?         │ harvest_integrations.control │
+                              │ four fixed operations          │  controller (your user,      │
+                              └── Unix socket ─────────────────►  no privileges)              │
+                                  /run/harvest-control (ro)    │    │ fixed argv + env,       │
+                                                               │    ▼ own process group      │
+ /run/harvest-preview (ro) ◄── frames ─────────────────────────│  scripts/run_isaac_sim.sh   │
+                                                               └──────────────────────────────┘
+```
+
+* **The controller** (`python3 -m harvest_integrations.control serve`, standard library
+  only) is started by the launcher *before* Compose, as you.  It listens on a Unix
+  socket in a `0700` directory (`/tmp/harvest-control-<uid>`, `HARVEST_CONTROL_DIR`)
+  that is bind-mounted, read-only, into the `harvest` service and nowhere else — the
+  directory rather than the socket file, so a restarted controller's new socket is
+  visible without recreating the container.  Every connection's peer credentials are
+  checked (your uid, or root, which is what the container process is).  There is no
+  Docker socket, no privileged container, no extra listening port and no shell.
+* **Four operations**: `status`, `start`, `stop`, `camera`.  The simulator's command
+  line and environment are fixed when the controller starts; a request carries none.
+* **One owner.**  The launcher's `isaac`, `isaac-stop` and `isaac-restart` and the
+  browser's button all call the same `SimulatorManager` under one interprocess lock
+  (`flock`), and identify the simulator by pid **and** kernel start time.  Racing
+  clicks, a click racing a launcher call and retried requests converge on one
+  simulator; a recycled pid, another project's Isaac Sim or a simulator you started by
+  hand is never signalled.  A simulator the controller did not start is shown
+  ("external") and attached to, not owned.
+* **Startup stages are evidence, not a timer**: the launch thread is in preflight
+  (`checking`), the process is being spawned (`launching`), it is alive with no
+  heartbeat (`kit_loading`), its heartbeat appeared and the farm day is being reset
+  (`preparing`), the producer says `waiting_for_scene` / `waiting_for_first_frame`,
+  frames are published (`live`).  A failure carries a fixed reason
+  (`isaac_not_installed`, `no_gpu`, `port_in_use`, `bad_settings`,
+  `prepare_failed`, `exited_during_startup`, `exited_unexpectedly`, …) with its next
+  action; raw log text never reaches a browser.
+* **The farm day waits.**  With control configured, `LiveTaskService` holds the day
+  while no simulator reports: nothing is assigned, progressed or allowed to expire, and
+  its clock stands still.  A launch restarts the device simulator (which owns the farm
+  clock and batteries) once Kit has loaded — not before, so shader compilation does not
+  burn farm hours — and the schedule is regenerated for each new launch.  "Run another
+  farm day" is exactly that, after confirmation.  A process restart alone is never
+  assumed to have reset the mission.
+* **Camera commands** are validated three times (server, controller, simulation
+  thread) with the same pure code (`harvest_integrations/visualization/camera.py`),
+  folded into a single pending command — a queue of one holding the latest preset and
+  the *total* orbit / tilt / zoom since it, so rapid input can neither grow a queue nor
+  be applied twice — and applied by the simulation thread to
+  `/World/HarvestFieldCamera`, the one camera whose frames are encoded.  The applied
+  state comes back in `GET /api/simulator/status`; a command for an earlier simulator
+  session is refused as stale.
+
+**Who is an operator.**  The all-interface port and the same-origin checks say where a
+request came from, not who sent it, so authorisation is decided at the server:
+
+| launch | watching | starting / camera |
+|---|---|---|
+| default (`HARVEST_BIND_ADDRESS=127.0.0.1`) | anyone who can open the page — that is, users of this computer (or of an SSH tunnel to it) | the same people: a *local operator* is a request that arrived through the loopback port mapping (peer = the container's gateway, as Docker's NAT presents it), with a loopback `Host` (defeats DNS rebinding) and **no** forwarding header |
+| published (`HARVEST_BIND_ADDRESS=0.0.0.0`, or the legacy `isaac` mode) | anyone who can reach the port | only after *Operator sign-in* with the token in `$HARVEST_CONTROL_DIR/operator.token` (created `0600`, never printed or logged); the browser then holds an `HttpOnly`, `SameSite=Strict` session cookie |
+
+A client-supplied `Host` or `X-Forwarded-For` never grants anything: forwarding
+headers only ever *remove* local-operator status.  Every mutation must also come from
+the dashboard's own origin (`Origin` required), be `application/json`, carry the CSRF
+token from the status document (bound to the session), fit in 1 KiB and pass a rate
+limit; `OPTIONS` on these routes grants nothing.  The bridges' own `POST`s
+(`/api/tasks/progress`, `/api/integrations/status`) and the read-only picture routes
+are unchanged.  With rootless Docker or user-namespace remapping the container's root
+cannot open the `0700` directory; the page then reports that control is unavailable.
+
 ### Isaac Sim (optional physical/3D layer)
 
 NVIDIA Isaac Sim can act as an optional physical simulation layer for
@@ -265,9 +346,9 @@ HARVEST agents / scheduler → FleetInterface/DeviceIO → ROS 2 → Isaac bridg
 ```bash
 ./run_harvest_dashboard.sh isaac-demo   # whole loop, no GPU/Isaac needed
 
-# Real Isaac Sim 6.0.1, watched in any browser — stack, bridges and simulator:
-./run_harvest_dashboard.sh isaac
-# then open http://localhost:8765 and choose the Live Farm tab
+# Real Isaac Sim 6.0.1, started and watched in any browser:
+./run_harvest_dashboard.sh
+# then open http://localhost:8765 and click Start simulation on the Live Farm tab
 
 # The same, additionally served over NVIDIA's native WebRTC stream (optional):
 HARVEST_ISAAC_VIEW_MODE=webrtc HARVEST_ISAAC_STREAMING=1 \
@@ -315,7 +396,7 @@ The Isaac bridge pushes its state to `POST /api/integrations/status`
 vision and manipulation are deliberately out of scope.
 
 **Browser view (Live Farm).**  The simulator's farm camera is relayed to the
-dashboard as a view-only MJPEG preview: Isaac encodes each frame once and
+dashboard as an MJPEG preview over read-only routes: Isaac encodes each frame once and
 replaces a file in a private directory (`HARVEST_ISAAC_PREVIEW_DIR`, default
 `/dev/shm/harvest-preview-<uid>`), mounted read-only into the `harvest`
 container at `/run/harvest-preview`.  Three GET-only, same-origin routes serve

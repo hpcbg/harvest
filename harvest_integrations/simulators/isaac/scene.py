@@ -456,7 +456,11 @@ class HarvestWorld:
         eye, target = spectator_view(points)
         self.camera = {"path": streaming.SPECTATOR_CAMERA,
                        "eye": [round(v, 2) for v in eye],
-                       "target": [round(v, 2) for v in target]}
+                       "target": [round(v, 2) for v in target],
+                       # Unrounded, for the camera rig: "Reset view" must
+                       # reproduce this pose exactly, not to two decimals.
+                       "eye_exact": tuple(float(v) for v in eye),
+                       "target_exact": tuple(float(v) for v in target)}
 
         camera = UsdGeom.Camera.Define(stage, streaming.SPECTATOR_CAMERA)
         camera.CreateFocalLengthAttr(CAMERA_FOCAL_MM)

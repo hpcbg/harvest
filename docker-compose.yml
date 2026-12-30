@@ -44,6 +44,14 @@ services:
       # Isaac (mkdir -m 700 /dev/shm/harvest-preview-$(id -u)) -- a source
       # Docker has to create is root-owned and Isaac could not write to it.
       - ${HARVEST_ISAAC_PREVIEW_DIR:-/dev/shm/harvest-preview-1000}:/run/harvest-preview:ro
+      # Simulator control (Start simulation, camera): the private directory
+      # holding the host controller's Unix socket, mounted into THIS service
+      # only and read-only (connecting to a socket needs no write access to
+      # the mount).  The directory, not the socket file, so a controller that
+      # is restarted -- and recreates its socket -- is visible without
+      # recreating this container.  No Docker socket, no extra port, no
+      # privileges.  ./run_harvest_dashboard.sh creates it (0700, yours).
+      - ${HARVEST_CONTROL_DIR:-/tmp/harvest-control-1000}:/run/harvest-control:ro
     environment:
       HARVEST_HOST: 0.0.0.0
       HARVEST_NO_BROWSER: "1"
@@ -52,6 +60,12 @@ services:
       HARVEST_PREVIEW_RELAY: ${HARVEST_PREVIEW_RELAY:-1}
       HARVEST_PREVIEW_MAX_VIEWERS: ${HARVEST_PREVIEW_MAX_VIEWERS:-8}
       HARVEST_PREVIEW_ALLOWED_ORIGINS: ${HARVEST_PREVIEW_ALLOWED_ORIGINS:-}
+      # Simulator control: on only when the launcher started a controller.
+      # HARVEST_PUBLISHED_BIND is the same variable as the port mapping below,
+      # so the server knows whether it is reachable from this computer only.
+      HARVEST_SIMULATOR_CONTROL: ${HARVEST_SIMULATOR_CONTROL:-0}
+      HARVEST_CONTROL_DIR: /run/harvest-control
+      HARVEST_PUBLISHED_BIND: ${HARVEST_BIND_ADDRESS:-0.0.0.0}
       HARVEST_FLEET_BACKEND: ${HARVEST_FLEET_BACKEND:-sim}
       # Optional scenario profile merged over config.yaml (unset = default
       # farm); e.g. examples/isaac_fast_demo.yaml.  farm-sim gets the same one.
@@ -71,7 +85,7 @@ services:
       ORION_URL: http://orion:1026
       HARVEST_MONGO_HOST: mongodb:27017
     ports:
-      - "${HARVEST_PORT:-8765}:8765"
+      - "${HARVEST_BIND_ADDRESS:-0.0.0.0}:${HARVEST_PORT:-8765}:8765"
     healthcheck:
       test: ["CMD", "python", "-c",
              "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=3)"]

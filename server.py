@@ -76,6 +76,33 @@ try:
 except ImportError:
     _PREVIEW_AVAILABLE = False
 
+# ── Simulator control (Start simulation, camera) ─────────────────────────────
+# Configured only by the launcher (HARVEST_SIMULATOR_CONTROL=1).  The server
+# never starts anything by itself: a request reaches the host controller only
+# from an authorised POST below.  Pure stdlib, no Isaac import.
+try:
+    from harvest_integrations.control import access as control_access
+    from harvest_integrations.control import client as control_client
+    from harvest_integrations.control import service as control_service
+    from harvest_integrations.visualization import camera as camera_rig
+    _CONTROL_AVAILABLE = True
+except ImportError:
+    _CONTROL_AVAILABLE = False
+
+_CONTROL = None
+_CONTROL_LOCK = threading.Lock()
+
+
+def _get_control():
+    global _CONTROL
+    if not _CONTROL_AVAILABLE:
+        return None
+    with _CONTROL_LOCK:
+        if _CONTROL is None:
+            _CONTROL = control_service.SimulatorControl.from_env()
+        return _CONTROL
+
+
 _PREVIEW = None
 _PREVIEW_LOCK = threading.Lock()
 _PREVIEW_BOUNDARY = "harvestframe"
@@ -247,7 +274,15 @@ def _get_task_service():
             try:
                 from harvest_integrations.tasks import LiveTaskService
                 cfg = load_yaml_with_local(CONFIG_FILE)
-                _TASK_SERVICE = LiveTaskService(cfg, runtime)
+                control = _get_control()
+                if control is not None and control.configured:
+                    # This launch offers "Start simulation": the farm day waits
+                    # for the simulator instead of running on the clock.
+                    _TASK_SERVICE = LiveTaskService(
+                        cfg, runtime, require_simulator=True,
+                        simulator_ready=control.day_ready)
+                else:
+                    _TASK_SERVICE = LiveTaskService(cfg, runtime)
             except Exception as exc:                       # noqa: BLE001
                 _TASK_SERVICE_ERROR = f"{type(exc).__name__}: {exc}"
                 _TASK_SERVICE = None
@@ -548,6 +583,201 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_dashboard(self) -> None:
+        """The page, told which view to open first.  With simulator control
+        configured (the canonical launch) that is Live Farm; a deep link in the
+        URL still wins, in the page."""
+        html = DASHBOARD.read_text(encoding="utf-8")
+        control = _get_control()
+        if control is not None and control.configured:
+            html = html.replace('<meta name="harvest-landing" content="ops">',
+                                '<meta name="harvest-landing" content="live">', 1)
+        data = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    # ── Simulator control (same-origin; mutations need an operator) ──────────
+    def _simulator_reply(self, status: int, document: Dict[str, Any],
+                         extra_headers: tuple = ()) -> None:
+        body = json.dumps(document).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in preview_access.RESPONSE_HEADERS:
+            self.send_header(name, value)          # no-store, CORP, nosniff; NO CORS
+        for name, value in extra_headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _simulator_document(self, control) -> Dict[str, Any]:
+        preview = tasks = None
+        try:
+            preview = _visualization_document()
+        except Exception:                                    # noqa: BLE001
+            preview = None
+        if control.configured:
+            try:
+                service = _get_task_service()
+                tasks = service.document() if service is not None else None
+            except Exception:                                # noqa: BLE001
+                tasks = None
+        return control.document(self.headers, self.client_address[0],
+                                preview=preview, tasks=tasks)
+
+    def _handle_simulator_status(self) -> None:
+        """GET /api/simulator/status -- read-only; changes nothing, ever."""
+        control = _get_control()
+        if control is None or not _PREVIEW_AVAILABLE:
+            self._send_json({"error": "simulator control not available"}, 501)
+            return
+        if not preview_access.same_origin_request(
+                self.headers, preview_access.allowed_origins_from_env()):
+            self._simulator_reply(403, {"error": "cross_origin"})
+            return
+        try:
+            self._simulator_reply(200, self._simulator_document(control))
+        except Exception:                                    # noqa: BLE001
+            self._simulator_reply(500, {"error": "simulator status failed"})
+
+    def _handle_simulator_post(self, path: str) -> None:
+        """POST /api/simulator/{start,restart-day,camera,session}.
+
+        Checked in this order, each with its own answer: route, body size,
+        origin + content type (+ operator and CSRF token for anything but
+        signing in), rate, then the body itself.  Nothing is sent to the host
+        controller until all of them pass.
+        """
+        control = _get_control()
+        action = path[len("/api/simulator/"):]
+        if control is None or action not in ("start", "restart-day", "camera", "session"):
+            self._simulator_reply(404, {"error": "unknown endpoint"})
+            return
+        peer = self.client_address[0]
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._simulator_reply(411, {"error": "length_required"})
+            return
+        if length < 0 or length > control_access.MAX_BODY_BYTES:
+            self._simulator_reply(413, {"error": "too_large"})
+            return
+        if not control.configured:
+            self._simulator_reply(409, {"error": "not_configured",
+                                        "message": control_service.CONTROL_REASONS["not_configured"]})
+            return
+        origins = preview_access.allowed_origins_from_env()
+        if action == "session":
+            refused = None
+            if not control_access.same_origin_mutation(self.headers, origins):
+                refused = (403, "cross_origin")
+            elif (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() \
+                    != "application/json":
+                refused = (415, "content_type")
+        else:
+            refused = control.access.check_mutation(self.headers, peer, origins)
+        if refused is not None:
+            messages = {
+                "cross_origin": "This request did not come from the HARVEST dashboard.",
+                "content_type": "Send JSON (Content-Type: application/json).",
+                "operator_required": "Only an operator can start the simulation or move the shared camera.",
+                "csrf": "The page is out of date. Reload it and try again.",
+            }
+            self._simulator_reply(refused[0], {"error": refused[1],
+                                               "message": messages[refused[1]]})
+            return
+        bucket = {"session": "session", "camera": "camera"}.get(action, "start")
+        if not control.access.limiter.allow(peer, bucket):
+            self._simulator_reply(429, {"error": "rate_limited",
+                                        "message": "Too many requests. Wait a moment."},
+                                  (("Retry-After", "2"),))
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else None
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        if not isinstance(payload, dict):
+            self._simulator_reply(400, {"error": "bad_request",
+                                        "message": "Send a JSON object."})
+            return
+
+        if action == "session":
+            if set(payload) != {"token"}:
+                self._simulator_reply(400, {"error": "bad_request"})
+                return
+            session_id = control.access.sign_in(payload.get("token"))
+            if session_id is None:
+                self._simulator_reply(403, {"error": "sign_in_failed",
+                                            "message": "That operator token is not correct."})
+                return
+            self._simulator_reply(200, {"ok": True, "role": control_access.ROLE_OPERATOR},
+                                  (("Set-Cookie", control.access.cookie(session_id)),))
+            return
+
+        try:
+            if action == "camera":
+                try:
+                    operation = camera_rig.validate_operation(payload)
+                except camera_rig.CameraError as exc:
+                    self._simulator_reply(422, {"accepted": False, "error": exc.reason,
+                                                "message": str(exc)})
+                    return
+                reply = control.camera(operation)
+                if reply.get("accepted"):
+                    self._simulator_reply(202, {"accepted": True,
+                                                "command_id": reply.get("command_id"),
+                                                "session_id": reply.get("session_id")})
+                else:
+                    reason = reply.get("reason") or "controller_error"
+                    self._simulator_reply(
+                        409,
+                        {"accepted": False, "error": reason,
+                         "message": reply.get("message"),
+                         "next_action": reply.get("next_action"),
+                         "session_id": reply.get("session_id")})
+                return
+
+            # start / restart-day: fixed operations, no parameters at all.
+            expected = {} if action == "start" else {"confirm": "new_farm_day"}
+            if payload != expected:
+                self._simulator_reply(400, {
+                    "error": "bad_request",
+                    "message": ("Send an empty JSON object." if action == "start" else
+                                'Send {"confirm": "new_farm_day"}.')})
+                return
+            reply = control.start(restart=(action == "restart-day"))
+            accepted = bool(reply.get("accepted"))
+            if accepted:
+                # The mission restarts WITH the simulator: a process restart
+                # alone would leave yesterday's half-finished schedule in place.
+                try:
+                    service = _get_task_service()
+                    if service is not None:
+                        service.begin_day()
+                except Exception:                            # noqa: BLE001
+                    pass
+            document = self._simulator_document(control)
+            document["accepted"] = accepted
+            document["duplicate"] = bool(reply.get("duplicate"))
+            if reply.get("reason"):
+                document["refusal"] = {"reason": reply.get("reason"),
+                                       "message": reply.get("message"),
+                                       "next_action": reply.get("next_action")}
+            status = 202 if accepted else (200 if reply.get("duplicate") else 409)
+            self._simulator_reply(status, document)
+        except control_client.ControllerUnavailable as exc:
+            self._simulator_reply(503, {
+                "accepted": False, "error": "controller_unreachable",
+                "reason": exc.reason,
+                "message": control_service.CONTROL_REASONS.get(
+                    exc.reason, "The simulator controller cannot be reached.")})
+        except Exception:                                    # noqa: BLE001
+            self._simulator_reply(500, {"accepted": False, "error": "control_failed"})
+
     # ── Camera preview (same-origin, read-only) ──────────────────────────────
     def _preview_headers(self) -> None:
         for name, value in preview_access.RESPONSE_HEADERS:
@@ -657,6 +887,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_OPTIONS(self):
+        if self.path.split("?")[0].startswith("/api/simulator"):
+            # No cross-origin access of any kind to the control routes: a
+            # preflight is answered with no permission in it.
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
@@ -670,12 +907,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/", "/dashboard.html"):
             if DASHBOARD.exists():
-                self._send_file(DASHBOARD, "text/html; charset=utf-8")
+                self._send_dashboard()
             else:
                 self._send_json({"error": "dashboard.html not found"}, 404)
 
         elif path == "/api/visualization":
             self._handle_visualization_status()
+
+        elif path == "/api/simulator/status":
+            self._handle_simulator_status()
 
         elif path == "/api/visualization/stream.mjpg":
             self._handle_visualization_stream()
@@ -844,7 +1084,9 @@ class Handler(BaseHTTPRequestHandler):
             _CLIENTS.mark(self.headers.get("X-Harvest-Client"))
         path = self.path.split("?")[0]
 
-        if path == "/simulate":
+        if path.startswith("/api/simulator/"):
+            self._handle_simulator_post(path)
+        elif path == "/simulate":
             self._handle_simulate()
         elif path in ("/api/roi", "/roi"):
             self._handle_roi()
