@@ -25,7 +25,7 @@ sent to the server.
 
 [![Live Farm looking through a tractor's front camera, with the tractor and mount selectors above the picture](media/live-farm/onboard-selector.jpg)](media/live-farm/onboard-selector.jpg)
 
-*Front RGB of `tractor_3` in a kiwi row. Engine: MuJoCo CPU; picture: Browser 3D.*
+*Front RGB of `tractor_1` in a kiwi row. Engine: MuJoCo CPU; picture: Browser 3D.*
 
 | Mount | Looks at | Position (tractor-local m) | Orientation | Image | Use |
 |---|---|---|---|---|---|
@@ -68,7 +68,8 @@ served to the browser and to Isaac Sim as the manifest
 | Cost | none for the simulator | one extra render product while it is on |
 | Started by | choosing the view | an operator clicking **Native Isaac capture** |
 
-The label over the picture always says which one you are looking at. On the
+The line above the picture always says which one you are looking at. It is never
+drawn on the picture. On the
 **Farm map** an onboard selection is drawn as the camera's field of view on
 the map, with a note that a camera picture needs Browser 3D. A map is never
 presented as a camera image.
@@ -84,6 +85,10 @@ Native capture in Isaac Sim:
   release it. A capture nobody fetches for 90 s is released too;
 - the spectator camera, its MJPEG preview and the optional WebRTC stream are
   separate and are not moved or re-used;
+- **task markers are hidden while a mount is rendered.** The coloured discs, poles
+  and beams are drawn for people and do not belong in a sensor picture. USD has one
+  visibility for the whole stage, so the shared spectator view goes without them
+  too until the capture is released. A dataset recording has no markers at all;
 - Isaac's proxy vehicle is the modelled vehicle scaled by 0.9 (wheel radius
   0.36 m against 0.40 m). Mount translations are scaled with it; orientation
   and intrinsics are not;
@@ -92,6 +97,63 @@ Native capture in Isaac Sim:
 
 If the tractor you are looking through stops being reported, the view closes
 and says so; it never switches to another tractor.
+
+### Why the leaves used to fill the picture
+
+A kiwi pergola carries its leaves at 1.4–2.2 m, the height of the cameras, and a
+lane between two rows is 5 m wide with leaves reaching up to 1.45 m into it from
+each side. Whether a camera sees the lane depends on where the tractor drives:
+
+| Camera off the lane middle | 0 m | 0.25 m | 0.5 m | 0.75 m | 1.0 m | 1.25 m |
+|---|---|---|---|---|---|---|
+| Front camera: nearest leaf, full detail | 0.64 m | 0.56 m | 0.32 m | 0.15 m | 0.02 m | 0.00 m |
+| Rear camera: nearest leaf, full detail | 0.66 m | 0.56 m | 0.33 m | 0.16 m | 0.06 m | 0.01 m |
+
+*The smaller of the default farm and `pilot6_grid`; medium and far detail leave more.*
+
+The mounts, the projection and the low-detail meshes were checked and are not the
+cause (the low-detail vines are slightly *narrower*, and the three renderers agree
+in the same pose, see below). The tractors were driving up to 0.9 m or more off the
+lane middle, for three reasons that have been corrected:
+
+1. the route planner's grid did not have a cell on the lane middle, and it allowed
+   a path as close to the canopy as to a building (`farm/routes.py`);
+2. MuJoCo's yaw control was slow, so the tractor weaved about its line
+   (`simulators/mujoco_backend.py`);
+3. Isaac Sim's tractor ran parallel to its line, because its tyres absorbed the
+   steering correction
+   ([details](../harvest_integrations/simulators/isaac/README.md)).
+
+Measured against the leaf triangles in world coordinates, driving in a lane, profile
+`pilot6_grid`:
+
+| | Off the lane middle, median, before → after | Nearest leaf to the front camera, before → after | …to the rear camera, after |
+|---|---|---|---|
+| Lightweight CPU | 0.6 → 0.00 m | 0.01 → 0.45 m | 0.36 m |
+| MuJoCo CPU | 0.65 → 0.02 m | 0.00 → 0.02 m, only in U-turns inside a lane | 0.25 m |
+| Isaac Sim | 0.83 → 0.04 m | 0.02 → 0.65 m | 0.78 m |
+
+*Lightweight and MuJoCo "before" figures are from the larger default farm; the
+Isaac figures are from one seeded drive (row, headland turn, next row).*
+
+The camera positions and `calibration_version` are therefore **unchanged**. Nothing is
+hidden, thinned or clipped to improve a picture. **Leaves still cover the view when
+they really are in front of the camera**, above all when a tractor turns round inside
+a lane: the front camera then swings 1.24 m ahead of the vehicle's centre towards the
+canopy, and its nearest leaf is then at 0–0.04 m on MuJoCo and Isaac Sim. The front
+camera was closer than 0.3 m to a leaf in 7–8 % of the in-lane samples on MuJoCo with
+Pilot 6, 2–3 % on the default farm, 5 % of a full Isaac Sim recording, and 20 % of the
+moving in-lane samples of a short live Isaac Sim day, where three tractors each turned
+round in a lane. `tests/test_canopy_clearance.py` checks the clearance for every mount
+and level of detail, and that the routes and tractors keep to the lane middle.
+
+[![Six pictures: front camera and rear camera, each drawn by Isaac Sim, the browser and the offline renderer in the same pose](media/live-farm/onboard-same-pose.jpg)](media/live-farm/onboard-same-pose.jpg)
+
+*The same reported pose in the three renderers. Left: native Isaac Sim (RTX); middle:
+Browser 3D; right: the offline dataset renderer. Top: front RGB, `tractor_1`, 0.04 m off
+the lane middle, nearest leaf 0.89 m. Bottom: rear RGB, `tractor_3` towing, 0.01 m off,
+nearest leaf 1.13 m. The mower of `tractor_1` is absent in Isaac Sim, which models the
+trailer but no mounted tools.*
 
 ## The trailer hitch
 
@@ -296,19 +358,20 @@ are beside the pictures, never on them.*
 
 ## Measured
 
-One development machine (24 CPU threads, RTX 4090), one run each, 2026-12-30.
+One development machine (24 CPU threads, RTX 4090), one run each, 2026-12-31;
+the three recordings ran at the same time.
 Seed 7, profile `pilot6_grid`, all four phases reached.
 
 | | Lightweight CPU | MuJoCo CPU | Isaac Sim 6.0.1 |
 |---|---|---|---|
 | Renderer | software, no GPU | software, no GPU | RTX |
 | Images | 320×240, 2 Hz | 320×240, 2 Hz | 640×480, 1 Hz |
-| Simulated / wall time | 131 s / 128 s | 233 s / 219 s | 364 s / 346 s |
-| Same drive without images, wall time | 0.4 s | 3.9 s | not measured |
-| Frames, dropped, gaps | 522, 0, 0 | 932, 0, 0 | 720, 0, 0 |
+| Simulated / wall time | 133 s / 143 s | 256 s / 251 s | 212 s / 242 s with start-up |
+| Same drive without images, wall time | 0.4 s | 4.1 s | not measured |
+| Frames, dropped, gaps | 530, 0, 0 | 1022, 0, 0 | 420, 0, 0 |
 | Front/rear offset | 0 (same tick) | 0 (same tick) | 0 (same tick) |
-| Size | 7.9 MB | 14 MB | 160 MB |
-| Largest hitch separation, three towing runs (CPU) or this episode (Isaac) | 7 mm | 17 mm | 0.4 mm |
+| Size | 8.0 MB | 15 MB | 91 MB |
+| Largest hitch separation, earlier runs (2026-12-30, before the steering change) | 7 mm | 17 mm | 0.4 mm |
 
 Recording renders inside the recording process, so it costs nothing when it is not
 running, and the CPU drives are identical with and without images. In a live Isaac
@@ -319,8 +382,8 @@ time (0.99–1.02) and the spectator camera at 4.9 frames/s with it on or off, f
 ## What is missing before closed-loop training or real-world use
 
 - **Commanded is not achieved.** Skid steering scrubs, so the commanded yaw rate can be
-  far from the measured one. While towing, the MuJoCo and Isaac commands also include a
-  correction from the measured yaw rate. Use `measured` for what the vehicle did.
+  far from the measured one. Isaac commands (always) and MuJoCo commands (while towing)
+  also include a correction from the measured yaw rate. Use `measured` for what the vehicle did.
 - **No trained or validated driver.** This is a recorder and a reader.
 - **No closed loop.** A learned policy cannot yet be placed in the loop; the
   engines accept goals, not wheel commands, from outside.

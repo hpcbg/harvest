@@ -257,7 +257,7 @@ one click starts a simulation on the engine this computer can run:
 | Engine | Shown as | Needs |
 |---|---|---|
 | **Lightweight CPU** | Kinematic simulation | nothing beyond `requirements.txt` — no GPU, ROS 2, Isaac or MuJoCo |
-| **MuJoCo CPU** | CPU rigid-body physics (headless) | one-time `./scripts/setup_mujoco.sh` |
+| **MuJoCo CPU** | CPU rigid-body physics (headless) | nothing by hand: the first launch prepares it in the background |
 | **Isaac Sim** | PhysX vehicle physics, RTX camera | NVIDIA GPU + Isaac Sim 6 |
 
 **Automatic** picks Isaac Sim, then MuJoCo, then Lightweight, and says why before
@@ -272,41 +272,44 @@ change the drawn equipment and the energy inputs together.
 The picture is separate from the engine: **Browser 3D**, a **Farm map** that works
 without WebGL, and the shared **Isaac camera**, all with orbit, pan, zoom,
 double-click-to-centre and follow. HARVEST remains the single authority for task
-progress and farm time on every engine. Details, the engine comparison, sources and
+progress and farm time on every engine. There is no traffic coordination between
+tractors yet: they can overlap in Lightweight CPU and can block each other in MuJoCo and
+Isaac Sim ([details](docs/live-farm-simulation.md#when-tractors-meet)). Details, the engine comparison, sources and
 assumptions: [docs/live-farm-simulation.md](docs/live-farm-simulation.md).
 
 | | |
 |---|---|
 | [![View along a trellised kiwi row in Browser 3D](docs/media/live-farm/kiwi-row-browser3d.jpg)](docs/media/live-farm/kiwi-row-browser3d.jpg)<br>*Kiwi row. Browser 3D.* | [![Close-up of the ZETRABOT-inspired tractor with a mower](docs/media/live-farm/zetrabot-closeup-browser3d.jpg)](docs/media/live-farm/zetrabot-closeup-browser3d.jpg)<br>*ZETRABOT-inspired model with a mower. Lightweight CPU, Browser 3D.* |
 | [![The depot with its shed and charging bays](docs/media/live-farm/depot-browser3d.jpg)](docs/media/live-farm/depot-browser3d.jpg)<br>*Charging depot. Browser 3D.* | [![The plantation with elevated solar panels over part of one block](docs/media/live-farm/agrivoltaics-browser3d.jpg)](docs/media/live-farm/agrivoltaics-browser3d.jpg)<br>*Agrivoltaics study profile. Lightweight CPU, Browser 3D.* |
-| [![Two-dimensional farm map with rows, tracks, tractors and tasks](docs/media/live-farm/farm-map.jpg)](docs/media/live-farm/farm-map.jpg)<br>*Farm map, for browsers without WebGL.* | [![The same plantation rendered by Isaac Sim](docs/media/live-farm/isaac-whole-farm.jpg)](docs/media/live-farm/isaac-whole-farm.jpg)<br>*The same farm. Isaac Sim 6.0.1, its own RTX camera.* |
-| [![The Live Farm page during a session; the simulator selector and the label on the picture both read MuJoCo CPU](docs/media/live-farm/mujoco-session-browser3d.jpg)](docs/media/live-farm/mujoco-session-browser3d.jpg)<br>*A MuJoCo CPU day on the Live Farm page; the engine is named on the picture.* | [![Follow view of a tractor in Isaac Sim](docs/media/live-farm/isaac-zetrabot.jpg)](docs/media/live-farm/isaac-zetrabot.jpg)<br>*Follow view. Isaac Sim 6.0.1, RTX camera.* |
+| [![Two-dimensional farm map with rows, tracks, tractors and tasks](docs/media/live-farm/farm-map.jpg)](docs/media/live-farm/farm-map.jpg)<br>*Farm map, for browsers without WebGL. MuJoCo CPU.* | [![Follow view of a tractor in Isaac Sim](docs/media/live-farm/isaac-zetrabot.jpg)](docs/media/live-farm/isaac-zetrabot.jpg)<br>*Follow view. Isaac Sim 6.0.1, RTX camera.* |
+| [![The Live Farm page during a session; the simulator selector and the line above the picture both read MuJoCo CPU](docs/media/live-farm/mujoco-session-browser3d.jpg)](docs/media/live-farm/mujoco-session-browser3d.jpg)<br>*A MuJoCo CPU day on the Live Farm page; view and engine are named above the picture.* | [![Live Farm looking through a tractor's front camera down the middle of a kiwi lane](docs/media/live-farm/onboard-selector.jpg)](docs/media/live-farm/onboard-selector.jpg)<br>*Onboard view of a tractor in its lane. MuJoCo CPU, Browser 3D.* |
 
 These are captures of real sessions, not mock-ups.
 
-#### Enabling MuJoCo (once)
+#### MuJoCo prepares itself
 
-```bash
-./scripts/setup_mujoco.sh            # creates .venv-mujoco in the project and tests it with a real worker
-./scripts/setup_mujoco.sh --check    # diagnosis only: interpreter, version, result, what to repair
-```
-
-It installs nothing system-wide and leaves your own `.venv` alone. Later launches find
-`.venv-mujoco` by themselves; **Recheck availability** on the page picks it up without a
-restart. `HARVEST_MUJOCO_PYTHON` overrides the search. If MuJoCo is unavailable the page
-gives the reason and offers Lightweight CPU, but never switches by itself.
+The first `./run_harvest_dashboard.sh` looks for a working MuJoCo and, if there is none,
+installs it in the background into `.venv-mujoco` inside the project. The dashboard is
+usable at once; the simulator list says *Preparing MuJoCo CPU…* and offers it when it is
+tested, without a reload or restart. Nothing is installed system-wide, your own `.venv`
+is left alone, and later launches reuse what works without the network. If it cannot be
+prepared, the page says why and Lightweight CPU still runs. For offline computers set
+`HARVEST_MUJOCO_AUTOSETUP=0`, or name a prepared interpreter with
+`HARVEST_MUJOCO_PYTHON`
+([details and troubleshooting](docs/live-farm-simulation.md#how-mujoco-is-set-up)).
 
 #### Onboard cameras and the articulated trailer
 
 Choose **Camera → Onboard camera (on the tractor)**, or **Onboard** beside a tractor in
 the fleet list, then the tractor and the mount: front RGB, rear RGB or a hitch close-up.
 The mounts are fixed to the chassis; their calibration is an estimate, not a factory one.
-*Follow tractor* remains the external chase view.
+*Follow tractor* remains the external chase view. Leaves are never hidden or cut away in
+an onboard picture: they fill it when a tractor turns round inside a lane.
 
 | Front RGB | Rear RGB |
 |---|---|
 | [![Front camera looking down a kiwi row between two trellises](docs/media/live-farm/onboard-front-browser3d.jpg)](docs/media/live-farm/onboard-front-browser3d.jpg)<br>*Browser 3D rendering of MuJoCo CPU state.* | [![Rear camera over the deck; the bin trailer behind is turned at an angle](docs/media/live-farm/onboard-rear-browser3d.jpg)](docs/media/live-farm/onboard-rear-browser3d.jpg)<br>*Browser 3D rendering of MuJoCo CPU state, in a turn.* |
-| [![Front camera rendered by Isaac Sim, looking at the start of a kiwi block](docs/media/live-farm/onboard-front-isaac.jpg)](docs/media/live-farm/onboard-front-isaac.jpg)<br>*Native Isaac Sim 6.0.1 capture (RTX), chassis-mounted camera.* | [![Rear camera rendered by Isaac Sim, with the coupled bin trailer and the depot behind](docs/media/live-farm/onboard-rear-isaac.jpg)](docs/media/live-farm/onboard-rear-isaac.jpg)<br>*Native Isaac Sim 6.0.1 capture (RTX), trailer coupled.* |
+| [![Front camera rendered by Isaac Sim, looking down a kiwi lane](docs/media/live-farm/onboard-front-isaac.jpg)](docs/media/live-farm/onboard-front-isaac.jpg)<br>*Native Isaac Sim 6.0.1 capture (RTX), chassis-mounted camera.* | [![Rear camera rendered by Isaac Sim, looking over the deck and the coupled bin trailer down a kiwi lane](docs/media/live-farm/onboard-rear-isaac.jpg)](docs/media/live-farm/onboard-rear-isaac.jpg)<br>*Native Isaac Sim 6.0.1 capture (RTX), trailer coupled.* |
 
 The bin trailer pivots on the tractor's tow pin. MuJoCo and Isaac Sim compute it with a
 physics joint, Lightweight with a rolling-constraint model:
@@ -348,14 +351,7 @@ service calls HARVEST's own scheduler, and **Isaac contains no second scheduler*
 vehicle is a **functional ZETRABOT-style proxy**, not an exact CAD model; a real
 ZETRABOT USD can replace it by editing `robot_models.yaml` only.
 
-> **From an earlier release.** Figures 10–13 show the first Isaac Sim scene, a plain
-> field. The task loop they document still works this way; the farm is now the
-> plantation shown above.
-
-The two animations below are **real Isaac Sim 6.0.1 recordings**, not the `isaac-demo`
-stand-in. The frames were saved on the simulation host from the spectator camera that
-the application selects automatically — the actual Isaac Sim scene served through
-**WebRTC**. Whichever farm is running, the division of responsibilities is the same:
+Whichever farm is running, the division of responsibilities is the same:
 
 - **HARVEST remains authoritative** for scheduling and for energy decisions (SOC,
   charger allocation, charging power).
@@ -363,32 +359,20 @@ the application selects automatically — the actual Isaac Sim scene served thro
   radius and a duration, and reports back where the tractor actually is.
 - **ROS 2 carries the goals and the physical telemetry**: `/harvest/sim/command` out,
   `/harvest/sim/telemetry` back.
-- **The tractor is a functional ZETRABOT-style proxy**, not an exact CAD model.
-- **WebRTC streaming is supported**: the same fixed view opens in the NVIDIA Isaac Sim
-  WebRTC Streaming Client.
 
-Both animations come from one 105-second session on the **fast demonstration profile**
-([`examples/isaac_fast_demo.yaml`](examples/isaac_fast_demo.yaml)): the same three
-tractors and two chargers on a compact farm with six short jobs, so the whole loop fits
-in a minute. It is an optional overlay selected with `HARVEST_CONFIG_PROFILE`; the
-committed scenario and every KPI quoted in this README are unaffected by it. Nothing
-about *how* the loop runs is different: HARVEST's scheduler assigns the tasks, the
-tractors drive under PhysX at the normal 4 m/s, and the work lasts one second per task
-minute.
+Figures 10 and 11 are stills from real Isaac Sim 6.0.1 sessions on the `pilot6_grid`
+plantation, taken by its spectator camera and shown in the browser like any other view.
 
-**Task lifecycle.** At 09:00 farm time HARVEST assigns one task to each tractor. The
-three zones turn amber, a beam marks each, and the flag on each pole takes the colour
-of its tractor's cab roof (blue `tractor_1`, magenta `tractor_2`, yellow `tractor_3`).
-The tractors cover their 20 m in about four seconds. When Isaac Sim reports an arrival,
-HARVEST moves that task to *active* and the zone turns bright green; the work lasts
-5, 7 and 9 s. Each completed zone turns dark green, and in the same scheduling cycle
-HARVEST assigns the freed tractor its next task. A zone changes colour a second or two
-after the tractor acts, because the colour is HARVEST's task state arriving back over
-ROS 2, not something Isaac Sim decides.
+**One task.** At 09:00 farm time HARVEST assigns *Mowing · Block A* to `tractor_1`,
+which leaves the yard, turns off the track into its lane and stops at the work zone.
+When Isaac Sim reports the arrival, HARVEST makes the task *active* and the zone turns
+bright green; when the work time is over the zone turns dark green and the tractor gets
+its next task. This one took 38 s from assignment to completion. The zone's colour is
+HARVEST's task state arriving back over ROS 2, not something Isaac Sim decides.
 
-[![Animated recording of three tractor proxies in Isaac Sim: grey pending work zones turn amber as HARVEST assigns them, the tractors drive to them, the zones turn bright green while being worked and dark green when completed, and each tractor then drives on to a newly assigned amber zone](./images/isaac-sim-task-cycle.gif)](./images/isaac-sim-task-cycle.gif)
+[![Four stills of one task in Isaac Sim: the tractor in the yard beside the water tank; driving off the farm track towards the vine rows; standing between two rows beside a bright green work zone; leaving the zone, which is now dark green](docs/media/live-farm/isaac-task-cycle.jpg)](docs/media/live-farm/isaac-task-cycle.jpg)
 
-*Figure 10 — Real HARVEST task execution in NVIDIA Isaac Sim (real time, 22 s). HARVEST assigns agricultural tasks, tractor proxies physically travel to the corresponding work zones, task state changes from assigned/travelling to active and completed, and subsequent assignments are issued through the same scheduler. ROS 2 carries goals and physical telemetry between HARVEST and Isaac Sim.*
+*Figure 10 — One orchard task in NVIDIA Isaac Sim, from assignment to completion: assigned (top left), on the way (top right), working (bottom left), completed and leaving (bottom right).*
 
 Task-state colours, as authored in `scene.py` (the render shades them slightly):
 
@@ -396,55 +380,42 @@ Task-state colours, as authored in `scene.py` (the render shades them slightly):
 |---|---|---|---|---|---|
 | grey `#8C949E` | amber `#FA9E0D`, with beam | green `#26F24D`, with beam | dark green `#1A4D24` | orange `#D9731A` | red `#E61F1F` |
 
-The small beacon on each cab shows what the tractor is doing: amber travelling, green
+The small beacon on each tractor shows what it is doing: amber travelling, green
 working, blue charging, grey idle.
 
-**Charging.** With all six tasks completed, a `request_charge` for `tractor_3` (30 %
-SOC) is sent through the normal fleet API. HARVEST allocates `charger_1` and starts
-charging in its energy model at once, so the charger head turns green and the
-tractor's beacon blue *before* the tractor moves: that allocation is a HARVEST
-decision, not a simulator event. The tractor then drives about 35 m, slows to line up,
-and rolls onto the pad. Isaac Sim measures the docking (stopped within 1.5 m of the pad
-centre) and reports it back; SOC and the 6.6 kW charging power are HARVEST's own.
+**Charging.** A `request_charge` command goes through the normal fleet API. HARVEST
+allocates the charger; the tractor drives to it and Isaac Sim measures the docking
+(stopped within 1.5 m of the bay centre) and reports it back. SOC and charging power are
+HARVEST's own.
 
-[![Animated recording of the charging area in Isaac Sim: the charger head turns green and the beacon of the tractor with the yellow roof turns blue, the tractor drives across the field from a completed work zone, slows down and rolls onto the yellow charging pad, while the two other tractors stay parked at their completed zones](./images/isaac-sim-charging.gif)](./images/isaac-sim-charging.gif)
+[![Three stills of the charging depot in Isaac Sim: a tractor crosses the yard, turns towards the right-hand charging bay in front of the shed, and stands in the bay](docs/media/live-farm/isaac-charging.jpg)](docs/media/live-farm/isaac-charging.jpg)
 
-*Figure 11 — Charging in Isaac Sim (1.5× speed, 19 s of simulation; cropped from the same camera view): HARVEST allocates `charger_1` to `tractor_3`, and the tractor physically drives to the pad and docks.*
-
-To reproduce the session (the 1080p source of both animations, at real speed and
-uncropped, is [docs/media/isaac-fast-demo.mp4](docs/media/isaac-fast-demo.mp4)):
+*Figure 11 — Charger approach and docking in Isaac Sim (cropped from the spectator camera): `tractor_2` crosses the yard, turns into the bay and stops 1.3 m from its centre, where Isaac Sim reports it docked and HARVEST charging.*
 
 ```bash
-HARVEST_ISAAC_VIEW_MODE=webrtc ./scripts/run_isaac_sim.sh          # wait for READY
-HARVEST_CONFIG_PROFILE=examples/isaac_fast_demo.yaml \
-HARVEST_ISAAC_AUTOSTART=0 ./run_harvest_dashboard.sh isaac         # tasks open at 09:00 farm time
 curl -X POST localhost:8765/api/fleet/command \
-  -d '{"commands":[{"type":"request_charge","target_id":"tractor_3"}]}'
+  -d '{"commands":[{"type":"request_charge","target_id":"tractor_2"}]}'
 ```
 
-**The normal farm.** The same camera on the regular scenario, a 20-task day (here on a
-300 × 200 m local map; the committed farm is 800 × 500 m). All six task states are
-visible at once: one tractor is working and two are travelling among completed zones,
-with four tasks still pending, one deferred and one missed, and the two charging pads
-in the corner. At this scale a task takes two to three minutes to reach and work,
-which is why the animations use the fast profile.
+**The whole plantation.** Four trellised blocks, the tracks and the depot, with three
+ZETRABOT-inspired tractors:
 
-[![Isaac Sim spectator view of the whole farm: about twenty round task zones in grey, amber, bright green, dark green, orange and red spread over a green field with crop rows, three small white tractor proxies among them and two yellow charging pads in the lower left corner](./images/isaac-sim-farm-overview.jpg)](./images/isaac-sim-farm-overview.jpg)
+[![The whole kiwi plantation rendered by Isaac Sim: four blocks of vine rows around the farm tracks and the depot](docs/media/live-farm/isaac-whole-farm.jpg)](docs/media/live-farm/isaac-whole-farm.jpg)
 
-*Figure 12 — The digital twin of a full farm day in Isaac Sim: three HARVEST-controlled tractor proxies, two charging stations and twenty task work zones in all six task states.*
+*Figure 12 — The Pilot 6 plantation in Isaac Sim 6.0.1, rendered by its own RTX camera.*
 
-**What the WebRTC client shows.** The scene is watched with the **NVIDIA Isaac Sim
-WebRTC Streaming Client**, connected to the URL the launcher prints
-(`http://127.0.0.1:49100` by default; signalling on `49100/TCP`, media on
-`47998/UDP`). A browser cannot display this stream. Figure 13 is the complete
-application frame the livestream carries, saved on the simulation host during the
-session above: the viewport already on `HarvestFieldCamera`, which the application
-selects by itself, and the Stage panel listing the `tractor_*`, `charger_*` and `Tasks`
-prims.
+**Through the tractors' own cameras.** The same moments drawn by the three renderers
+HARVEST has. They use one camera definition, and they agree:
 
-[![Full NVIDIA Isaac Sim application frame as carried by the WebRTC livestream: menu bar, an RTX real-time viewport with HarvestFieldCamera selected showing three tractor proxies arriving at amber work zones, and the Stage panel listing Field, CropRows, charger_1, charger_2, tractor_1, tractor_2, tractor_3, Tasks and HarvestFieldCamera](./images/isaac-sim-webrtc-stream.png)](./images/isaac-sim-webrtc-stream.png)
+[![Six pictures: the front camera looking down the middle of a kiwi lane and the rear camera looking over the deck and the coupled bin trailer, each drawn by Isaac Sim, by the browser and by the offline renderer; the lane is clear in all of them](docs/media/live-farm/onboard-same-pose.jpg)](docs/media/live-farm/onboard-same-pose.jpg)
 
-*Figure 13 — The Isaac Sim application frame served over WebRTC, with the spectator camera selected automatically and the HARVEST entities in the Stage tree.*
+*Figure 13 — Front RGB of `tractor_1` (top) and rear RGB of `tractor_3` with the bin trailer (bottom) in the same reported pose. Left: native Isaac Sim capture (RTX). Middle: Browser 3D. Right: the offline dataset renderer. How the lane stays in view: [onboard cameras](docs/onboard-cameras-and-datasets.md#why-the-leaves-used-to-fill-the-picture).*
+
+**The native WebRTC client** is optional. It shows the complete Isaac Sim application
+frame in NVIDIA's own **Isaac Sim WebRTC Streaming Client**, connected to the address
+the launcher prints (`http://127.0.0.1:49100` by default; signalling on `49100/TCP`,
+media on `47998/UDP`). A browser cannot display that stream; Live Farm uses its own
+MJPEG preview instead.
 
 #### Watching the farm in a browser — Live Farm
 
@@ -871,7 +842,9 @@ python server.py      # dashboard on http://localhost:8765
 python -m roi --config config.yaml --start 2026-01-01 --end 2026-12-31 --horizon 10   # ROI CLI
 ```
 
-**Docker stacks** — the integration layers (Docker + Compose only):
+**Docker stacks** — the integration layers. Needs Linux, Docker with Compose and
+Python 3.10+ (on Debian/Ubuntu with `python3-venv`), and access to PyPI on the first
+launch for MuJoCo CPU:
 
 ```bash
 ./run_harvest_dashboard.sh              # everything: open the printed URL, click Start simulation
@@ -881,9 +854,8 @@ python -m roi --config config.yaml --start 2026-01-01 --end 2026-12-31 --horizon
 That one command starts the dashboard, the Modbus/OPC-UA device simulator, FIWARE and a
 small host controller, and leaves the simulation **stopped** until someone clicks
 **Start simulation** on the Live Farm tab. *Automatic* then runs Isaac Sim if this
-computer has it, otherwise MuJoCo if installed, otherwise the built-in Lightweight CPU
-engine — so a standard CPU installation works with no GPU, NVIDIA driver, ROS 2 or
-download. The ROS 2 bridge container is started only for an Isaac Sim session. No mode,
+computer has it, otherwise MuJoCo once it is prepared, otherwise the built-in Lightweight CPU
+engine — so a standard CPU computer works with no GPU, NVIDIA driver or ROS 2. The ROS 2 bridge container is started only for an Isaac Sim session. No mode,
 environment variable or second terminal is needed.
 
 For automation and compatibility the explicit modes remain:

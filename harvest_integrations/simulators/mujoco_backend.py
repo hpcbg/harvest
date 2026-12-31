@@ -48,8 +48,15 @@ FRICTION = 0.9
 #: Skid steering scrubs, so the wheel-speed difference that produces a given
 #: yaw rate is not the kinematic one.  The difference is therefore CLOSED-LOOP:
 #: a PI controller on the measured yaw rate, bounded like every other input.
-YAW_KP = 5.0                           # wheel rad/s per rad/s of yaw-rate error
-YAW_KI = 14.0
+YAW_KP = 30.0                          # wheel rad/s per rad/s of yaw-rate error
+YAW_KI = 100.0
+#: (5 and 14 before: the vehicle needed ~3 s to reach half the yaw rate it was
+#: asked for, and wove 0.4 m about its line -- up to 1.4 m, into the leaves.)
+#: Look-ahead of the path follower: clamp(BASE + GAIN x speed).
+LOOK_MIN_M, LOOK_MAX_M, LOOK_BASE_M, LOOK_GAIN_S = 2.2, 4.0, 1.4, 0.8
+#: Turning on the spot no faster than this: quicker, the tyres let go and the
+#: vehicle slides off the corner.
+PIVOT_YAW_RPS = 0.45
 ARRIVE_STOP_MPS = 0.15
 YAW_AUTHORITY_RPS = 0.30               # yaw rate this model reliably achieves, rad/s
 SHARP_CORNER_DEG = 30.0                # sharper than this: stop at it and turn on the spot
@@ -496,8 +503,7 @@ class MujocoAdapter(SimulatorAdapter):
             if abs(err) > math.radians(COUPLE_ALIGN_DEG) or not still \
                     or abs(ent.yaw_rate_dps or 0.0) > 2.0:
                 st["driving"] = abs(err) > math.radians(COUPLE_ALIGN_DEG)
-                max_yaw = math.radians(V["max_yaw_rate_dps"])
-                turn = max(-max_yaw, min(max_yaw, 1.6 * err)) if st["driving"] else 0.0
+                turn = max(-PIVOT_YAW_RPS, min(PIVOT_YAW_RPS, 1.6 * err)) if st["driving"] else 0.0
                 self._set_wheels(ent.id, st["v_cmd"], turn if still or st["driving"] else 0.0)
                 return False
             gap, _who = trailer_model.clearance(trailer_model.footprint_circles(
@@ -632,7 +638,7 @@ class MujocoAdapter(SimulatorAdapter):
                 if abs(err) < math.radians(6.0):
                     st["aligned"] = True
                 else:
-                    turn = max(-max_yaw, min(max_yaw, 1.6 * err))
+                    turn = max(-PIVOT_YAW_RPS, min(PIVOT_YAW_RPS, 1.6 * err))
                     st["driving"] = True
             self._set_wheels(ent.id, st["v_cmd"], turn)
             return
@@ -640,7 +646,7 @@ class MujocoAdapter(SimulatorAdapter):
         # The point to steer at: a little way ahead ALONG THE ROUTE, measured
         # from where the vehicle is level with it -- so a vehicle that is off the
         # line is steered back onto the line, not merely at the next waypoint.
-        look = max(3.0, min(6.0, 2.0 + 1.2 * ent.speed_mps))
+        look = max(LOOK_MIN_M, min(LOOK_MAX_M, LOOK_BASE_M + LOOK_GAIN_S * ent.speed_mps))
         if towing:
             look = max(TOW_LOOK_MIN_M, min(5.0, 1.6 + 1.2 * ent.speed_mps))
         k = ent.route_index
@@ -715,6 +721,11 @@ class MujocoAdapter(SimulatorAdapter):
             yaw_cmd += TOW_YAW_FEEDBACK * (yaw_cmd - measured)
         elif abs(err) > math.radians(35.0):
             v_goal = 0.0                                    # turn first, then go
+            yaw_cmd = max(-PIVOT_YAW_RPS, min(PIVOT_YAW_RPS, yaw_cmd))
+        elif ent.speed_mps > 0.4:
+            # Rolling: the arc that leads through the look-ahead point.  A gain
+            # on the heading error made this model weave about the line.
+            yaw_cmd = max(-max_yaw, min(max_yaw, 2.0 * ent.speed_mps * math.sin(err) / reach))
         dv = v_goal - st["v_cmd"]
         st["v_cmd"] += max(-V["max_brake_mps2"] * dt, min(V["max_accel_mps2"] * dt, dv))
         self._set_wheels(ent.id, st["v_cmd"], yaw_cmd)

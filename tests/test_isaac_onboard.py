@@ -45,6 +45,42 @@ class TestCameraGeometry(unittest.TestCase):
                                    mount["intrinsics"]["fy"], places=3)
 
 
+class TestObserverAids(unittest.TestCase):
+    """A sensor picture holds the farm, not the task discs drawn for people."""
+
+    def test_task_markers_are_hidden_exactly_while_a_mount_is_rendered(self):
+        class Attr:
+            def __init__(self, prim): self.prim = prim
+            def CreateVisibilityAttr(self, value): self.prim["visibility"] = value
+        tasks = [{"visibility": "inherited"}, {"visibility": "inherited"}]
+        root = SimpleNamespace(GetChildren=lambda: tasks)
+        stage = SimpleNamespace(GetPrimAtPath=lambda path: root if path == "/World/Tasks" else None)
+        utils = SimpleNamespace(get_current_stage=lambda: stage)
+        annotator = SimpleNamespace(attach=lambda p: None, detach=lambda: None)
+        rep = SimpleNamespace(
+            create=SimpleNamespace(render_product=lambda *a: SimpleNamespace(destroy=lambda: None)),
+            AnnotatorRegistry=SimpleNamespace(get_annotator=lambda name: annotator))
+        names = {"pxr": SimpleNamespace(UsdGeom=SimpleNamespace(Imageable=Attr)),
+                 "omni": SimpleNamespace(replicator=SimpleNamespace(core=rep)), "omni.replicator": SimpleNamespace(core=rep),
+                 "omni.replicator.core": rep}
+        module, path = utils, "isaacsim.core.experimental.utils.stage"
+        while path:                                     # import a.b.c as x walks the attributes
+            names[path] = module
+            path, _, leaf = path.rpartition(".")
+            module = SimpleNamespace(**{leaf: module})
+        with mock.patch.dict("sys.modules", names):
+            cameras = onboard.OnboardSensors(MODEL)
+            cameras.paths = {("tractor_1", "front_rgb"): "/a", ("tractor_1", "rear_rgb"): "/b"}
+            look = lambda: {t["visibility"] for t in tasks}          # noqa: E731
+            self.assertTrue(cameras.request("tractor_1", ["front_rgb"]), cameras.problems)
+            self.assertEqual(look(), {"invisible"})
+            self.assertTrue(cameras.request("tractor_1", ["rear_rgb"]))
+            self.assertEqual(look(), {"invisible"})
+            cameras.release()
+            self.assertEqual(look(), {"inherited"})
+        self.assertEqual(cameras.problems, [])
+
+
 class FakeSensors:
     def __init__(self):
         self.paths = {("tractor_1", "front_rgb"): "/a", ("tractor_1", "rear_rgb"): "/b"}

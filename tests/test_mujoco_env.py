@@ -112,6 +112,13 @@ class TestProbeFailureClasses(unittest.TestCase):
         got = self.probe(self.fx.interpreter(mujoco="__version__='3.2.0'\n", numpy=None))
         self.assertEqual((got["reason"], got["missing"]), ("mujoco_dependency_missing", "numpy"))
 
+    def test_a_package_only_the_worker_needs_is_checked_too(self):
+        path = self.fx.good()
+        (self.fx.tmp / f"stubs{self.fx.count}" / "yaml.py").write_text(
+            'raise ModuleNotFoundError("No module named \'yaml\'", name="yaml")\n')
+        got = self.probe(path)
+        self.assertEqual((got["reason"], got["missing"]), ("mujoco_dependency_missing", "yaml"))
+
     def test_missing_transitive_dependency_of_mujoco(self):
         got = self.probe(self.fx.interpreter(
             mujoco='raise ModuleNotFoundError("No module named \'absl\'", name="absl")\n'))

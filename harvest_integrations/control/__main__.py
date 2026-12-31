@@ -9,7 +9,11 @@
     pid        print the managed simulator's pid (nothing when it is not running)
     quit       stop the controller itself (not the simulator)
     mujoco-check   say which Python would run the MuJoCo CPU engine, what was
-                   checked and how to repair it (local diagnostic; exit 0 = usable)
+                   checked and how to repair it (local diagnostic; exit 0 = usable;
+                   --local does not ask the running controller)
+    mujoco-setup   make MuJoCo CPU usable if it is not: what the launcher runs in
+                   the background (control/mujoco_setup.py).  --status prints its
+                   state in a few words, --cancel ends one that is running
 
 Every command goes to the running controller when there is one, and otherwise
 performs the same operation directly under the same interprocess lock -- so the
@@ -25,9 +29,9 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import client, controller
+from . import client, controller, mujoco_setup
 from .engines import EngineRegistry
-from .manager import REASONS, SimulatorManager, default_control_dir
+from .manager import REASONS, SimulatorManager, default_control_dir, default_run_dir
 
 #: Farm profile ids the controller accepts.  Mirrors farm/profiles.py; kept as a
 #: literal so the controller needs nothing but the standard library to start.
@@ -82,6 +86,7 @@ def build_manager() -> SimulatorManager:
     host = bind if bind and bind not in ("0.0.0.0", "::", "[::]") else "127.0.0.1"
     engines = EngineRegistry(
         repo, env=env,
+        mujoco_setup_state=lambda: mujoco_setup.read_state(default_run_dir(), repo),
         dashboard_url=f"http://{host}:{os.environ.get('HARVEST_PORT', '8765')}")
     return SimulatorManager(repo, launch_env=env, engines=engines, prepare_plan=plan,
                             default_profile=profile, known_profiles=KNOWN_PROFILES)
@@ -163,7 +168,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         from . import mujoco_env
         code, text = mujoco_env.describe(Path(__file__).resolve().parents[2])
         print(text)
-        serving = _via_controller("choices", timeout=5.0)
+        serving = None if "--local" in argv else _via_controller("choices", timeout=5.0)
         if serving and serving.get("ok"):
             seen = next((e for e in serving.get("engines", []) if e.get("id") == "mujoco"), {})
             print(f"\nThe running controller currently reports MuJoCo as "
@@ -172,6 +177,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                      " -- it differs from this check: choose Recheck availability in "
                      "Live Farm, or restart HARVEST if HARVEST_MUJOCO_PYTHON changed."))
         return code
+    if command == "mujoco-setup":
+        repo = Path(__file__).resolve().parents[2]
+        if "--status" in argv:
+            print(mujoco_setup.summary(default_run_dir(), repo, wait_s=2.0))
+            return 0
+        if "--cancel" in argv:
+            if mujoco_setup.cancel(default_run_dir(), repo):
+                print("The background MuJoCo setup was ended; the next launch continues it.")
+            return 0
+        return mujoco_setup.run(repo, default_run_dir())
     if command == "quit":
         pid_file = default_control_dir() / "controller.pid"
         try:

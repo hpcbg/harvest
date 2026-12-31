@@ -77,6 +77,7 @@ class OnboardSensors:
         self.active: Optional[Tuple[str, Tuple[str, ...]]] = None
         self._products: Dict[str, Any] = {}
         self._annotators: Dict[str, Any] = {}
+        self.markers_hidden = False
         self.allocations = 0
         self.releases = 0
         self.intrinsics_ok: Optional[bool] = None
@@ -141,6 +142,7 @@ class OnboardSensors:
                 self._products[mount_id], self._annotators[mount_id] = product, annotator
             self.active = want
             self.allocations += 1
+            self._show_task_markers(False)
             return True
         except Exception as exc:                                 # noqa: BLE001
             self.problems.append(f"render product failed: {type(exc).__name__}: {exc}")
@@ -151,6 +153,7 @@ class OnboardSensors:
         """Free every render product.  Safe to call at any time."""
         if self._products:
             self.releases += 1
+            self._show_task_markers(True)
         for mount_id, annotator in list(self._annotators.items()):
             try:
                 annotator.detach()
@@ -164,6 +167,24 @@ class OnboardSensors:
         self._products.clear()
         self._annotators.clear()
         self.active = None
+
+    def _show_task_markers(self, shown: bool) -> None:
+        """Task discs, poles, flags and beams are observer aids, not part of
+        the farm: a sensor picture must not contain them.  USD visibility is
+        per stage, not per camera, so while a mount is being rendered the
+        shared spectator view goes without them too.  Visibility only: no prim
+        is created or removed.  A stage without markers (a dataset recording)
+        is left alone."""
+        try:
+            import isaacsim.core.experimental.utils.stage as stage_utils  # noqa: PLC0415
+            from pxr import UsdGeom                              # noqa: PLC0415
+            root = stage_utils.get_current_stage().GetPrimAtPath("/World/Tasks")
+            for prim in (root.GetChildren() if root else ()):
+                UsdGeom.Imageable(prim).CreateVisibilityAttr("inherited" if shown else "invisible")
+            self.markers_hidden = not shown
+        except Exception as exc:                                 # noqa: BLE001
+            if not shown:
+                self.problems.append(f"task markers not hidden: {type(exc).__name__}: {exc}")
 
     def frames(self) -> Dict[str, Any]:
         """mount id -> RGB ``uint8`` array (H, W, 3); only complete frames."""
@@ -186,7 +207,7 @@ class OnboardSensors:
                 "vehicle_scale": round(self.scale, 4), "intrinsics_ok": self.intrinsics_ok,
                 "rendering": ({"tractor": self.active[0], "mounts": list(self.active[1])}
                               if self.active else None),
-                "render_products": len(self._products),
+                "render_products": len(self._products), "task_markers_hidden": self.markers_hidden,
                 "allocations": self.allocations, "releases": self.releases,
                 "problems": self.problems[-3:]}
 

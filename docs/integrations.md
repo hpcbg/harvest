@@ -141,7 +141,9 @@ adapted from WISEPACK):
 That is the whole startup: open the URL it prints and click **Start simulation** on
 the Live Farm tab when you want the simulator.  The explicit modes below remain for
 automation and compatibility (`./run_harvest_dashboard.sh <mode>`); nothing in the
-dashboard or the onboarding needs them.
+dashboard or the onboarding needs them.  The `dashboard` and `isaac` modes also prepare
+the MuJoCo CPU engine in the background on the first launch
+([how, and how to switch it off](live-farm-simulation.md#how-mujoco-is-set-up)).
 
 | Mode | What runs | Fleet backend |
 |---|---|---|

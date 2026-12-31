@@ -29,7 +29,7 @@ restarts the day inside the running session.
 
 | | |
 |---|---|
-| ![Stopped preview, Browser 3D](media/live-farm/stopped-preview-browser3d.jpg) Stopped preview (Browser 3D, off-grid profile) | ![ZETRABOT model](media/live-farm/zetrabot-closeup-browser3d.jpg) ZETRABOT-inspired model with a mower, Lightweight CPU session |
+| ![Stopped preview, Browser 3D](media/live-farm/stopped-preview-browser3d.jpg) Stopped preview (Browser 3D, grid profile) | ![ZETRABOT model](media/live-farm/zetrabot-closeup-browser3d.jpg) ZETRABOT-inspired model with a mower, Lightweight CPU session |
 | ![Kiwi row](media/live-farm/kiwi-row-browser3d.jpg) Orchard-row view | ![Depot](media/live-farm/depot-browser3d.jpg) Charging depot |
 | ![Farm map](media/live-farm/farm-map.jpg) Farm map (no WebGL needed) | ![Isaac Sim](media/live-farm/isaac-whole-farm.jpg) The same farm in the real Isaac Sim camera |
 | ![MuJoCo session](media/live-farm/mujoco-session-browser3d.jpg) MuJoCo CPU day, Browser 3D | ![Agrivoltaics](media/live-farm/agrivoltaics-browser3d.jpg) Agrivoltaics study profile, Lightweight CPU, Browser 3D |
@@ -45,7 +45,7 @@ captures: [map](media/live-farm/mobile-farm-map.jpg),
 | | Lightweight CPU | MuJoCo CPU | Isaac Sim |
 |---|---|---|---|
 | Shown as | Kinematic simulation | CPU rigid-body physics | PhysX vehicle physics, RTX camera |
-| Needs | nothing beyond `requirements.txt` | one-time `./scripts/setup_mujoco.sh` (headless, no OpenGL) | NVIDIA GPU, Isaac Sim 6, the ROS 2 bridge container |
+| Needs | nothing beyond `requirements.txt` | prepared by the first launch (headless, no OpenGL) | NVIDIA GPU, Isaac Sim 6, the ROS 2 bridge container |
 | Motion | positions advanced along planned routes at a set speed | rigid chassis on four driven wheels; contact with ground and obstacles | PhysX wheeled vehicle driven by the same goals |
 | What HARVEST sets | the pose (it is kinematic, and says so) | bounded wheel-velocity commands only | drive commands; routes from the shared planner |
 | What is read back | — | position, heading, velocity, contacts | pose, speed, docking, from PhysX |
@@ -66,18 +66,31 @@ Reports from a stopped, superseded or different engine are refused and counted
 (`refused` in `/api/simulator/state`); a failed session is suspended rather than
 continued on a clock.
 
-### Setting up MuJoCo
+### How MuJoCo is set up
 
-```bash
-./scripts/setup_mujoco.sh              # once; creates or reuses .venv-mujoco in the project
-./scripts/setup_mujoco.sh --check      # diagnose only
-./scripts/setup_mujoco.sh --recreate   # rebuild that environment (only one this script made)
-python3 -m harvest_integrations.control mujoco-check    # the same diagnosis, on its own
-```
+You do nothing. `./run_harvest_dashboard.sh` starts a check in the background, as you,
+and the dashboard does not wait for it:
 
-The setup installs `requirements-mujoco.txt` there and then imports MuJoCo,
-compiles a model, steps it and runs the real HARVEST worker. Nothing is installed
-system-wide, and never from a browser request.
+| State | What happens | What the page shows |
+|---|---|---|
+| checking | The interpreters below are tried. One that works is used as it is: no pip, no network. | nothing, or *Preparing MuJoCo CPU…* |
+| installing | Only if none works: `.venv-mujoco` is created in the project and `requirements-mujoco.txt` installed there, once. | *Preparing MuJoCo CPU…*; its Start is disabled, the other engines are not |
+| validating | MuJoCo is imported, a model stepped and the real HARVEST worker run offline, without touching a session. | the same |
+| ready | The engine becomes selectable without a reload or restart. If Automatic now means MuJoCo, the line says so before you start. | *MuJoCo CPU is ready.* |
+| failed | Nothing is retried until the next launch. | the reason and what to do; Lightweight CPU and Isaac Sim work |
+
+It needs Python 3.10+ with venv support (Debian/Ubuntu: `apt install python3-venv`) and
+access to a Python package index, once. It never uses sudo, never changes another
+environment or a `.venv-mujoco` it did not make, never rebuilds one by itself and is
+never started by a page, `status` or `stop` (`stop` ends one that is running; the next
+launch continues it). The log is `mujoco_setup.log` in the run directory
+(`/tmp/harvest-isaac-<uid>`).
+
+**Offline or managed computers.** `HARVEST_MUJOCO_AUTOSETUP=0 ./run_harvest_dashboard.sh`
+installs nothing; an environment that already works is still used. Or name a prepared
+interpreter with `HARVEST_MUJOCO_PYTHON`, which also switches the setup off. pip's own
+settings (`PIP_INDEX_URL`, `pip.conf`, proxies) are honoured, so an internal package
+index works too.
 
 The interpreter is looked for on the **host**, in this order: `HARVEST_MUJOCO_PYTHON`,
 `.venv-mujoco`, `.venv`, the interpreter running the controller. The first that passes
@@ -103,6 +116,29 @@ so the controller stops and pivots at corners sharper than 30°. A tractor that
 is told to move and makes neither 0.25 m nor 8° of progress in 5 s is reported
 `blocked`, and a blocked tractor cannot report arrival.
 
+### When tractors meet
+
+There is **no traffic coordination**: no right of way, no route reservation, no
+replanning around another moving tractor. What happens depends on the engine.
+
+- **Lightweight CPU** is kinematic and has no contact between vehicles. Two tractors
+  can be drawn overlapping (up to 1.4 m deep in our runs). An overlap there is not a
+  collision, and must not be counted as one.
+- **MuJoCo CPU and Isaac Sim** have contact. Tractors that meet head-on push against
+  each other and can block for the rest of the day; one can also push another off its
+  line until it stands against a trellis. HARVEST keeps such a task unfinished, and a
+  blocked tractor is reported as `blocked`. Nothing completes it artificially.
+
+It is rare on the Pilot 6 profiles (three tractors, six tasks) and common on the
+larger default farm: MuJoCo completed 12, 16 and 17 of its 20 tasks in three seeded
+days, where Lightweight completed all 20. For a complete day on a CPU use Lightweight
+or a Pilot 6 profile. The reported positions, speeds and `blocked_reason` are enough to
+detect a standstill later without changing how the vehicles drive.
+
+Separately, HARVEST's scheduler sometimes moves a task back and forth between two
+tractors from one second to the next. Each then turns for its new goal. This is older
+than the physical engines and is not corrected here.
+
 ### Isaac Sim
 
 The launcher, controller, ROS 2 bridge, MJPEG preview, camera commands and the
@@ -122,7 +158,7 @@ cutting, pruning or harvesting process is simulated in any engine.
 | Farm map | this browser (Canvas 2D) — used automatically when WebGL is unavailable, lost or disabled; includes an HTML fleet and task list | yours alone |
 | Isaac camera | Isaac Sim's RTX camera, relayed as MJPEG | **shared**: one camera, every viewer sees it; pause, snapshot and fullscreen are local |
 
-The label on the picture names both, e.g. *View: Farm map · Engine: MuJoCo CPU*.
+The line above the picture names both, e.g. *View: Farm map · Engine: MuJoCo CPU*.
 Switching views keeps the mission, the selection and the session.
 
 Live Farm shows no recording and no example image. Without a GPU, Isaac Sim or
@@ -303,7 +339,8 @@ replay, the Snapshot button and dataset export are unrelated and unchanged.
 | Symptom | Cause / what to do |
 |---|---|
 | Automatic chose Lightweight CPU | The line under the selector says why (no GPU, Isaac Sim not found, MuJoCo not installed). |
-| MuJoCo is "unavailable here" | The page gives the reason. Usually: `./scripts/setup_mujoco.sh`, then **Recheck availability**. |
+| MuJoCo is "unavailable here" | The page gives the reason and the repair; `mujoco_setup.log` has the detail. After repairing it, run `./run_harvest_dashboard.sh` again (a running stack is left as it is). |
+| MuJoCo has to be checked or repaired by hand | `./scripts/setup_mujoco.sh --check` diagnoses and installs nothing; without an option it does what the launcher does; `--recreate` rebuilds an environment it made. `python3 -m harvest_integrations.control mujoco-check` lists every interpreter tried. |
 | A tractor with the trailer stops | The selection card gives the reason, for example no clearance or a turn too tight for the pair. The task stays open. |
 | Start is disabled | The chosen engine cannot run here; choose another or Automatic. |
 | No engine can start | Choose Lightweight CPU (it needs no GPU, Isaac Sim or MuJoCo). If that fails too, the card gives the actual cause and Diagnostics has the detail; no recording is shown in its place. |

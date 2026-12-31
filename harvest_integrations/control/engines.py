@@ -104,7 +104,9 @@ class EngineRegistry:
                  mujoco_python: Optional[str] = None,
                  overrides: Optional[Dict[str, Dict[str, Any]]] = None,
                  cache_s: float = 20.0,
-                 mujoco_prober: Optional[Callable[..., Dict[str, Any]]] = None) -> None:
+                 mujoco_prober: Optional[Callable[..., Dict[str, Any]]] = None,
+                 mujoco_setup_state: Optional[Callable[[], Optional[Dict[str, Any]]]] = None
+                 ) -> None:
         self.repo = Path(repo)
         self.env = dict(os.environ if env is None else env)
         self.dashboard_url = dashboard_url or (
@@ -118,6 +120,9 @@ class EngineRegistry:
         self.mujoco = mujoco_env.MujocoEnvironment(
             self.repo, self.env, controller_python=self.local_python, explicit=mujoco_python,
             **({"prober": mujoco_prober} if mujoco_prober else {}))
+        #: Reads what the launcher's background setup is doing (a small file).
+        self._setup_state = mujoco_setup_state or (lambda: None)
+        self._setup_was_active = False
         #: Tests and fixtures may pin an engine's availability / argv.
         self.overrides = overrides or {}
         self._cache_s = cache_s
@@ -131,7 +136,50 @@ class EngineRegistry:
         """The interpreter that passed the MuJoCo check (None when none did)."""
         return self.mujoco.discover().get("python")
 
-    def _check(self, engine: str, refresh: bool = False) -> Dict[str, Any]:
+    def _check_mujoco(self, refresh: bool, setup: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """The MuJoCo check, aware of an automatic setup in progress."""
+        setup = {} if self.mujoco.explicit else (setup or {})
+        state = setup.get("state")
+        preparing = {"available": False, "reason": "mujoco_preparing", "version": None,
+                     "source_label": None, "checked_unix": None}
+        if state in ("installing", "validating"):
+            # The environment is being written: probing it now would load half
+            # a package, and once per file change at that.
+            self._setup_was_active = True
+            return preparing
+        if self._setup_was_active:                # just finished: look afresh, once
+            self._setup_was_active, refresh = False, True
+        found = self.mujoco.public(refresh)
+        if found["available"]:
+            return found
+        if state == "checking":
+            return preparing
+        if state == "off" and found["reason"] == "mujoco_not_installed":
+            return dict(found, reason="mujoco_setup_off")
+        if state == "failed" and setup.get("reason") in mujoco_env.REASONS and (
+                found["reason"] in ("mujoco_not_installed", "mujoco_setup_incomplete")
+                or setup["reason"] == "mujoco_setup_unowned"):
+            found = dict(found, reason=setup["reason"])   # why it is not installed
+        return found
+
+    def setup_step(self) -> Optional[str]:
+        """Changes whenever the automatic setup takes a step (one file read)."""
+        setup = self._setup_state()
+        return f"{setup['state']}:{setup.get('started_unix')}" if setup else None
+
+    def mujoco_setup(self) -> Optional[Dict[str, Any]]:
+        """The automatic setup for a status document: state and sentences only."""
+        setup = self._setup_state()
+        if not setup or self.mujoco.explicit:
+            return None
+        message, repair = mujoco_env.REASONS.get(setup.get("reason") or "", (None, None))
+        return {"state": setup["state"],
+                "active": setup["state"] in ("checking", "installing", "validating"),
+                "reason": setup.get("reason"), "message": message, "repair": repair,
+                "started_unix": setup.get("started_unix")}
+
+    def _check(self, engine: str, refresh: bool = False,
+               setup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         out: Dict[str, Any] = {"id": engine, "label": LABELS[engine], "motion": MOTION[engine],
                                "views": list(VIEWS[engine]), "available": False,
                                "reason": None, "message": None, "version": None,
@@ -145,7 +193,7 @@ class EngineRegistry:
             out["available"] = True
             out["version"] = "bundled"
         elif engine == "mujoco":
-            found = self.mujoco.public(refresh)
+            found = self._check_mujoco(refresh, setup)
             out.update(available=found["available"], reason=found["reason"],
                        version=found["version"], source=found["source_label"],
                        checked_unix=found["checked_unix"])
@@ -169,8 +217,15 @@ class EngineRegistry:
 
     def capabilities(self, refresh: bool = False) -> List[Dict[str, Any]]:
         """Every engine, in preference order, with why it can or cannot run."""
-        signature = None if "available" in (self.overrides.get("mujoco") or {}) \
-            else self.mujoco.signature()
+        setup = self._setup_state()
+        if "available" in (self.overrides.get("mujoco") or {}):
+            signature = None
+        else:
+            # A step of the automatic setup invalidates the cache.  While files
+            # are being written, only such a step does -- not every new file.
+            step = tuple((setup or {}).get(key) for key in ("state", "reason", "started_unix"))
+            signature = (step,) if step[0] in ("installing", "validating") \
+                else (step, self.mujoco.signature())
         with self._lock:
             if (not refresh and self._cache is not None
                     and time.monotonic() - self._cache[0] < self._cache_s
@@ -183,7 +238,7 @@ class EngineRegistry:
                         and time.monotonic() - self._cache[0] < self._cache_s
                         and self._cache[2] == signature):
                     return self._cache[1]
-            result = [self._check(engine, refresh) for engine in PREFERENCE]
+            result = [self._check(engine, refresh, setup) for engine in PREFERENCE]
             with self._lock:
                 self._cache = (time.monotonic(), result, signature)
         return result
@@ -213,6 +268,9 @@ class EngineRegistry:
                     why += " · the most capable engine available here."
                 return {"requested": AUTO, "engine": engine, "available": True,
                         "reason": why, "reason_code": None}
+            if engines[engine]["reason"] == "mujoco_preparing":
+                skipped.append(f"{LABELS[engine]} is still being prepared.")
+                continue
             skipped.append(f"{LABELS[engine]} is unavailable ({engines[engine]['message']})")
         return {"requested": AUTO, "engine": None, "available": False,
                 "reason": "No simulation engine can run on this computer.",

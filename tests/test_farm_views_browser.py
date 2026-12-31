@@ -142,6 +142,52 @@ class FarmViewsBrowserTest(unittest.TestCase):
         self.assertFalse(self.js("FV.store.live"))
         self.assertFalse(self.js("document.getElementById('lv-engine').disabled"))   # may choose again
 
+    # ── what is on screen is said beside the picture, never on it ────────────
+    def test_the_description_never_covers_the_picture(self):
+        self.open()
+        boxes = """(() => {const r = id => {const b = document.getElementById(id).getBoundingClientRect();
+            return {top: b.top, bottom: b.bottom, left: b.left, right: b.right, width: b.width};};
+            return {line: r('lv-viewline'), status: r('lv-fvflag'), what: r('lv-fvflag2'), stage: r('lv-stage'),
+                    page: document.documentElement.scrollWidth, window: innerWidth,
+                    bar: Math.max(...[...document.querySelectorAll('#lv-viewbar button, #lv-viewbar select')]
+                        .filter(e => e.offsetParent).map(e => e.getBoundingClientRect().right))};})()"""
+
+        def check(where):
+            b = self.js(boxes)
+            self.assertGreater(b["status"]["width"], 0, where)
+            self.assertGreater(b["what"]["width"], 0, where)
+            for box in (b["line"], b["status"], b["what"]):
+                self.assertLessEqual(box["bottom"], b["stage"]["top"] + 0.5, (where, b))
+            self.assertLessEqual(max(b["status"]["right"], b["what"]["right"]), b["window"], where)
+            self.assertLessEqual(b["page"], b["window"], where)
+            self.assertLessEqual(b["bar"], b["window"], where)
+            texts = [self.page.inner_text("#lv-fvflag"), self.page.inner_text("#lv-fvflag2")]
+            for text in texts:                                      # said once, and not inside the picture
+                self.assertNotIn(text, self.page.inner_text("#lv-stage"), where)
+            return texts
+
+        def everywhere(state):
+            for width, height in ((1280, 860), (390, 844)):
+                self.page.set_viewport_size({"width": width, "height": height})
+                self.page.wait_for_timeout(250)
+                for onboard in (False, True):
+                    self.js("fvOnboard('tractor_2', 'rear_rgb')" if onboard else "fvReset()")
+                    self.page.wait_for_timeout(200)
+                    status, what = check((state, width, onboard))
+                    self.assertIn({"stopped": "stopped", "running": "Live"}[state], status)
+                    if onboard:
+                        for part in ("tractor_2", "Rear RGB"):
+                            self.assertIn(part, what)
+            self.page.set_viewport_size({"width": 1280, "height": 860})
+
+        everywhere("stopped")
+        self.start()
+        everywhere("running")
+        self.page.click("#lv-fs")
+        self.wait("!!document.fullscreenElement")
+        self.page.wait_for_timeout(300)
+        check("fullscreen")
+
     # ── Browser 3D, switching views, a lost renderer ─────────────────────────
     def test_browser_3d_switching_views_keeps_the_session_and_a_lost_renderer_falls_back(self):
         self.open()

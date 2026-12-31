@@ -448,7 +448,8 @@ class SimulatorManager:
                     resolution = self.engines.resolve(requested, refresh=True)
                     if not resolution["available"]:
                         code = resolution["reason_code"] or "engine_unavailable"
-                        if record is None:
+                        # "Not ready yet" is no failed launch: nothing is recorded.
+                        if record is None and code != "mujoco_preparing":
                             self._fail(launch_id, code if code in REASONS else "engine_unavailable",
                                        engine=None if requested == AUTO else requested,
                                        requested=requested, detail=resolution["reason"])
@@ -748,6 +749,8 @@ class SimulatorManager:
         chosen = self.selection()
         out: Dict[str, Any] = {
             "schema": VERSION, "process": "stopped", "managed": False,
+            # Changes with every step of the MuJoCo setup: re-read the choices.
+            "setup_step": self.engines.setup_step(),
             "stage": None, "stage_label": None, "stage_since_unix": None,
             "stage_order": [],
             "launch_id": None, "started_unix": None, "session_id": None,
@@ -873,6 +876,7 @@ class SimulatorManager:
         "Automatic" resolves to right now.  No engine is started to find out."""
         return {"engines": self.engines.capabilities(refresh),
                 "automatic": self.engines.resolve(AUTO),
+                "setup": self.engines.mujoco_setup(),
                 "preference": list(engine_registry.PREFERENCE)}
 
     # -------------------------------------------------------------- camera --

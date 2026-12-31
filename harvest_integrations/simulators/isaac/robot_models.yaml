@@ -69,6 +69,11 @@ models:
       collider: sphere
       static_friction: 1.2
       dynamic_friction: 1.0
+      # The front tyres grip less, so the chassis turns about its rear axle:
+      # measured in a vine lane, 0.83 m off the line before and 0.04 m after
+      # (with the closed yaw loop).  Stands in for a steered front axle.
+      front_static_friction: 0.3
+      front_dynamic_friction: 0.25
     drive:
       kind: skid_steer
       # Wheel DOFs, by joint name, grouped per side. A USD model brings its own

@@ -393,10 +393,13 @@
     .lv-stage.farm.card .lv-empty{display:flex;inset:auto 10px 10px auto;max-width:min(380px,calc(100% - 20px));max-height:calc(100% - 60px);align-items:flex-start;justify-content:flex-start;text-align:left;background:rgba(16,18,16,.9);border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:12px 14px}
     .lv-stage.farm.card .lv-empty .le-a{justify-content:flex-start}
     .lv-stage.farm.paused .fv-host{filter:grayscale(.6) brightness(.8)}
-    .lv-flag.fv{left:10px;top:10px}
-    .lv-flag.fv.live{background:rgba(15,81,50,.9)}
-    .lv-flag.fv.warn{background:rgba(140,70,0,.92)}
-    .lv-flag.fv2{left:auto;right:10px;top:10px;background:rgba(0,0,0,.6);font-weight:500}
+    .lv-viewline{display:none;flex-wrap:wrap;gap:4px 12px;align-items:center;margin:0 0 6px;font-size:12px;line-height:1.5;color:var(--text2)}
+    .lv-viewline.show{display:flex}
+    .lv-vl,.lv-vl2{display:none;min-width:0;overflow-wrap:anywhere}
+    .lv-vl.show,.lv-vl2.show{display:inline}
+    .lv-vl{font-weight:600;padding:2px 9px;border-radius:5px;background:var(--surface2,rgba(0,0,0,.08));color:var(--text)}
+    .lv-vl.live{background:#0f5132;color:#fff}
+    .lv-vl.warn{background:#8c4600;color:#fff}
     .fv-tip{position:absolute;left:10px;bottom:38px;max-width:calc(100% - 20px);font-size:11px;padding:4px 8px;border-radius:5px;background:rgba(0,0,0,.6);color:#e8e5d8;pointer-events:none;display:none}
     .lv-stage.farm .fv-tip.show{display:block}
     .lv-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px}
@@ -819,7 +822,7 @@
           <span id="lv-fcam-wrap" style="display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap">
             <label class="lv-lab" for="lv-fcam">Camera</label>
             <select id="lv-fcam" onchange="fvCamSelect(this.value)"></select>
-            <span id="lv-onb-wrap" style="display:none;gap:6px;align-items:center">
+            <span id="lv-onb-wrap" style="display:none;gap:6px;align-items:center;flex-wrap:wrap;min-width:0">
               <label class="sr-only" for="lv-onb-tractor">Onboard camera: tractor</label>
               <select id="lv-onb-tractor" onchange="fvOnboardPick()"></select>
               <label class="sr-only" for="lv-onb-mount">Onboard camera: view</label>
@@ -832,10 +835,13 @@
             <label class="lv-check" id="lv-lowcost-wrap"><input type="checkbox" id="lv-lowcost" onchange="fvLowCost(this.checked)"> Low detail</label>
           </span>
         </div>
+        <!-- What is being looked at, said once and OUTSIDE the picture. -->
+        <div class="lv-viewline" id="lv-viewline">
+          <span class="lv-vl" id="lv-fvflag" role="status"></span>
+          <span class="lv-vl2" id="lv-fvflag2"></span>
+        </div>
         <div class="lv-stage" id="lv-stage" tabindex="0" aria-label="Farm view. Arrow keys move the view, plus and minus zoom, 0 resets it. With the Isaac camera: arrow keys orbit and tilt.">
           <div class="fv-host" id="lv-farm"></div>
-          <div class="lv-flag fv" id="lv-fvflag"></div>
-          <div class="lv-flag fv2" id="lv-fvflag2"></div>
           <div class="fv-tip" id="lv-fvtip"></div>
           <img id="lv-img" alt="Live view of the farm from the simulator's camera">
           <div class="lv-flag" id="lv-flag"></div>
@@ -3098,11 +3104,15 @@ function fvOnboard(id,mount){
   id=id||(FV.onb&&FV.onb.id)||(FV.sel&&FV.sel.type==='tractor'&&FV.sel.id)||ids[0];
   mount=mount||(FV.onb&&FV.onb.mount)||S.order[0];
   if(!id||!ids.includes(id)||!S.mounts[mount])return;
-  const want={id,mount};
-  if(FV.view.preset('onboard',want)){FV.onb=want;FV.note='';FV.sel={type:'tractor',id};FV.view.setSelection(FV.sel);}
+  const want={id,mount},other=!FV.onb||FV.onb.id!==id||FV.onb.mount!==mount;
+  if(FV.view.preset('onboard',want)){FV.onb=want;FV.note='';FV.sel={type:'tractor',id};FV.view.setSelection(FV.sel);
+    // A native picture of the previous mount must not stand under the new label
+    // (nothing is sent: the capture nobody fetches any more ends by itself).
+    if(FV.native.on&&other){FV.native.on=false;fvNativeStop();}}
   fvRefresh(true);liveRender();
 }
-function fvOnboardPick(){fvOnboard(lvEl('lv-onb-tractor').value,lvEl('lv-onb-mount').value);if(FV.native.on)fvNativeAsk(false);}
+/* change: the two selectors.  A native capture follows the choice. */
+function fvOnboardPick(){const was=FV.native.on;fvOnboard(lvEl('lv-onb-tractor').value,lvEl('lv-onb-mount').value);if(was)fvNativeAsk(false);}
 function fvReset(){
   FV.onb=null;
   if(FV.view)FV.view.reset();
@@ -3144,6 +3154,7 @@ function fvNativeStart(){
         if(FV.onb&&head[0]===FV.onb.id&&head[1]===FV.onb.mount){
           const url=URL.createObjectURL(await r.blob());const old=img.src;img.src=url;img.style.display='';
           if(old&&old.startsWith('blob:'))URL.revokeObjectURL(old);FV.native.frames++;FV.native.last=Date.now();
+          if(!FV.native.shown){FV.native.shown=true;liveRender();}
         }
       }
     }catch(_){ }
@@ -3157,7 +3168,7 @@ function fvNativeStart(){
   FV.native.last=Date.now();tick();
 }
 function fvNativeStop(){
-  clearTimeout(FV.native.timer);FV.native.timer=null;
+  clearTimeout(FV.native.timer);FV.native.timer=null;FV.native.shown=false;
   const img=document.getElementById('lv-onb-img');
   if(img){if(img.src&&img.src.startsWith('blob:'))URL.revokeObjectURL(img.src);img.remove();}
 }
@@ -3172,7 +3183,7 @@ function fvChoice(){
   FV.touched=true;
   FV.choice.engine=lvEl('lv-engine').value||null;
   FV.choice.profile=lvEl('lv-profile').value||null;
-  SIM.startErr='';FV.recheckNote='';
+  SIM.startErr='';FV.recheckNote='';FV.setupNote='';
   liveRender();
 }
 function fvRenderCamSelect(){
@@ -3203,6 +3214,19 @@ function fvRenderCamSelect(){
   const want=onb?'onboard':d.preset==='free'?'free':(d.target||d.follow)?d.preset+':'+(d.target||d.follow):d.preset;
   if(document.activeElement!==sel&&sel.value!==want&&[...sel.options].some(o=>o.value===want))sel.value=want;
 }
+/* The launcher's one-time background setup of MuJoCo CPU: what it is doing and,
+   once, what became of it.  Read from the status document; asks for nothing. */
+const FV_SETUP={checking:'looking for a working MuJoCo',installing:'downloading and installing it for this project, first start only',validating:'testing it'};
+function fvSetupHtml(E,shown){
+  const s=E.setup,mj=E.choices.find(c=>c.id==='mujoco'),auto=(E.automatic||{}).engine,p=FV.setup||{};
+  const busy=!!(s&&s.active&&mj&&!mj.available);
+  if(p.busy&&!busy)FV.setupNote=mj&&mj.available?'MuJoCo CPU is ready.'+(shown==='auto'&&auto!==p.auto&&auto==='mujoco'?' Automatic now selects it.':'')
+    :s&&s.state==='failed'?'MuJoCo CPU could not be prepared. '+(s.repair||''):'';
+  if(busy)FV.setupNote='';
+  FV.setup={busy,auto};
+  if(busy)return '<span id="lv-setup"><strong>Preparing MuJoCo CPU…</strong> '+lvEsc(FV_SETUP[s.state]||'')+'.</span> ';
+  return FV.setupNote&&!(shown==='mujoco'&&mj&&!mj.available)?'<span id="lv-setup">'+lvEsc(FV.setupNote)+'</span> ':'';
+}
 /* The Simulator / Farm bar, the reason line and the Stop confirmation. */
 function fvRenderBars(m){
   const S=SIM.doc,ctl=fvControl(),sim=fvSim(),E=S&&S.engines,farm=S&&S.farm,can=!!(S&&S.can_control);
@@ -3213,9 +3237,12 @@ function fvRenderBars(m){
   if(ctl){
     const eng=lvEl('lv-engine'),prof=lvEl('lv-profile');
     const sig=JSON.stringify([E&&E.choices,farm&&farm.profiles]);
+    const optText=c=>c.label+(c.reason==='mujoco_preparing'?' — preparing…':c.available===false?' — unavailable here':'');
+    // Availability changes in place, also while the list has the focus.
+    if(E)for(const c of E.choices){const o=[...eng.options].find(x=>x.value===c.id),t=optText(c);if(o&&o.textContent!==t)o.textContent=t;}
     if(sig!==FV.sig.opts&&document.activeElement!==eng&&document.activeElement!==prof){
       FV.sig.opts=sig;
-      eng.innerHTML=(E?E.choices:[{id:'',label:'Isaac Sim'}]).map(c=>`<option value="${lvEsc(c.id)}">${lvEsc(c.label)}${c.available===false?' — unavailable here':''}</option>`).join('');
+      eng.innerHTML=(E?E.choices:[{id:'',label:'Isaac Sim'}]).map(c=>`<option value="${lvEsc(c.id)}">${lvEsc(optText(c))}</option>`).join('');
       prof.innerHTML=(farm?farm.profiles:[]).map(p=>`<option value="${lvEsc(p.id)}">${lvEsc(p.label)}</option>`).join('');
     }
     const showEngine=session?(sim.requested_engine||sim.engine||''):(FV.choice.engine||(E&&E.selected)||'');
@@ -3241,6 +3268,9 @@ function fvRenderBars(m){
         const a=E.automatic||{};
         whyHtml=lvEsc(a.reason||'Automatic chooses the best engine available on this computer.');
         if(a.available===false)startBlock='No simulation engine can run on this computer';
+      }else if(choice&&choice.reason==='mujoco_preparing'){
+        whyHtml='<strong>'+lvEsc(choice.label)+'</strong> stays selected; Start simulation is enabled as soon as it is ready. Lightweight CPU can be used meanwhile.';
+        startBlock=choice.label+' is still being prepared';
       }else if(choice&&choice.available===false){
         // The selection stays where the operator put it.  Say why it cannot run
         // and what repairs it; another engine is offered, never substituted.
@@ -3256,6 +3286,7 @@ function fvRenderBars(m){
         +(pick.study?' <em>Study scenario, not an installation.</em>':'');
       if(can)whyHtml+=' Starting begins a new farm day with this farm’s tasks, tractor positions and energy inputs; your view, camera and selection, and the Operations and ROI results, are kept.';
     }
+    if(!session&&E)whyHtml=fvSetupHtml(E,showEngine)+whyHtml;
     if(SIM.startErr)whyHtml+=' <span class="w-bad">'+lvEsc(SIM.startErr)+'</span>';
     if(FV.recheckNote)whyHtml+=' <span id="lv-recheck-note">'+lvEsc(FV.recheckNote)+'</span>';
     if(FV.note)whyHtml+=' '+lvEsc(FV.note);
@@ -3266,7 +3297,7 @@ function fvRenderBars(m){
     // A failure that trying again cannot fix (bad settings, nothing installed)
     // offers no retry of the SAME engine: choose another one, or an alternative.
     const dead=failed&&sim.retryable===false&&(!E||showEngine===(sim.requested_engine||sim.engine)||showEngine===sim.engine);
-    const unavailable=!!(choice&&choice.available===false&&showEngine!=='auto');
+    const unavailable=!!(choice&&choice.available===false&&showEngine!=='auto');   // failed or still being prepared
     const light=E&&E.choices.find(c=>c.id==='lightweight'&&c.available);
     const bsig=JSON.stringify([sim.process,can,simCan('start'),simCan('stop'),starting,startBlock,FV.stopping,failed&&sim.retryable,alts,reach,dead,showEngine,simCan('recheck'),FV.rechecking,unavailable,!!light]);
     if(bsig!==FV.sig.btns){
@@ -3315,7 +3346,7 @@ function fvRenderBars(m){
     fvRenderCamSelect();
   }
 }
-/* The label over the view: what is being looked at, never more than is known. */
+/* The line above the view: what is being looked at, never more than is known. */
 function fvFlags(m,farm){
   const f1=lvEl('lv-fvflag'),f2=lvEl('lv-fvflag2'),sim=fvSim();
   let text='',cls='';
@@ -3330,7 +3361,7 @@ function fvFlags(m,farm){
     else if(fvControl())text='Preview · simulation stopped';
     else text=FV.store.live?'Live · reported positions':'Preview · no simulator connected';
   }
-  f1.textContent=text;f1.className='lv-flag fv'+(cls?' '+cls:'')+(text?' show':'');
+  f1.textContent=text;f1.className='lv-vl'+(cls?' '+cls:'')+(text?' show':'');
   let label=farm?'View: '+FV_VIEW_LABEL[FV.kind]+(sim.engine_label&&fvSession()?' · Engine: '+sim.engine_label:''):'';
   const onb=farm&&FV.view&&FV.view.describe().onboard;
   // The native picture belongs to one session, one tractor, one mount: when any
@@ -3339,17 +3370,20 @@ function fvFlags(m,farm){
   const nb=lvEl('lv-onb-native');
   if(nb){const show=FV.native.on||fvNativeOffered();nb.style.display=show?'':'none';
     nb.textContent=FV.native.on?'Back to Browser 3D rendering':'Native Isaac capture';
-    nb.title=FV.native.on?'Stop the simulator rendering this camera':'Ask Isaac Sim itself to render this camera (shared by all viewers)';}
+    nb.title=FV.native.on?'Stop the simulator rendering this camera':'Ask Isaac Sim itself to render this camera (shared by all viewers; task markers are hidden in the Isaac stage meanwhile)';}
   if(onb){
     // Which tractor, which mount, and what is actually drawing the picture.
     const S=FV.store.sensors(),m=S&&S.mounts[onb.mount];
-    label='Onboard · '+onb.id+' · '+(m?m.label:onb.mount)+(FV.native.on
+    label='Onboard · '+onb.id+' · '+(m?m.label:onb.mount)+(FV.native.on&&!FV.native.shown
+      ?' · fixed mount (simulation estimate) · Browser 3D rendering until the native Isaac capture arrives'
+      :FV.native.on
       ?' · fixed mount (simulation estimate) · Native Isaac capture (RTX), shared'+(FV.native.note?' · '+FV.native.note:'')
       :onb.rgb
-      ?' · fixed mount (simulation estimate) · Browser 3D rendering'+(sim.engine_label&&fvSession()?' of '+sim.engine_label+' state':'')
+      ?' · fixed mount (simulation estimate) · Browser 3D rendering'+(sim.engine_label&&fvSession()&&FV.store.live?' of '+sim.engine_label+' state':'')
       :' · shown as a field of view on the map — a camera picture needs the Browser 3D view');
   }
-  f2.textContent=label;f2.className='lv-flag fv2'+(label?' show':'');
+  f2.textContent=label;f2.className='lv-vl2'+(label?' show':'');
+  lvEl('lv-viewline').classList.toggle('show',!!(text||label));
 }
 function fvModel(){
   if(!fvBrowser()||!FV.view||!FV.store||!FV.store.layout)return null;

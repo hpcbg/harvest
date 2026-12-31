@@ -61,6 +61,9 @@ class SimulatorControl:
         self._last_day_token: Optional[str] = None
         self._choices: Optional[Dict[str, Any]] = None
         self._choices_at = 0.0
+        self._setup_step: Optional[str] = None
+        #: What "Automatic" meant in the last status document handed out.
+        self._shown_automatic: Optional[str] = None
         self.last_expectation: Optional[Dict[str, Any]] = None
 
     @classmethod
@@ -121,7 +124,15 @@ class SimulatorControl:
             result = {"reachable": False, "reason": exc.reason, "status": None}
         with self._lock:
             self._cached, self._cached_at = result, time.monotonic()
+            step = (result["status"] or {}).get("setup_step")
+            if result["reachable"] and step != self._setup_step:
+                self._setup_step, self._choices_at = step, float("-inf")
         return result
+
+    @staticmethod
+    def _choices_of(reply: Dict[str, Any]) -> Dict[str, Any]:
+        return {"engines": reply.get("engines") or [], "automatic": reply.get("automatic"),
+                "setup": reply.get("setup"), "preference": reply.get("preference") or []}
 
     def choices(self, max_age_s: float = 15.0) -> Optional[Dict[str, Any]]:
         """The engines that can run on the host and what Automatic means now
@@ -129,6 +140,8 @@ class SimulatorControl:
         if not self.configured:
             return None
         with self._lock:
+            if ((self._choices or {}).get("setup") or {}).get("active"):
+                max_age_s = min(max_age_s, 1.0)        # MuJoCo is being prepared: follow it
             if self._choices is not None and time.monotonic() - self._choices_at < max_age_s:
                 return self._choices
         try:
@@ -137,8 +150,7 @@ class SimulatorControl:
             return self._choices
         if not reply.get("ok"):
             return self._choices
-        result = {"engines": reply.get("engines") or [], "automatic": reply.get("automatic"),
-                  "preference": reply.get("preference") or []}
+        result = self._choices_of(reply)
         with self._lock:
             self._choices, self._choices_at = result, time.monotonic()
         return result
@@ -220,6 +232,8 @@ class SimulatorControl:
                     and simulator["launch_id"]:
                 actions.append("stop")
         choices = self.choices() if controller["reachable"] else None
+        if choices:
+            self._shown_automatic = (choices.get("automatic") or {}).get("engine")
 
         return {
             "schema": SCHEMA,
@@ -248,6 +262,8 @@ class SimulatorControl:
                     for e in choices["engines"]],
                 "automatic": choices.get("automatic"),
                 "selected": simulator["requested_engine"] or AUTO,
+                # The launcher's one-time background setup of MuJoCo CPU.
+                "setup": choices.get("setup"),
             },
             "simulator": simulator,
             "camera": camera,
@@ -265,7 +281,16 @@ class SimulatorControl:
     def start(self, restart: bool = False, engine: Optional[str] = None,
               profile: Optional[str] = None) -> Dict[str, Any]:
         """Ask the controller to launch.  Returns its reply, or raises
-        ``ControllerUnavailable``."""
+        ``ControllerUnavailable``.
+
+        "Automatic" starts only the engine it was last SHOWN to mean: when that
+        has changed since (MuJoCo finished preparing a moment ago), nothing is
+        started and the new choice is shown first."""
+        if not restart and self._automatic_changed(engine):
+            name = LABELS.get(self._shown_automatic or "", "another simulator")
+            return {"accepted": False, "reason": "automatic_changed",
+                    "message": f"Automatic now selects {name}. Nothing was started; "
+                               "click Start simulation again to use it."}
         args: Dict[str, Any] = {"restart": True} if restart else {}
         if engine is not None:
             args["engine"] = engine
@@ -274,6 +299,20 @@ class SimulatorControl:
         reply = self._request("start", args, timeout=45.0)
         self._forget()
         return reply
+
+    def _automatic_changed(self, engine: Optional[str]) -> bool:
+        shown = self._shown_automatic
+        if shown is None or engine not in (None, AUTO):
+            return False
+        if engine is None:
+            status = self.controller_status().get("status") or {}
+            if (status.get("requested_engine") or AUTO) != AUTO:
+                return False
+        now = ((self.choices(max_age_s=0.0) or {}).get("automatic") or {}).get("engine")
+        if now is None or now == shown:
+            return False
+        self._shown_automatic = now
+        return True
 
     def recheck(self) -> Dict[str, Any]:
         """Ask the host to look again at which engines can run (a bounded
@@ -286,9 +325,7 @@ class SimulatorControl:
         reply = self._request("choices", {"refresh": True}, timeout=60.0)
         if reply.get("ok"):
             with self._lock:
-                self._choices = {"engines": reply.get("engines") or [],
-                                 "automatic": reply.get("automatic"),
-                                 "preference": reply.get("preference") or []}
+                self._choices = self._choices_of(reply)
                 self._choices_at = time.monotonic()
         return reply
 

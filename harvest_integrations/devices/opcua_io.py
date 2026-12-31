@@ -130,7 +130,7 @@ class OpcUaDeviceIO:
                 cast = bool(round(raw))
             else:
                 cast = raw
-            node.write_value(ua.DataValue(ua.Variant(cast, vtype)))
+            node.write_value(cast, vtype)      # asyncua 3 no longer takes a DataValue here
         except Exception as exc:
             self._disconnect()
             raise ConnectionError(

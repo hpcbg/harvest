@@ -11,7 +11,9 @@ docs/live-farm-simulation.md):
 1. ``HARVEST_MUJOCO_PYTHON`` -- an explicit choice.  It is used or it is an
    error; nothing else is tried in its place.
 2. ``<repo>/.venv-mujoco/bin/python`` -- the dedicated environment that
-   ``scripts/setup_mujoco.sh`` creates.
+   ``scripts/setup_mujoco.sh`` creates (run once by the launcher, see
+   control/mujoco_setup.py).  Not considered while its installation is
+   unfinished.
 3. ``<repo>/.venv/bin/python`` -- the project environment, if MuJoCo was
    installed into it.
 4. the interpreter running the controller.
@@ -44,6 +46,10 @@ ENV_VAR = "HARVEST_MUJOCO_PYTHON"
 DEDICATED_DIR = ".venv-mujoco"
 REQUIREMENTS = "requirements-mujoco.txt"
 SETUP_COMMAND = "scripts/setup_mujoco.sh"
+LAUNCH_COMMAND = "./run_harvest_dashboard.sh"
+#: In the dedicated environment from the start of an installation until its
+#: check has passed (written and removed by the setup script).
+INCOMPLETE_MARK = ".harvest-setup-incomplete"
 #: Used when requirements-mujoco.txt cannot be read (it states the real floor).
 FALLBACK_MIN_VERSION = (3, 1)
 PROBE_TIMEOUT_S = 20.0
@@ -59,8 +65,9 @@ SOURCES = {
     "controller": "the interpreter running the HARVEST controller",
 }
 
-_REPAIR_SETUP = (f"Run {SETUP_COMMAND} once on this computer, then choose "
-                 "Recheck availability.")
+_RETRY = f"run {LAUNCH_COMMAND} again on this computer"
+_REPAIR_SETUP = (f"{_RETRY[0].upper()}{_RETRY[1:]}: it prepares MuJoCo by itself "
+                 f"({SETUP_COMMAND} does the same by hand).")
 #: reason code -> (what is wrong, what to do).  Safe for a web page: no path,
 #: no traceback, no environment value.
 REASONS: Dict[str, Tuple[str, str]] = {
@@ -98,6 +105,51 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "mujoco_broken": (
         "MuJoCo is installed but failed its self-check.",
         "Run python3 -m harvest_integrations.control mujoco-check on this computer."),
+    # The automatic setup (control/mujoco_setup.py): under way, or why it failed.
+    "mujoco_preparing": (
+        "MuJoCo CPU is being prepared and cannot be started yet.",
+        "It becomes available here by itself. Lightweight CPU can be used meanwhile."),
+    "mujoco_setup_off": (
+        "MuJoCo is not installed for HARVEST, and its automatic setup is switched off "
+        "(HARVEST_MUJOCO_AUTOSETUP=0).",
+        f"Unset that and {_RETRY}, or point HARVEST_MUJOCO_PYTHON at a prepared environment."),
+    "mujoco_setup_incomplete": (
+        "The MuJoCo environment is only partly installed.", _REPAIR_SETUP),
+    "mujoco_setup_interrupted": (
+        "The automatic MuJoCo setup was interrupted.",
+        f"To continue it, {_RETRY}."),
+    "mujoco_setup_download": (
+        "The MuJoCo packages could not be downloaded (no network, or a proxy or package "
+        "index problem).",
+        f"When this computer is online, {_RETRY}. For a computer that stays offline, set "
+        "HARVEST_MUJOCO_AUTOSETUP=0 or point HARVEST_MUJOCO_PYTHON at a prepared environment."),
+    "mujoco_setup_no_venv": (
+        "Python on this computer cannot create virtual environments.",
+        f"Install that support (Debian/Ubuntu: apt install python3-venv), then {_RETRY}."),
+    "mujoco_setup_permission": (
+        "MuJoCo could not be installed: the HARVEST directory or its .venv-mujoco is not "
+        "writable by the user who started HARVEST.",
+        f"Correct the ownership or permissions, then {_RETRY}."),
+    "mujoco_setup_unowned": (
+        "A .venv-mujoco directory exists that HARVEST did not create, and it has no working "
+        "MuJoCo. It was left untouched.",
+        f"Move it away and {_RETRY}, or point HARVEST_MUJOCO_PYTHON at another environment."),
+    "mujoco_setup_unsupported": (
+        "MuJoCo cannot be installed here: Linux with Python 3.10 or newer is needed.",
+        "Use Lightweight CPU, or point HARVEST_MUJOCO_PYTHON at a suitable interpreter."),
+    "mujoco_setup_no_package": (
+        "No MuJoCo package exists for this computer's Python version or processor.",
+        "Use Lightweight CPU, or point HARVEST_MUJOCO_PYTHON at a suitable interpreter."),
+    "mujoco_setup_disk": (
+        "MuJoCo could not be installed: the disk is full.",
+        f"Free some space, then {_RETRY}."),
+    "mujoco_setup_timeout": (
+        "The automatic MuJoCo setup took too long and was ended.",
+        f"To continue it, {_RETRY}."),
+    "mujoco_setup_failed": (
+        "The automatic MuJoCo setup failed.",
+        f"See mujoco_setup.log in HARVEST's run directory on this computer, or run "
+        f"{SETUP_COMMAND} there."),
 }
 
 # The check itself.  One JSON object on the last line of stdout; every stage
@@ -154,6 +206,7 @@ except Exception as e:
     done("mujoco_step_failed", detail="%s: %s" % (type(e).__name__, e))
 out["stage"] = "worker"
 try:
+    import yaml  # noqa: F401  -- the worker reads config.yaml, after its imports
     sys.path.insert(0, repo)
     from harvest_integrations.simulators import mujoco_backend, runner  # noqa: F401
 except ModuleNotFoundError as e:
@@ -298,8 +351,12 @@ class MujocoEnvironment:
                     stamps.append(item.stat().st_mtime)
                 except OSError:
                     stamps.append(-1.0)
-            marks.append((source, path, tuple(stamps)))
+            marks.append((source, path, tuple(stamps), source == "dedicated" and self.incomplete()))
         return tuple(marks)
+
+    def incomplete(self) -> bool:
+        """The dedicated environment is being installed, or that was cut short."""
+        return (self.repo / DEDICATED_DIR / INCOMPLETE_MARK).exists()
 
     # ------------------------------------------------------------ discover --
     def discover(self, refresh: bool = False) -> Dict[str, Any]:
@@ -317,6 +374,11 @@ class MujocoEnvironment:
         checked: List[Dict[str, Any]] = []
         chosen: Optional[Dict[str, Any]] = None
         for source, path in self.candidates():
+            if source == "dedicated" and self.incomplete():
+                # Never load packages that are being written at this moment.
+                checked.append({"ok": False, "reason": "mujoco_setup_incomplete", "version": None,
+                                "stage": "setup", "source": source, "path": path})
+                continue
             budget = max(2.0, min(PROBE_TIMEOUT_S, deadline - time.monotonic()))
             self.probes_run += 1
             outcome = dict(self._prober(path, self.repo, timeout_s=budget, env=self.env))
@@ -397,5 +459,5 @@ def describe(repo: Path, env: Optional[Dict[str, str]] = None,
     return 1, "\n".join(lines)
 
 
-__all__ = ["DEDICATED_DIR", "ENV_VAR", "MujocoEnvironment", "REASONS", "SETUP_COMMAND",
+__all__ = ["DEDICATED_DIR", "ENV_VAR", "INCOMPLETE_MARK", "MujocoEnvironment", "REASONS", "SETUP_COMMAND",
            "SOURCES", "describe", "minimum_version", "probe"]

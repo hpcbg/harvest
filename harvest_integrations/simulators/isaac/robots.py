@@ -58,14 +58,20 @@ MODEL_ENV = "HARVEST_ISAAC_ROBOT_MODEL"
 #: measurements behind each.
 _YAW_GAIN = 2.5                 # deg/s of yaw command per degree of error
 _PIVOT_DEG = 20.0               # beyond this, turn on the spot before driving
-#: The tightest turn this vehicle takes AT SPEED without skidding, measured:
-#: 6 m looked reasonable on paper (0.27 g at 4 m/s) and in PhysX the tractor
-#: skidded -- forward speed collapsed from 3.0 to 0.6 m/s mid-corner while the
-#: wheels kept turning at 10 rad/s, and the controller then had to pivot to
-#: recover.  15 m keeps every turn inside the tyres' grip; a 20-degree
-#: correction still closes in under two seconds, which on an 800 m farm is
-#: nothing.
-_MIN_TURN_RADIUS_M = 15.0
+#: The tightest turn commanded AT SPEED.  It was 15 m while a speed held through
+#: the turn made the tyres skid (3.0 m/s collapsed to 0.6 mid-corner); the
+#: controller now slows for a heading error first, and 6 m stays inside the grip.
+_MIN_TURN_RADIUS_M = 6.0
+#: CLOSED LOOP ON THE MEASURED YAW RATE, driving and pivoting.  Tyre friction
+#: has a dead band: a small wheel differential turns the vehicle not at all
+#: (measured: 6 deg/s asked on the spot, 0.1 delivered; 13 asked at 3.5 m/s,
+#: 0.2 delivered), so an open-loop command left the tractor running parallel to
+#: its line, 0.9 m to one side, with its front camera among the vine leaves.
+_YAW_P, _YAW_I, _YAW_TRIM_DPS = 3.0, 0.10, 60.0
+_PIVOT_DONE_DEG = 3.0           # a pivot is finished, not left at its threshold
+_PIVOT_YAW_DPS = 25.0
+_DRIVE_YAW_DPS = 20.0
+_SLOW_FOR_DEG = 12.0            # heading error at which the speed is a quarter
 _CREEP_MPS = 0.6                # never crawl slower than this while driving
 _TOW_YAW_GAIN = 0.12            # trim added per control step per deg/s of yaw-rate error
 _TOW_YAW_TRIM_DPS = 170.0       # bound of that trim (a wheel differential, not a turn rate)
@@ -239,24 +245,37 @@ def _yaw_from_quat(w: float, x: float, y: float, z: float) -> float:
     return math.degrees(math.atan2(siny, cosy))
 
 
-def _tyre_material(stage, model: RobotModel) -> str:
+def _tyre_material(stage, model: RobotModel, front: bool = False) -> str:
     """A shared high-friction physics material for the wheels.
 
     Created once per stage.  Default PhysX friction (0.5) lets a 950 kg body
     with four small contact patches spin its wheels instead of moving, which
     looks exactly like a broken controller.
+
+    ``front``: the front tyres may be given LESS grip (``front_*_friction``).
+    Four equally gripping wheels on a wheelbase (1.55 m) longer than the track
+    (1.16 m) hold the chassis against almost any wheel differential in PhysX;
+    with an easier front axle it turns about the rear one.  A simplification
+    standing in for a steered or castering front axle, not a tyre measurement.
     """
     from pxr import UsdPhysics, UsdShade                    # noqa: PLC0415
 
-    path = "/World/PhysicsMaterials/tractor_tyre"
+    front = front and "front_dynamic_friction" in model.wheels
+    path = "/World/PhysicsMaterials/tractor_tyre" + ("_front" if front else "")
     if not stage.GetPrimAtPath(path):
         UsdShade.Material.Define(stage, path)
         api = UsdPhysics.MaterialAPI.Apply(stage.GetPrimAtPath(path))
         api.CreateStaticFrictionAttr().Set(
-            float(model.wheels.get("static_friction", 1.2)))
+            float(model.wheels["front_static_friction"] if front
+                  else model.wheels.get("static_friction", 1.2)))
         api.CreateDynamicFrictionAttr().Set(
-            float(model.wheels.get("dynamic_friction", 1.0)))
+            float(model.wheels["front_dynamic_friction"] if front
+                  else model.wheels.get("dynamic_friction", 1.0)))
         api.CreateRestitutionAttr().Set(0.0)
+        if front:                       # its own value, not averaged with the ground's
+            from pxr import PhysxSchema                     # noqa: PLC0415
+            PhysxSchema.PhysxMaterialAPI.Apply(
+                stage.GetPrimAtPath(path)).CreateFrictionCombineModeAttr("min")
     return path
 
 
@@ -460,6 +479,7 @@ def _build_procedural(stage, prim_path: str, model: RobotModel,
     root.AddOrientOp().Set(Gf.Quatf(*_quat_from_yaw(heading_deg)))
 
     material = _tyre_material(stage, model)
+    front = _tyre_material(stage, model, front=True)
 
     # Chassis: the base link, and the ONLY body whose pose HARVEST is told about.
     #
@@ -539,7 +559,7 @@ def _build_procedural(stage, prim_path: str, model: RobotModel,
                          ("rear_left", -1.0, +1.0), ("rear_right", -1.0, -1.0)):
         centre = (sx * wheelbase / 2.0, sy * track / 2.0, radius)
         wheel_path = f"{prim_path}/wheel_{name}"
-        _add_wheel(stage, wheel_path, model, centre, material,
+        _add_wheel(stage, wheel_path, model, centre, front if sx > 0 else material,
                    visual_children=bool(visual_layer))
         _add_wheel_joint(
             stage, f"{prim_path}/wheel_{name}_joint", chassis_path, wheel_path,
@@ -641,6 +661,8 @@ class TractorRobot:
         self._speed_mps = 0.0
         self._yaw_rate_dps: Optional[float] = None
         self._yaw_correction_dps = 0.0
+        self._was_towing = False
+        self._pivoting = False
         self._spawn = (0.0, 0.0)
         self.last_command = DriveCommand()
         self.attach_error = ""
@@ -778,15 +800,17 @@ class TractorRobot:
         close it is, stop when arrived.  Path planning belongs upstream of
         Isaac if HARVEST ever needs it, not here.
         """
-        if not towing:
-            self._yaw_correction_dps = 0.0
+        if towing != self._was_towing:
+            self._yaw_correction_dps, self._was_towing = 0.0, towing
         if target is None:
+            self._yaw_correction_dps, self._pivoting = 0.0, False
             self.last_command = DriveCommand(0.0, 0.0, "no target")
             return self._apply(self.last_command)
 
         dx, dy = target[0] - self._pose[0], target[1] - self._pose[1]
         distance = math.hypot(dx, dy)
         if distance <= arrival_radius_m:
+            self._yaw_correction_dps, self._pivoting = 0.0, False
             self.last_command = DriveCommand(0.0, 0.0, "arrived")
             return self._apply(self.last_command)
 
@@ -837,22 +861,31 @@ class TractorRobot:
             self._yaw_correction_dps = max(-_TOW_YAW_TRIM_DPS, min(
                 _TOW_YAW_TRIM_DPS, self._yaw_correction_dps + _TOW_YAW_GAIN * error_dps))
             command = DriveCommand(speed, yaw_rate + self._yaw_correction_dps, "towing")
-        elif pivot_only or abs(error) > _PIVOT_DEG:
-            if pivot_only and abs(error) <= 1.5:
-                wanted_yaw = 0.0
-            yaw_rate = max(-self.model.max_yaw_rate_dps,
-                           min(self.model.max_yaw_rate_dps, wanted_yaw))
-            command = DriveCommand(0.0, yaw_rate, "turning")
         else:
-            alignment = max(0.0, math.cos(math.radians(error))) ** 2
-            # Ease off over the last few metres so the vehicle rolls to a stop
-            # instead of overshooting and hunting around the target.
-            approach = min(1.0, distance / 8.0 + 0.2)
-            speed = max(_CREEP_MPS, min(top, top * alignment * approach))
-            feasible_yaw = min(self.model.max_yaw_rate_dps,
-                               math.degrees(speed / _MIN_TURN_RADIUS_M))
-            yaw_rate = max(-feasible_yaw, min(feasible_yaw, wanted_yaw))
-            command = DriveCommand(speed, yaw_rate, "driving")
+            pivot = pivot_only or abs(error) > (_PIVOT_DONE_DEG if self._pivoting else _PIVOT_DEG)
+            if pivot != self._pivoting:
+                self._pivoting, self._yaw_correction_dps = pivot, 0.0
+            limit = self.model.max_yaw_rate_dps
+            if pivot:
+                if pivot_only and abs(error) <= 1.5:
+                    self._yaw_correction_dps = 0.0
+                    self.last_command = DriveCommand(0.0, 0.0, "turning")
+                    return self._apply(self.last_command)
+                speed, limit = 0.0, min(limit, _PIVOT_YAW_DPS)
+            else:
+                # Ease off over the last few metres so the vehicle rolls to a stop
+                # instead of overshooting and hunting around the target, and
+                # slow for a heading error so the correction can take effect.
+                approach = min(1.0, distance / 8.0 + 0.2)
+                alignment = max(0.25, 1.0 - abs(error) / _SLOW_FOR_DEG)
+                speed = max(_CREEP_MPS, min(top, top * alignment * approach))
+                limit = min(limit, _DRIVE_YAW_DPS, math.degrees(speed / _MIN_TURN_RADIUS_M))
+            yaw_rate = max(-limit, min(limit, wanted_yaw))
+            miss = yaw_rate - (self._yaw_rate_dps or 0.0)
+            self._yaw_correction_dps = max(-_YAW_TRIM_DPS, min(
+                _YAW_TRIM_DPS, self._yaw_correction_dps + _YAW_I * miss))
+            command = DriveCommand(speed, yaw_rate + _YAW_P * miss + self._yaw_correction_dps,
+                                   "turning" if pivot else "driving")
         self.last_command = command
         return self._apply(command)
 

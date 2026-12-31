@@ -531,7 +531,7 @@ one minute after the stack starts, and a simulator that connects later finds the
 tasks already advanced by HARVEST's clock. Measured on this machine, from the 09:00
 assignment: arrival after 4 s, all six tasks completed (`completed_by: physical`)
 after 26 s; then a `request_charge` for `tractor_3` docks it on `charger_1` about
-20 s later. The README animations are cut from exactly that session
+20 s later. A recording of an earlier session, on the plain field, is kept for reference
 ([docs/media/isaac-fast-demo.mp4](../../../docs/media/isaac-fast-demo.mp4)).
 
 What the profile changes is the farm, not the machinery. `HARVEST_CONFIG_PROFILE`
@@ -684,19 +684,26 @@ Then three more, from making the tractors actually *arrive* somewhere:
   error to 0.55 m/s and crawled across an 800 m farm.
 * **The minimum turn radius is a measurement.** 6 m is fine on paper (0.27 g at
   4 m/s) and skidded in PhysX — forward speed collapsed from 3.0 to 0.6 m/s
-  mid-corner with the wheels still turning at 10 rad/s.  15 m keeps every turn
-  inside the tyres' grip.
+  mid-corner with the wheels still turning at 10 rad/s.  That was with the speed
+  held; the controller now slows for a heading error first (a quarter of the speed
+  from 9° on), and 6 m stays inside the grip.
 * **The instantaneous linear velocity is noisy.** A tractor making steady 3 m/s
   progress reported 0.8, 0.8, 3.5, 1.9, 0.5 m/s on consecutive samples, so
   "it has stopped" needs several consecutive frames (`_ARRIVAL_FRAMES`), not one
   low reading — otherwise a tractor starts "working" while driving through the
   zone.  Judge progress from the *position*, not from the speed.
 
-* **Turning under way is a crawl, so lay work out in straight lines.** Pointed
-  within about 6° of its target the proxy covers 20 m in 4 s; 17° off, it holds
-  0.3-0.8 m/s while the heading closes at roughly a degree a second, because four
-  fixed wheels scrub sideways. That, not the 4 m/s cruise, is what sets how long a
-  leg takes on the normal farm.
+* **Four equally gripping fixed wheels hardly turn, and an open loop cannot tell.**
+  The wheelbase (1.55 m) is longer than the track (1.16 m), and tyre friction has a
+  dead band: 6°/s asked on the spot delivered 0.1, 13°/s asked at 3.5 m/s delivered
+  0.2. In the vineyard the tractor therefore ran parallel to its line, 0.83 m to one
+  side (median), with the front camera 0.02 m from the leaves. Two changes, measured
+  on the same seeded drive: the yaw rate is a closed loop on the measured rate, for
+  driving and for pivots; and the front tyres grip less (`front_*_friction` in
+  `robot_models.yaml`), so the chassis turns about its rear axle. Afterwards: 0.04 m
+  (median), nearest leaf 0.65 m, and the drive took 48 s where it had not finished
+  after 90 s. Either change alone was worse. The front-tyre value stands in for a
+  steered or castering front axle; it is not a tyre measurement.
 * **A charger's post is in the way from the north.** The post stands on the +y side
   of the pad and is a collider; a tractor arriving from that side can stop against
   it, 3.5 m from the pad centre, and never count as docked. Approaches from the

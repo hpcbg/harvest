@@ -8,7 +8,8 @@ Two ways to run HARVEST:
 
 * **Docker (one command)** — the dashboard plus the whole external-integration
   stack (Modbus/OPC-UA device simulator, FIWARE NGSI-LD context broker,
-  optional ROS 2 bridge), reproducible with no host-side setup beyond Docker:
+  optional ROS 2 bridge), reproducible with no host-side setup beyond Docker
+  and Python 3 (the MuJoCo CPU engine prepares itself on the first launch):
 
   ```bash
   ./run_harvest_dashboard.sh          # dashboard + devices + FIWARE
@@ -162,8 +163,11 @@ pip install -r requirements-aws.txt            # optional — AWS telemetry adap
 The real-telemetry layer (`harvest_integrations/telemetry`) and the AWS
 scaffold are standard-library only.
 
-The Docker stack (`./run_harvest_dashboard.sh`) needs only Docker + Compose on
-the host; all Python, FIWARE and ROS 2 dependencies stay inside the
-containers.  No cloud services or API keys required (except the optional
+The Docker stack (`./run_harvest_dashboard.sh`) needs Docker + Compose and
+Python 3.10+ on the host (on Debian/Ubuntu with `python3-venv`); FIWARE and
+ROS 2 dependencies stay inside the containers. The first launch also installs
+the MuJoCo CPU engine into `.venv-mujoco` in the project, in the background;
+`HARVEST_MUJOCO_AUTOSETUP=0` switches that off
+([details](live-farm-simulation.md#how-mujoco-is-set-up)).  No cloud services or API keys required (except the optional
 `openmeteo` backend for live weather forecasts).
 

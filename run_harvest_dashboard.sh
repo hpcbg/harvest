@@ -90,6 +90,10 @@
 #   HARVEST_CONTROL_DIR  private directory for the controller's Unix socket
 #                (/tmp/harvest-control-<uid>), mounted into the dashboard
 #                container only.
+#   HARVEST_MUJOCO_AUTOSETUP (1)  the first launch prepares the MuJoCo CPU engine
+#                in the background (project-local .venv-mujoco, needs package
+#                access once).  0 = never install anything, for offline sites.
+#   HARVEST_MUJOCO_PYTHON  use this interpreter for MuJoCo and set nothing up
 #   HARVEST_READY_TIMEOUT (120) seconds per health gate before failing
 #   HARVEST_CONFIG_PROFILE  optional YAML merged over config.yaml for this run
 #                (unset = the default farm), e.g. examples/isaac_fast_demo.yaml
@@ -263,7 +267,7 @@ controller_start() {   # idempotent: a running controller is left alone
   # session; its output goes to a log outside the shared directory.
   HARVEST_CONTROL_PREPARE="device-sim" \
     setsid nohup python3 -m harvest_integrations.control serve \
-      >>"$CONTROLLER_LOG" 2>&1 </dev/null &
+      >>"$CONTROLLER_LOG" 2>&1 </dev/null 8>&- &
   local waited=0
   while [ "$waited" -lt 50 ]; do
     controller_running && return 0
@@ -272,6 +276,19 @@ controller_start() {   # idempotent: a running controller is left alone
   echo "WARNING: the simulator controller did not start (see $CONTROLLER_LOG)." >&2
   echo "         The dashboard works; Start simulation will say it is unavailable." >&2
   return 1
+}
+
+# ── MuJoCo CPU: prepared once, in the background ─────────────────────────────
+# Finds a working MuJoCo and, only if there is none, runs
+# scripts/setup_mujoco.sh into .venv-mujoco -- as you, inside this checkout,
+# without delaying the dashboard.  A healthy environment is only checked (about
+# a second, no network).  Called by the launching modes that offer the
+# simulator selector; never by a page, status, stop or any other command.
+MUJOCO_LOG="$ISAAC_RUN_DIR/mujoco_setup.log"
+mujoco_prepare() {
+  mkdir -p -m 700 "$ISAAC_RUN_DIR" 2>/dev/null || return 0
+  setsid nohup python3 -m harvest_integrations.control mujoco-setup \
+    >>"$MUJOCO_LOG" 2>&1 </dev/null 8>&- &
 }
 
 controller_stop() { control_cli quit >/dev/null 2>&1 || true; }
@@ -317,7 +334,8 @@ print_banner() {   # $1 = headline
                   row "Controller" "ready (host, unprivileged)"
                 else
                   row "Controller" "NOT RUNNING - see $CONTROLLER_LOG"
-                fi ;;
+                fi
+                row "MuJoCo CPU" "$(control_cli mujoco-setup --status 2>/dev/null || true)" ;;
     full)       row "ROS 2" "/harvest/* topics (inside ros2-bridge)" ;;
     isaac)      row "ROS 2" "/harvest/* topics (host network, domain ${ROS_DOMAIN_ID:-42})"
                 if [ -n "$(isaac_pid)" ]; then
@@ -348,6 +366,7 @@ case "$MODE" in
   stop)
     isaac_stop
     controller_stop
+    control_cli mujoco-setup --cancel || true
     compose $ALL down --remove-orphans
     echo "HARVEST stack stopped."
     exit 0 ;;
@@ -355,6 +374,7 @@ case "$MODE" in
   clean)
     isaac_stop
     controller_stop
+    control_cli mujoco-setup --cancel || true
     compose $ALL down --remove-orphans --volumes
     echo "HARVEST stack stopped and broker database removed."
     exit 0 ;;
@@ -465,6 +485,18 @@ if [ -z "${HARVEST_FARM_PROFILE:-}" ]; then
 fi
 export HARVEST_FARM_PROFILE HARVEST_PORT
 
+# ── One launch at a time ─────────────────────────────────────────────────────
+# Two launches of the same stack would race inside Compose (container name
+# conflicts) and could both fail.  The second waits, then finds the stack up.
+# Background processes started below must not inherit the lock: 8>&-
+if command -v flock >/dev/null 2>&1 && mkdir -p -m 700 "$ISAAC_RUN_DIR" 2>/dev/null \
+   && { exec 8>"$ISAAC_RUN_DIR/stack-launch.lock"; } 2>/dev/null; then
+  if ! flock -n 8; then
+    echo "Another launch is in progress; waiting for it ..."
+    flock -w 900 8 || { echo "The other launch did not finish." >&2; exit 7; }
+  fi
+fi
+
 # ── Port guard ────────────────────────────────────────────────────────────────
 # WISEPACK pattern, with one refinement: if the port is held by OUR harvest
 # container the stack is simply already up — reprint the summary (this is the
@@ -484,7 +516,7 @@ then
   if [ -n "$(compose ps -q --status running harvest 2>/dev/null)" ]; then
     # Converge, never restart: the stack is up, so make sure its controller is
     # too (it may have been killed) and leave the simulator exactly as it is.
-    if [ "$CONTROL" = "1" ]; then controller_start || true; fi
+    if [ "$CONTROL" = "1" ]; then controller_start || true; mujoco_prepare; fi
     print_banner "HARVEST is already running"
     echo
     echo "Note: mode/profile changes need './run_harvest_dashboard.sh stop' first."
@@ -500,8 +532,9 @@ preview_dir_prepare
 # The control directory exists before Compose mounts it in EVERY Docker mode
 # (so Docker never creates it root-owned); the controller itself only where
 # this launch offers browser control.
-if [ "$CONTROL" = "1" ]; then controller_start || true; else control_dir_prepare || true; fi
+if [ "$CONTROL" = "1" ]; then controller_start || true; mujoco_prepare; else control_dir_prepare || true; fi
 compose $PROFILES up --build -d
+exec 8>&-                                  # the next launch may look now
 
 # ── Bounded, checked health gates (each gate gets its own full timeout) ──────
 wait_http() {   # $1 = label, $2 = url
@@ -551,6 +584,8 @@ case "$MODE" in
     echo "Farm profile: $HARVEST_FARM_PROFILE.  No GPU, ROS 2 or Isaac Sim is needed for the"
     echo "Lightweight CPU engine; the ROS 2 bridge starts only with Isaac Sim."
     echo "Operations, ROI & Investment and Diagnostics work without it."
+    echo "MuJoCo CPU is prepared in the background on the first launch; Live Farm shows"
+    echo "when it is ready (log: $MUJOCO_LOG)."
     echo
     if [ "$HARVEST_BIND_ADDRESS" = "127.0.0.1" ] || [ "$HARVEST_BIND_ADDRESS" = "::1" ]; then
       echo "The dashboard is published on this computer only.  From another machine:"

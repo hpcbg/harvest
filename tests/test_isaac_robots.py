@@ -162,12 +162,48 @@ class TestSteering(unittest.TestCase):
                                           speed_mps=99.0)
         self.assertLessEqual(command.linear_mps, self.model_speed())
 
+    def test_a_vehicle_that_does_not_turn_is_steered_harder_until_it_does(self):
+        """Tyre scrub swallows a small wheel differential: running parallel to
+        its line at speed, the correction has to grow, and to stop growing."""
+        def ask():
+            return self.robot.drive_towards((30.0, 2.0), arrival_radius_m=1.5, speed_mps=3.0).yaw_rate_dps
+        self.robot._yaw_rate_dps = 0.0                      # measured: no rotation at all
+        first = ask()
+        for _ in range(60):
+            later = ask()
+        self.assertGreater(later, first * 2)
+        for _ in range(5000):
+            bound = ask()
+        self.assertLess(bound, 120.0)
+        self.robot.drive_towards((0.0, 0.0), arrival_radius_m=1.5, speed_mps=3.0)      # arrived
+        self.assertAlmostEqual(ask(), first, places=3)      # nothing is carried over a stop
+
     def test_yaw_rate_is_capped_by_the_model(self):
-        self.robot._heading_deg = 180.0
-        command = self.robot.drive_towards((30.0, 0.1), arrival_radius_m=1.5,
-                                          speed_mps=3.0)
-        self.assertLessEqual(abs(command.yaw_rate_dps),
-                             self.robot.model.max_yaw_rate_dps)
+        """The rate it wants is bounded; the wheel command beyond it is the
+        closed loop's share, which is bounded too and gone once it turns."""
+        cap = self.robot.model.max_yaw_rate_dps
+        for target in ((30.0, 0.1), (30.0, 9.0), (0.0, 30.0), (-30.0, 1.0)):
+            self.robot.drive_towards(None, arrival_radius_m=1.5, speed_mps=4.0)
+            self.robot._yaw_rate_dps = 0.0
+            stuck = self.robot.drive_towards(target, arrival_radius_m=1.5, speed_mps=4.0)
+            self.assertLessEqual(abs(stuck.yaw_rate_dps), 4 * cap + 60.0)
+            self.robot.drive_towards(None, arrival_radius_m=1.5, speed_mps=4.0)
+            self.robot._yaw_rate_dps = cap                       # turning as fast as it may
+            turning = self.robot.drive_towards(target, arrival_radius_m=1.5, speed_mps=4.0)
+            self.assertLessEqual(turning.yaw_rate_dps, cap)
+
+    def test_a_pivot_is_finished_and_small_errors_slow_the_vehicle(self):
+        ask = lambda: self.robot.drive_towards(self.aim, arrival_radius_m=1.5, speed_mps=4.0)  # noqa: E731
+        self.aim = (0.0, 30.0)
+        self.assertEqual(ask().reason, "turning")
+        self.aim = (30.0, 5.0)                                   # 9.5 degrees: not yet there
+        self.assertEqual(ask().linear_mps, 0.0)
+        self.aim = (30.0, 0.5)
+        straight = ask()
+        self.assertEqual(straight.reason, "driving")
+        self.aim = (30.0, 5.0)                                   # the same error, while driving
+        self.assertGreater(ask().linear_mps, 0.0)
+        self.assertLess(ask().linear_mps, straight.linear_mps)
 
     def model_speed(self):
         return self.robot.model.max_speed_mps

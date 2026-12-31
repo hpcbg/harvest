@@ -568,9 +568,10 @@ class TestLightweightEngine(unittest.TestCase):
         self.assertIsNone(row["trailer"])
         self.assertLess(math.hypot(row["pose"][0] - pose[0], row["pose"][1] - pose[1]), 0.5)
         self.engine.apply_command(command([130.0, 72.0], "trailer"))
-        rows = self.run_until(lambda r: (r.get("trailer") or {}).get("attachment") == "attached", steps=50)
-        self.assertEqual(rows[-1]["trailer"]["attachment"], "attached")
-        self.assertAlmostEqual(rows[-1]["trailer"]["hitch_angle_deg"], 0.0, delta=1.0)   # a fresh coupling
+        self.engine.step(0.01)       # short: in 0.1 s the pair is already driving into its first curve
+        trailer = self.engine.entities()["tractor_1"]["trailer"]
+        self.assertEqual(trailer["attachment"], "attached")
+        self.assertAlmostEqual(trailer["hitch_angle_deg"], 0.0, delta=1.0)               # a fresh coupling
 
     def test_restart_starts_clean(self):
         self.engine.apply_command(command([130.0, 72.0], "trailer"))
