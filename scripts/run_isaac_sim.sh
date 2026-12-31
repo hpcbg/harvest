@@ -325,7 +325,8 @@ export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 # /harvest/sim/telemetry -- and not one sample is ever delivered.
 #
 # Measured on this machine, host Isaac rclpy <-> harvest:ros2 container, domain
-# 42, both Fast DDS 2.14.6:
+# 42, both Fast DDS 2.14.6 (the container now has Vulcanexus, Fast DDS 3.4; the
+# two exchange messages over UDPv4 all the same):
 #     default transports  : topic visible, `ros2 topic echo` times out
 #     container as uid 1000: works        (segments then owned by the same user)
 #     FASTDDS_BUILTIN_TRANSPORTS=UDPv4: works
@@ -342,6 +343,15 @@ if [ "$DDS_TRANSPORT" = "DEFAULT" ]; then
 else
   export FASTDDS_BUILTIN_TRANSPORTS="$DDS_TRANSPORT"
 fi
+
+# Who can see Isaac's topics: this computer only (loopback, the default), or
+# every machine on the network with the same domain (lan).  The containers read
+# the same two files from docker/fastdds/, where the reasons are given.
+DDS_SCOPE="${HARVEST_DDS_SCOPE:-loopback}"
+case "$DDS_SCOPE" in
+  loopback|lan) export FASTRTPS_DEFAULT_PROFILES_FILE="$REPO/docker/fastdds/$DDS_SCOPE.xml" ;;
+  *) echo "$LOG HARVEST_DDS_SCOPE must be loopback or lan, not '$DDS_SCOPE'" >&2; exit 9 ;;
+esac
 
 # Stale segments from a crashed participant hang every later ros2 command with
 # no error message at all, so they are cleared before we add another.
@@ -364,6 +374,7 @@ echo "$LOG  DISPLAY       : ${DISPLAY:-<none>}"
 echo "$LOG  ROS_DOMAIN_ID : $ROS_DOMAIN_ID"
 echo "$LOG  ROS runtime   : Isaac-internal ${ROS_DISTRO:-?} (${RMW_IMPLEMENTATION})"
 echo "$LOG  DDS transport : ${FASTDDS_BUILTIN_TRANSPORTS:-<Fast DDS default>}"
+echo "$LOG  DDS scope     : $DDS_SCOPE"
 if [ "$STREAMING" = "1" ]; then
   echo "$LOG  streaming     : enabled (WebRTC)"
   echo "$LOG  bind/listen   : ${KIT_BIND_ADDRESS}:${SIGNAL_PORT} (Kit binds every interface)"

@@ -49,14 +49,11 @@ class OpcUaDeviceIO:
     def _ensure_connected(self) -> bool:
         if self._client is not None:
             return True
+        client = None
         try:
             from asyncua.sync import Client  # lazy: optional dep
             client = Client(self._url)
             client.connect()
-        except Exception:
-            self._disconnect()
-            return False
-        try:
             idx = client.get_namespace_index(self._namespace)
             root = client.nodes.objects
             path = [f"{idx}:{part}" for part in self._object_path.split("/")]
@@ -67,13 +64,15 @@ class OpcUaDeviceIO:
             self._client, self._nodes = client, nodes
             return True
         except Exception:
-            # The session is open but unusable: close it.  Dropping it instead
-            # leaks its thread and sockets on every retry, which exhausts the
-            # server's file descriptors within a minute.
-            try:
-                client.disconnect()
-            except Exception:
-                pass
+            # Close it, whether the session is open but unusable or was refused:
+            # a client has a thread, an event loop and sockets from the moment it
+            # exists.  Dropping it instead leaks them on every retry, and a server
+            # that is being restarted is retried many times.
+            if client is not None:
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
             self._disconnect()
             return False
 

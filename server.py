@@ -15,6 +15,8 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
+import signal
 import sys
 import threading
 import webbrowser
@@ -55,9 +57,29 @@ try:
     from harvest_integrations import codec as fleet_codec
     from harvest_integrations.runtime import FleetRuntime
     from harvest_integrations import diagnostics as fleet_diag
+    from harvest_integrations import ros_health
     _FLEET_AVAILABLE = True
 except ImportError:
     _FLEET_AVAILABLE = False
+
+# ── Run identity, task events and motion summaries (what history hangs on) ───
+# Produced here because only the producer knows them: which farm day this is,
+# which task changed state between two mirror samples, how far a tractor really
+# drove.  Read by the FIWARE sync (GET /api/runs/live), which delivers them to
+# the context broker.  Standard library only.
+try:
+    from harvest_integrations import motion as fleet_motion
+    from harvest_integrations import runs as fleet_runs
+    _RUNS_AVAILABLE = _FLEET_AVAILABLE
+except ImportError:
+    _RUNS_AVAILABLE = False
+
+# ── FIWARE Analytics: the stored history, read-only (docs/analytics.md) ──────
+try:
+    from harvest_integrations.analytics import http as analytics_http
+    _ANALYTICS_AVAILABLE = True
+except ImportError:
+    _ANALYTICS_AVAILABLE = False
 
 # Known API daemons (fiware-sync, ros2-bridge) tag their requests with an
 # X-Harvest-Client header; the diagnostics view reads their last-seen ages.
@@ -100,6 +122,12 @@ try:
     _FARM_AVAILABLE = True
 except ImportError:
     _FARM_AVAILABLE = False
+
+#: One recorder per server process (it survives a change of farm profile) and one
+#: odometer per simulator session.
+_RUN_RECORDER = None
+_RUN_FACTS: Dict[str, Any] = {}          # the static facts of the live configuration
+_MOTION = fleet_motion.MotionTracker() if _RUNS_AVAILABLE else None
 
 _CONTROL = None
 _ONBOARD_RENEWED = 0.0          # when the native onboard capture's lease was last renewed
@@ -281,6 +309,7 @@ _PREVIEW_WRITE_TIMEOUT_S = 5.0
 _WEB = {
     "/web/farmview.js": ("web/farmview.js", "application/javascript; charset=utf-8"),
     "/web/farm3d.js": ("web/farm3d.js", "application/javascript; charset=utf-8"),
+    "/web/analytics.js": ("web/analytics.js", "application/javascript; charset=utf-8"),
     "/web/vendor/three.module.min.js": ("web/vendor/three.module.min.js",
                                         "application/javascript; charset=utf-8"),
     "/web/vendor/three.core.min.js": ("web/vendor/three.core.min.js",
@@ -421,6 +450,103 @@ def _get_fleet_runtime():
         return _FLEET_RUNTIME
 
 
+# ── Which farm day is this? ───────────────────────────────────────────────────
+def _get_run_recorder(cfg: Dict[str, Any], runtime):
+    """The run recorder, told about the configuration now live."""
+    global _RUN_RECORDER
+    if not _RUNS_AVAILABLE:
+        return None
+    from harvest_integrations.runtime import source_kind     # noqa: PLC0415
+    farm = cfg.get("farm") or {}
+    _RUN_FACTS.clear()
+    _RUN_FACTS.update(
+        farm_id=str(farm.get("id") or (cfg.get("project") or {}).get("name") or "harvest"),
+        farm_name=farm.get("name"), profile=_active_profile(),
+        backend=getattr(runtime, "backend_name", None), source_kind=source_kind(cfg))
+    if _RUN_RECORDER is None:
+        _RUN_RECORDER = fleet_runs.RunRecorder(
+            fleet_runs.outbox_from_env(), describe=_describe_run,
+            closing=lambda: {"motion": _MOTION.document().get("tractors") or {}})
+    return _RUN_RECORDER
+
+
+def _describe_run() -> Dict[str, Any]:
+    """Facts of the farm day that starts now: the live configuration, and the
+    simulator session that executes it (none: HARVEST's own clock does)."""
+    facts = dict(_RUN_FACTS)
+    control = _get_control()
+    if control is not None and control.configured:
+        status = control.controller_status(max_age_s=2.0).get("status")
+        expected = simstate.expectation(status) if _FARM_AVAILABLE else None
+        if expected:
+            facts.update(engine=expected["engine"], session_id=expected["session"])
+    elif _SIM_STATE is not None:
+        state = _SIM_STATE.document(None, False)
+        if state["session"] and not state["stale"]:
+            facts.update(engine=state["engine"], session_id=state["session"])
+    return facts
+
+
+def _live_expectation():
+    """(expected session, enforce?) for reports and for the state document."""
+    control = _get_control()
+    if control is None or not control.configured:
+        return None, False
+    status = control.controller_status(max_age_s=0.5).get("status")
+    if status is None:
+        # The controller cannot be asked: unknown is not "stopped".  Keep
+        # judging by the last session it told us about.
+        return getattr(control, "last_expectation", None), True
+    expected = simstate.expectation(status)
+    control.last_expectation = expected
+    return expected, True
+
+
+def _controller_document() -> Optional[Dict[str, Any]]:
+    """The host controller's answer, or None when it cannot be asked."""
+    control = _get_control()
+    if control is None or not control.configured:
+        return None
+    document = control.controller_status(max_age_s=2.0)
+    return document if document.get("reachable") else None
+
+
+def _ros_document() -> Optional[Dict[str, Any]]:
+    """The state of the ROS 2 integration (harvest_integrations/ros_health.py):
+    what was asked for, what is published, and what is known to arrive."""
+    if _CLIENTS is None:
+        return None
+    motion = None
+    if _SIM_STATE is not None:
+        try:
+            motion = _SIM_STATE.document(*_live_expectation())
+        except Exception:                                    # noqa: BLE001
+            motion = None
+    return ros_health.document(_CLIENTS, _controller_document(), motion)
+
+
+def _with_run(read) -> Dict[str, Any]:
+    """``read()``'s document with the identity of the run it belongs to.  Asked
+    before and after: a reading taken across a change of run belongs to none."""
+    before = _RUN_RECORDER.identity() if _RUN_RECORDER is not None else None
+    document = read()
+    after = _RUN_RECORDER.identity() if _RUN_RECORDER is not None else None
+    if after and before and after["run_id"] == before["run_id"]:
+        # Held at either end counts as held: nothing measured then is the day's.
+        held = "held" in (before["state"], after["state"])
+        run = {**after, "state": "held" if held else after["state"]}
+        if "grid" in document:
+            # The farm minute of THIS reading, from the meter that was read with
+            # it.  A meter that did not answer has no current clock to offer.
+            meter = (document.get("observed") or {}).get("grid") or {}
+            run["farm_min"] = (_RUN_RECORDER.farm_minute(document["grid"].get("clock_min"))
+                               if meter.get("reachable", True) else None)
+        document["run"] = run
+    else:
+        document["run"] = None
+    return document
+
+
 # ── Live task service ─────────────────────────────────────────────────────────
 # HARVEST's task layer for the live stack: it reuses main.build_simulation_config
 # to CREATE the tasks and main.Scheduler to ASSIGN them, and turns the physical
@@ -444,14 +570,15 @@ def _get_task_service():
                 from harvest_integrations.tasks import LiveTaskService
                 cfg = _profile_config()
                 control = _get_control()
+                recorder = _get_run_recorder(cfg, runtime)
                 if control is not None and control.configured:
                     # This launch offers "Start simulation": the farm day waits
                     # for the simulator instead of running on the clock.
                     _TASK_SERVICE = LiveTaskService(
                         cfg, runtime, require_simulator=True,
-                        simulator_ready=control.day_ready)
+                        simulator_ready=control.day_ready, recorder=recorder)
                 else:
-                    _TASK_SERVICE = LiveTaskService(cfg, runtime)
+                    _TASK_SERVICE = LiveTaskService(cfg, runtime, recorder=recorder)
             except Exception as exc:                       # noqa: BLE001
                 _TASK_SERVICE_ERROR = f"{type(exc).__name__}: {exc}"
                 _TASK_SERVICE = None
@@ -731,6 +858,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_private_json(self, data: Any, status: int = 200,
+                           extra_headers: tuple = ()) -> None:
+        """JSON for the page itself and for HARVEST's own services: never
+        cached, and no cross-origin permission."""
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        for name, value in extra_headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
     def _send_download(self, body: str, mime: str, filename: str) -> None:
         data = body.encode("utf-8")
         self.send_response(200)
@@ -825,20 +968,6 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"active": _active_profile(),
                          "preferred": farm_profiles.PREFERRED_PROFILE, "profiles": rows})
 
-    def _live_expectation(self):
-        """(expected session, enforce?) for reports and for the state document."""
-        control = _get_control()
-        if control is None or not control.configured:
-            return None, False
-        status = control.controller_status(max_age_s=0.5).get("status")
-        if status is None:
-            # The controller cannot be asked: unknown is not "stopped".  Keep
-            # judging by the last session it told us about.
-            return getattr(control, "last_expectation", None), True
-        expected = simstate.expectation(status)
-        control.last_expectation = expected
-        return expected, True
-
     def _handle_simulator_state(self) -> None:
         """GET /api/simulator/state -- time-stamped, numbered dynamic state.
 
@@ -852,7 +981,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers, preview_access.allowed_origins_from_env()):
             self._simulator_reply(403, {"error": "cross_origin"})
             return
-        expected, enforce = self._live_expectation()
+        expected, enforce = _live_expectation()
         document = _SIM_STATE.document(expected, enforce)
         document["profile"] = _active_profile()
         # The fleet digest is the newest one the background reader got: this
@@ -932,7 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
         control = _get_control()
         action = path[len("/api/simulator/"):]
         if control is None or action not in ("start", "stop", "restart-day", "camera",
-                                             "session", "recheck", "onboard"):
+                                             "session", "recheck", "onboard", "ros"):
             self._simulator_reply(404, {"error": "unknown endpoint"})
             return
         peer = self.client_address[0]
@@ -962,14 +1091,15 @@ class Handler(BaseHTTPRequestHandler):
             messages = {
                 "cross_origin": "This request did not come from the HARVEST dashboard.",
                 "content_type": "Send JSON (Content-Type: application/json).",
-                "operator_required": "Only an operator can start the simulation or move the shared camera.",
+                "operator_required": "Only an operator can start the simulation, move the shared "
+                                     "camera or switch ROS 2.",
                 "csrf": "The page is out of date. Reload it and try again.",
             }
             self._simulator_reply(refused[0], {"error": refused[1],
                                                "message": messages[refused[1]]})
             return
         bucket = {"session": "session", "camera": "camera", "onboard": "camera",
-                  "recheck": "recheck"}.get(action, "start")
+                  "recheck": "recheck", "ros": "ros"}.get(action, "start")
         if action == "camera" and isinstance(self.headers.get("X-HARVEST-Gesture"), str):
             bucket = "camera"
         if not control.access.limiter.allow(peer, bucket):
@@ -1047,6 +1177,23 @@ class Handler(BaseHTTPRequestHandler):
                                                 "error": reply.get("reason") or "controller_error",
                                                 "message": reply.get("message"),
                                                 "session_id": reply.get("session_id")})
+                return
+
+            if action == "ros":
+                # The optional, read-only ROS 2 telemetry.  On or off: which
+                # service that is and how it starts is fixed on the host.
+                if set(payload) != {"enabled"} or not isinstance(payload["enabled"], bool):
+                    self._simulator_reply(400, {"error": "bad_request",
+                                                "message": 'Send {"enabled": true} or false.'})
+                    return
+                reply = control.ros(payload["enabled"])
+                if reply.get("accepted"):
+                    self._simulator_reply(202, {"accepted": True, "ros": reply.get("ros")})
+                else:
+                    self._simulator_reply(409, {"accepted": False,
+                                                "error": reply.get("reason") or "controller_error",
+                                                "message": reply.get("message"),
+                                                "next_action": reply.get("next_action")})
                 return
 
             if action == "recheck":
@@ -1406,9 +1553,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "harvest_integrations not available"}, 501)
             else:
                 try:
-                    self._send_json(fleet_codec.snapshot_to_dict(runtime.snapshot()))
+                    self._send_json(_with_run(
+                        lambda: fleet_codec.snapshot_to_dict(runtime.snapshot())))
                 except Exception as e:
                     self._send_json({"error": f"fleet snapshot failed: {e}"}, 500)
+
+        elif path == "/api/runs/live":
+            self._handle_runs_live()
+
+        elif path.startswith("/api/analytics/"):
+            self._handle_analytics(path)
 
         elif path == "/api/fleet/status":
             runtime = _get_fleet_runtime()
@@ -1428,7 +1582,7 @@ class Handler(BaseHTTPRequestHandler):
                                     if _TASK_SERVICE_ERROR else "")}, 501)
             else:
                 try:
-                    self._send_json(service.document())
+                    self._send_json(_with_run(service.document))
                 except Exception as e:
                     self._send_json({"error": f"task document failed: {e}"}, 500)
 
@@ -1452,7 +1606,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     runtime = _get_fleet_runtime()
                     self._send_json(fleet_diag.collect(
-                        runtime, _CLIENTS, _get_task_service()))
+                        runtime, _CLIENTS, _get_task_service(), _ros_document(),
+                        (_controller_document() or {}).get("status")))
                 except Exception as e:
                     self._send_json({"error": f"diagnostics failed: {e}"}, 500)
 
@@ -1469,7 +1624,7 @@ class Handler(BaseHTTPRequestHandler):
             if _CLIENTS is None:
                 self._send_json({"error": "harvest_integrations not available"}, 501)
             else:
-                self._send_json({"clients": _CLIENTS.statuses()})
+                self._send_json({"clients": _CLIENTS.statuses(), "ros": _ros_document()})
 
         elif path == "/api/telemetry":
             # Real ZETRABOT telemetry: source description, replay progress and
@@ -1646,17 +1801,81 @@ class Handler(BaseHTTPRequestHandler):
         # it can touch a task (200 with accepted:false -- the reporter is not
         # broken, it is merely no longer the authority).
         if _SIM_STATE is not None:
-            expected, enforce = self._live_expectation()
+            expected, enforce = _live_expectation()
             ok, reason = _SIM_STATE.check(payload, expected, enforce)
             if not ok:
                 self._send_json({"accepted": False, "reason": reason,
                                  "detail": simstate.REFUSALS.get(reason)},
                                 400 if reason == "malformed" else 200)
                 return
+            if _MOTION is not None:
+                _MOTION.update(payload, (expected or {}).get("session")
+                               or f"open:{payload.get('kind') or 'unknown'}")
         try:
             self._send_json(service.report_physical(payload))
         except Exception as e:
             self._send_json({"error": f"task progress failed: {e}"}, 500)
+
+    def _handle_analytics(self, path: str) -> None:
+        """GET /api/analytics/* -- stored history only.  It reads one file and
+        can neither start anything nor command anything."""
+        if not _ANALYTICS_AVAILABLE:
+            self._send_private_json({"available": False, "reason": "not_installed",
+                                     "error": "harvest_integrations not available"}, 501)
+            return
+        try:
+            status, document = analytics_http.answer(path, self._query())
+        except Exception as e:                                 # noqa: BLE001
+            self._send_private_json({"available": False, "reason": "failed",
+                                     "error": f"analytics failed: {type(e).__name__}"}, 500)
+            return
+        if not isinstance(document, analytics_http.Download):
+            self._send_private_json(document, status)
+            return
+        with document.body as body:
+            self.send_response(200)
+            self.send_header("Content-Type", document.media_type)
+            self.send_header("Content-Length", str(document.size))
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{document.filename}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.end_headers()
+            shutil.copyfileobj(body, self.wfile)
+
+    def _handle_runs_live(self) -> None:
+        """GET /api/runs/live[?after=<event id>&limit=n&last=n] -- the current
+        farm day's identity, per-tractor motion totals and the task events that
+        follow ``after``; with ``last``, an unknown ``after`` starts with the
+        newest n events instead of the oldest one held.  What the FIWARE sync
+        and the ROS 2 node publish besides the snapshot; read-only, and free of
+        commands."""
+        if not _RUNS_AVAILABLE:
+            self._send_json({"error": "harvest_integrations not available"}, 501)
+            return
+        service = _get_task_service()
+        if service is None or _RUN_RECORDER is None:
+            self._send_json({"error": "task service unavailable"}, 501)
+            return
+        query = self._query()
+        cursor = query.get("after") or None
+        try:
+            limit, last = int(query.get("limit", "200")), int(query.get("last", "0"))
+        except ValueError:
+            limit = last = 0
+        if limit < 1 or limit > 1000 or not 0 <= last <= 1000 or (cursor is not None and not (
+                len(cursor) <= 80 and cursor.replace("-", "").isalnum())):
+            self._send_json({"error": "bad request"}, 400)
+            return
+        run = _RUN_RECORDER.current()
+        self._send_private_json({
+            "schema": fleet_runs.SCHEMA, "server_time_unix": round(time.time(), 3),
+            "run": run, "last_closed": _RUN_RECORDER.last_closed(),
+            "motion": _MOTION.document((run or {}).get("session_id")
+                                       if (run or {}).get("engine") else None),
+            "outbox": _RUN_RECORDER.outbox.after(cursor, limit, last or None),
+        })
 
     def _handle_integrations_status(self):
         """POST /api/integrations/status — a daemon pushes its status blob.
@@ -1763,6 +1982,10 @@ def main() -> None:
         _FLEET_DIGEST_THREAD = True
         threading.Thread(target=_fleet_digest_loop, name="fleet-digest", daemon=True).start()
 
+    def _terminate(_signum, _frame):
+        raise KeyboardInterrupt          # `docker stop`: leave through `finally`
+    signal.signal(signal.SIGTERM, _terminate)
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1770,6 +1993,8 @@ def main() -> None:
     finally:
         if _PREVIEW is not None:
             _PREVIEW.close()        # wakes every waiting viewer so its slot is released
+        if _RUN_RECORDER is not None:
+            _RUN_RECORDER.close()   # the open run gets its closing event on disk
 
 
 if __name__ == "__main__":

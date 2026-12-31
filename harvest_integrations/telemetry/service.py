@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -75,6 +76,9 @@ class TelemetryService:
         self._subscription: Optional[Subscription] = None
         self._error = ""
         self._started_at: Optional[float] = None
+        #: One subscription, one id: the same recording replayed twice is two
+        #: runs, and a replay is never filed under a simulated farm day.
+        self.run_id = str(uuid.uuid4())
 
     # -- lifecycle ------------------------------------------------------------
     def start(self) -> "TelemetryService":
@@ -157,6 +161,38 @@ class TelemetryService:
             ))
         return rows
 
+    # -- identity for the history (harvest_integrations/runs.py) ---------------
+    def run_document(self) -> Dict[str, Any]:
+        """Which run this telemetry belongs to: its own, apart from any farm day.
+
+        ``time_base`` is ``recorded`` for a replay: its timestamps are the
+        robot's, from the day the recording was made, not from today.
+        """
+        replay = self.replay_status() or {}
+        state = str(replay.get("state") or "")
+        ended = not self.is_live() and state in ("finished", "stopped", "failed")
+        info = self.source.describe()
+        label = Path(str(info["file"])).name if info.get("file") else info.get("kind")
+        return {
+            "run_id": self.run_id, "state": "closed" if ended else "active",
+            "reason": "telemetry", "source_kind": "field_telemetry" if self.is_live() else "replay",
+            "backend": self.source_kind(), "session_id": f"telemetry:{self.run_id[:8]}",
+            "farm_name": str(label) if label else None, "farm_id": "zetrabot",
+            "time_base": "utc" if self.is_live() else "recorded",
+            "started_unix": self._started_at,
+            "closed_reason": f"replay_{state}" if ended else None,
+            "outcome": ("complete" if state == "finished" else "partial") if ended else None,
+            "config": {
+                "recording": str(label) if label else None,
+                "recorded_from": replay.get("first_timestamp"),
+                "recorded_to": replay.get("last_timestamp"),
+                "replay_speed": replay.get("speed"), "replay_max_gap_s": replay.get("max_gap_s"),
+                "replay_loop": replay.get("loop"),
+                "battery_capacity_kwh": self.nominal_capacity_kwh,
+                "tractors": [self.harvest_id(s.tractor_id) for s in self.states()],
+            },
+        }
+
     # -- diagnostics ----------------------------------------------------------
     def device_rows(self) -> List[Dict[str, Any]]:
         """Device-table rows (same shape as the DeviceIO layer's)."""
@@ -226,6 +262,7 @@ class TelemetryService:
         return {
             "state": "failed" if self._error else ("active" if tractors else "waiting"),
             "mode": self.mode,
+            "run": self.run_document(),
             "source": self.source.describe(),
             "replay": self.replay_status(),
             "tractors": tractors,

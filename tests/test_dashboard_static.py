@@ -135,7 +135,27 @@ class TestViewerRules(unittest.TestCase):
 
     def test_tab_order(self):
         tabs = re.findall(r'id="vtab-(\w+)"', OURS)
-        self.assertEqual(tabs, ["ops", "live", "roi", "diag"])
+        self.assertEqual(tabs, ["ops", "live", "analytics", "roi", "diag"])
+        self.assertIn("const VIEWS=['ops','live','analytics','roi','diag']", OURS)
+
+    def test_ros_is_switched_by_a_click_and_by_nothing_else(self):
+        """Diagnostics may send one thing: the operator's Enable / Disable."""
+        section = OURS.split("ROS 2 integration ── what was asked for", 1)[1]
+        section = section.split("function protoPill(p)", 1)[0]
+        self.assertEqual(len(re.findall(r"simPost\('ros',\{enabled:", OURS)), 1)
+        self.assertIn("simPost('ros',", self._function(section, "rosSwitch"))
+        self.assertEqual(re.findall(r'on\w+="rosSwitch\(\)"', OURS), ['onclick="rosSwitch()"'])
+        self.assertNotRegex(section, r"method\s*:")
+        for name in ("startDiag", "stopDiag", "fetchDiag", "fetchRosRights", "renderRos",
+                     "renderRosSwitch", "switchView", "openAnalytics", "closeAnalytics"):
+            body = self._function(OURS, name).split("{", 1)[1]
+            for sender in ("rosSwitch(", "simPost(", "simStart(", "runDemo("):
+                self.assertNotIn(sender, body, f"{name} must not send anything")
+
+    def test_nobody_is_told_to_relaunch_for_ros(self):
+        diagnostics = OURS.split('id="diag-controls"', 1)[1].split("/diag-controls", 1)[0]
+        for mode in ("full", "isaac", "isaac-demo"):
+            self.assertNotIn(f"run_harvest_dashboard.sh {mode}<", diagnostics)
 
     def test_guide_copy_is_the_agreed_text(self):
         text = re.sub(r"\s+", " ", OURS)

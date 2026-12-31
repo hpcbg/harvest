@@ -50,6 +50,23 @@ harvest/
 ├── harvest_integrations/     # External-integration layer (optional; see below)
 │   ├── codec.py              #   Canonical fleet JSON schema (HTTP / FIWARE / ROS share it)
 │   ├── runtime.py            #   Live fleet runtime behind /api/fleet/* (sim | devices)
+│   ├── runs.py               #   Which farm day the data belong to; its events, kept until delivered
+│   ├── motion.py             #   Per-tractor motion summaries (odometer, activity, blocked)
+│   ├── ros_health.py         #   Does ROS 2 deliver?  The verdict behind Diagnostics
+│   ├── analytics/            #   History and Analytics (docs/analytics.md)
+│   │   ├── collector.py      #     The history service: Orion-LD's notifications -> database
+│   │   ├── ingest.py         #     Checks and sorts what arrives; dds_intake.py, origins.py: DDS
+│   │   ├── store.py          #     SQLite schema, migrations, retention
+│   │   ├── summary.py, kpis.py #   Figures of a farm day and their arithmetic
+│   │   ├── rules.py          #     Alert rules and the engine that runs them
+│   │   └── queries.py, http.py, catalog.py, settings.py  # Read API, metrics, configuration
+│   ├── dds/                  #   ROS 2 topics -> Orion-LD over DDS (docs/ros2-integration.md)
+│   │   ├── manifest.py       #     The one list of topics and attributes; mapping.py generates the
+│   │   │                     #     broker's configuration from it
+│   │   ├── observations.py   #     Numbered messages with run and time; values.py, farm.py, describe.py
+│   │   ├── health.py         #     Broker, mapping, types, samples, history: link by link
+│   │   ├── sandbox.py        #     The harmless command of the test stack
+│   │   └── NOTICE.md         #     What was adapted from HARMONY and WISEPACK
 │   ├── devices/              #   Protocol abstraction: DeviceIO seam + registry
 │   │   ├── base.py           #     PointSpec / DeviceEndpoint / register_protocol()
 │   │   ├── modbus_io.py      #     Modbus TCP backend (pymodbus)
@@ -63,7 +80,8 @@ harvest/
 │   ├── dataset/              #   Simulation-only driving datasets: recorder, software renderer,
 │   │                         #     reader / validator / split / contact sheet, CLI
 │   ├── control/              #   Host simulator controller: manager, engines registry,
-│   │                         #     private socket daemon, operator access, service
+│   │                         #     private socket daemon, operator access, service; ros.py
+│   │                         #     switches the ROS 2 node
 │   ├── simstate.py           #   One authority: accepts engine reports for the live session only
 │   ├── simulators/           #   Farm-device simulator speaking real Modbus + OPC-UA, and
 │   │   │                     #   the simulation engines behind one adapter interface
@@ -87,13 +105,16 @@ harvest/
 │   └── aws/                  #   AWS telemetry-source scaffold + README (no SDK by default)
 ├── telemetry/                # Supplied ZETRABOT mission export + Zetrack report (git-ignored)
 ├── ros2_ws/                  # ROS 2 workspace (built & run inside Docker)
-│   └── src/harvest_ros/      #   fleet_bridge + isaac_bridge nodes + topics/qos contract
-├── docker/                   # Dockerfile (app) + Dockerfile.ros2 (bridge)
-├── docker-compose.yml        # Full stack; profiles: devices / fiware / ros2 / isaac[-demo]
+│   └── src/harvest_ros/      #   fleet_bridge, telemetry, probe, isaac_bridge; topics/qos contract
+├── docker/                   # Dockerfile (app), Dockerfile.ros2 (Vulcanexus), fastdds/ (who may listen)
+├── docker-compose.yml        # Full stack; profiles: devices / fiware / ros2-telemetry / ros2 / isaac[-demo]
 ├── run_harvest_dashboard.sh  # One-command startup (lite|core|devices|fiware|full|isaac…)
 ├── validate_harvest_stack.sh # End-to-end validation of the running stack
-├── examples/                 # HTTP / NGSI-LD / DeviceIO / Isaac client examples
-├── scripts/                  #   validate_stack.py, run_isaac_sim.sh (host Isaac launcher)
+├── web/                      # The browser's own code: farmview.js (Live Farm), analytics.js; vendor/
+├── examples/                 # HTTP / NGSI-LD / DeviceIO / Isaac / ROS 2 client examples
+├── scripts/                  #   validate_stack.py, run_isaac_sim.sh (host Isaac launcher),
+│                             #   validate_dds.py, measure_dds_latency.py (own test stack),
+│                             #   reproduce_tractor3_stall.py, measure_standstills.py
 ├── requirements-integrations.txt  # Optional deps: pymodbus (pinned), asyncua
 ├── docs/                     # Detailed documentation (integrations, telemetry, ROI, …)
 └── tests/                    # Unit + integration tests (stdlib unittest)
@@ -108,6 +129,14 @@ harvest/
     ├── test_fleet_api.py     #   /api/fleet/* endpoints over live HTTP
     ├── test_fiware_entities.py #  NGSI-LD mapping + sync engine (stub broker)
     ├── test_ros_contract.py  #   ROS topic contract (no ROS required)
+    ├── test_ros_telemetry.py, test_ros_health.py, test_ros_control.py  # topics, verdict, switch
+    ├── test_dds_*.py         #   Mapping, messages, health, farm, history of DDS readings
+    ├── test_run_history.py   #   Farm days: identity, events, closing a stalled day
+    ├── test_history_*.py     #   Collector and database, against a stand-in broker
+    ├── test_analytics_*.py   #   KPIs, rules, API, and the tab in a real browser
+    ├── test_case_tractor3_stall.py #  The case study, played again and compared with its evidence
+    ├── test_integration_browser.py #  Diagnostics' ROS 2 and DDS panels in a real browser
+    ├── support/              #   Virtual farm, stand-in Orion-LD, invented farm days
     ├── test_isaac_contract.py #  Sim wire contract + shared motion core (no Isaac required)
     ├── test_isaac_robots.py   #  Robot registry, steering, WebRTC config, Isaac diagnostics
     ├── test_isaac_scene.py    #  Isaac spectator-camera framing, task-state colours

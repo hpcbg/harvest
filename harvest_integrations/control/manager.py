@@ -16,6 +16,7 @@ from harvest_integrations.visualization import camera as rig
 from harvest_integrations.visualization import frames
 
 from . import engines as engine_registry
+from . import ros as ros_services
 from .engines import AUTO, ENGINE_IDS, LABELS, EngineRegistry
 
 VERSION = "harvest-control/1"
@@ -272,6 +273,8 @@ class SimulatorManager:
         self._camera_command: Optional[Dict[str, Any]] = None   # the queue of one
         self._camera_session = ""
         self._camera_epoch = ""
+        #: The optional ROS 2 telemetry, where the launcher's services exist.
+        self.ros: Optional[ros_services.RosTelemetry] = None
         self.run_dir.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(self.run_dir, 0o700)
@@ -399,6 +402,25 @@ class SimulatorManager:
         except (TypeError, ValueError):
             return None
         return doc if -2.0 <= age <= EVIDENCE_MAX_AGE_S else None
+
+    # --------------------------------------------------------------- ROS 2 --
+    def isaac_active(self) -> bool:
+        """Is an Isaac Sim session running or starting, whoever started it?"""
+        record = self.record()
+        if record is not None:
+            return engine_kind(record.get("engine")) == "isaac"
+        if self._launching is not None:
+            return self._launching.get("engine") == "isaac"
+        producer = self._producer()
+        return (bool(producer) and producer.get("state") != "stopped"
+                and process_start_ticks(int(producer.get("pid") or 0)) is not None)
+
+    def switch_ros(self, enabled: bool) -> Dict[str, Any]:
+        if self.ros is None:
+            message, action = ros_services.REASONS["not_supported"]
+            return {"ok": False, "accepted": False, "reason": "not_supported",
+                    "message": message, "next_action": action}
+        return {**self.ros.switch(enabled), "ros": self.ros.status()}
 
     # --------------------------------------------------------------- start --
     def start(self, *, restart: bool = False, wait: bool = False,
@@ -766,6 +788,7 @@ class SimulatorManager:
             # nothing to reset): the mission may run.  The task layer waits on it.
             "day_ready": False,
             "can_reset_day": bool(self.prepare_argv) or self._prepare_plan is not None,
+            "ros": self.ros.status() if self.ros is not None else ros_services.UNSUPPORTED,
         }
         producer_pid_alive = bool(producer) and process_start_ticks(
             int(producer.get("pid") or 0)) is not None

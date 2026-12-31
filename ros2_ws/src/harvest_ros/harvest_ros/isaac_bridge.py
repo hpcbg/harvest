@@ -270,6 +270,7 @@ class HarvestIsaacBridge(Node):
             "rmw": os.environ.get("RMW_IMPLEMENTATION", "<default>"),
             "transport": os.environ.get("FASTDDS_BUILTIN_TRANSPORTS",
                                         "<Fast DDS default>"),
+            "scope": os.environ.get("HARVEST_DDS_SCOPE", "lan"),
         }
 
     def _report_status(self) -> None:

@@ -80,20 +80,18 @@ iface = SimulationFleetInterface(env=my_pilot6_env, adapters=Adapters(
 ))
 ```
 
-### ROS 2 bridge (Stage 3)
+### ROS 2 (Stage 3)
 
-A working, containerised ROS 2 bridge now lives in `ros2_ws/src/harvest_ros`
-(see [External Integrations & Docker Deployment](#external-integrations--docker-deployment) — start it with
-`./run_harvest_dashboard.sh full`).  It mirrors the live fleet onto canonical
-`/harvest/*` topics and forwards command messages to the fleet API, so ROS
-never needs to be installed on the host.  Rich objects travel as versioned
-JSON in `std_msgs/String` (custom `harvest_msgs` remain deferred until the
-ZETRABOT signal set is confirmed — the same decision WISEPACK documents for
-its Orion-LD DDS-bridge compatibility).
+HARVEST's ROS 2 nodes live in `ros2_ws/src/harvest_ros` and run in a container, so
+ROS never needs to be installed on the host.  They publish the live farm on
+`/harvest/*` topics for every simulation engine; Orion-LD takes the mapped topics
+in over DDS.  Topics, types, frames, clocks and the switch in Diagnostics are
+described in **[ros2-integration.md](ros2-integration.md)**.  Custom
+`harvest_msgs` remain deferred until the ZETRABOT signal set is confirmed.
 
 `harvest_control/ros2_bridge.py` remains as the in-process skeleton variant
 for a future `Ros2FleetInterface` running *inside* a ROS-native deployment;
-the containerised bridge is the recommended path today.
+the containerised nodes are the recommended path today.
 
 ## External Integrations & Docker Deployment
 
@@ -109,15 +107,21 @@ orchestration, single-command startup and the state-mirror broker pattern
 adapted from WISEPACK):
 
 ```
-   external FIWARE apps          ROS 2 nodes / rqt
-        │ NGSI-LD (HTTP)              │ /harvest/* topics (DDS, in-container)
-        v                             v
-  +-----------+   HTTP    +---------------------+
-  | Orion-LD  | <-------- |  fiware-sync daemon |          docker compose
-  | + MongoDB | PATCH cmd |  (mirror + inbound) |          profiles:
-  +-----------+ --------> +----------+----------+            fiware
-                                     │ /api/fleet/*           ros2
-                          +----------+----------+             devices
+   external FIWARE apps     history + Analytics        other ROS 2 programs
+        │ NGSI-LD (HTTP)          ▲ notifications             │ DDS
+        v                         │                           v
+  +---------------------------------+      DDS      +---------------------+
+  | Orion-LD with its DDS module    | <------------ |  HARVEST's ROS 2    |
+  | + MongoDB                       |  19 topics    |  nodes (optional)   |
+  +---------------------------------+               +----------+----------+
+        ▲ mirror          │ PATCH FarmCommand                  │ GET /api/*
+        │ (HTTP)          v                                    │   docker compose
+  +---------------------------------+                          │   profiles:
+  |  fiware-sync daemon             |                          │     fiware
+  +---------------+-----------------+                          │     ros2-telemetry
+                  │ /api/fleet/*                               │     devices
+                  └──────────────────┬─────────────────────────┘
+                          +----------+----------+
                           |  server.py          |
                           |  FleetRuntime       |
                           +----------+----------+
@@ -147,12 +151,12 @@ the MuJoCo CPU engine in the background on the first launch
 
 | Mode | What runs | Fleet backend |
 |---|---|---|
-| `dashboard` *(default)* | Dashboard, farm-device simulator, Orion-LD/MongoDB/NGSI-LD sync, the host-network fleet & Isaac bridges, and the **host controller** — with Isaac Sim left **stopped** until Start simulation is clicked. Published on `127.0.0.1` only | `devices` |
+| `dashboard` *(default)* | Dashboard, farm-device simulator, Orion-LD/MongoDB/NGSI-LD sync, the history behind the Analytics tab, HARVEST's ROS 2 node if its image is there ([switch](ros2-integration.md)), and the **host controller** — with every simulator left **stopped** until Start simulation is clicked. Published on `127.0.0.1` only | `devices` |
 | `lite` | `server.py` on the host, no Docker (original behaviour) | lazy `sim` |
 | `core` | Dashboard/API container only | `sim` |
 | `devices` | + farm-device simulator (real Modbus TCP + OPC-UA on the wire) | `devices` |
-| `fiware` | + Orion-LD, MongoDB, NGSI-LD sync daemon (the default before `dashboard` existed) | `devices` |
-| `full` | + ROS 2 fleet bridge (`ros:jazzy`, DDS stays in-container) | `devices` |
+| `fiware` | + Orion-LD, MongoDB, NGSI-LD sync daemon, history (the default before `dashboard` existed) | `devices` |
+| `full` | + HARVEST's ROS 2 nodes, which here also accept fleet commands from ROS 2 programs on the project's network | `devices` |
 | `isaac` | the `dashboard` services with real Isaac Sim started at once through the same controller, published on all interfaces as before (`HARVEST_ISAAC_AUTOSTART=0` leaves it stopped) | `devices` |
 | `isaac-demo` | isaac + a GPU-free simulator stand-in — the full HARVEST→ROS 2→simulator loop with no Isaac install | `devices` |
 | `replay --file <csv> [--speed N] [--stack <mode>]` | **Real ZETRABOT telemetry** replayed on its original timestamps (see [telemetry.md](telemetry.md)); `lite` unless `--stack` names a mode above | as per stack |
@@ -210,6 +214,10 @@ written over OPC-UA becomes charger power on the Modbus side within a tick.
 Register/node maps are documented in
 `harvest_integrations/simulators/modbus_server.py` and `opcua_server.py`.
 
+A device server that does not answer for 1.5 s holds up nobody: its devices count
+as unreachable (Diagnostics says so), the others go on, and commands to it are
+refused at once until it answers again.
+
 ### FIWARE / NGSI-LD
 
 The `fiware-sync` daemon mirrors each fleet snapshot into Orion-LD as NGSI-LD
@@ -222,10 +230,17 @@ entities (SAREF-aligned, documented in `harvest_integrations/fiware/entities.py`
 | `urn:ngsi-ld:EnergyConsumer:<id>` | name, shed state, power |
 | `urn:ngsi-ld:FarmEnergySystem:main` | grid draw/cap, PV, tariff, price |
 | `urn:ngsi-ld:FarmCommand:main` | **inbound**: `command` attr; `lastNonce`/`lastResult` write-back |
+| `urn:ngsi-ld:TractorMotion:<id>` | speed, odometer, activity, whether it is blocked and why, as the running engine reported it |
+| `urn:ngsi-ld:FarmTaskBoard:main` | the day's tasks by state, who works on what |
+| `urn:ngsi-ld:FarmRun:<run id>`, `FarmEvent:<event id>`, `FarmEventStream:<id>` | the farm day the data belong to, and its task events, each once and numbered |
+| `urn:ngsi-ld:IntegrationHealth:<name>` | whether an integration is wanted, and whether it works |
+| `urn:ngsi-ld:TractorTelemetry:<id>` | a replayed or live real tractor ([telemetry.md](telemetry.md)) |
+| `urn:ngsi-ld:RosGridTelemetry:…`, `RosTractorTelemetry:…` and others | written by the broker itself from ROS 2 topics ([ros2-integration.md](ros2-integration.md#from-a-topic-to-an-attribute)); never by the daemon |
 | `urn:ngsi-ld:FarmSimulation:isaac` | optional Isaac Sim layer: simulator kind/state, synced entities, per-tractor physical state, which tractors physically docked, robot model, whether a live view is being served (mirrored only while its bridge is alive) |
 
-Telemetry attributes carry `observedAt` and `unitCode`; the broker holds
-*current state*, not history.  External systems actuate the farm by PATCHing
+Telemetry attributes carry `observedAt` (when the device was read) and
+`unitCode`; the broker holds *current state*.  Its history is kept by a service of
+its own, which the broker notifies ([analytics.md](analytics.md)).  External systems actuate the farm by PATCHing
 the command entity:
 
 ```bash
@@ -238,23 +253,23 @@ curl -X PATCH http://localhost:1026/ngsi-ld/v1/entities/urn:ngsi-ld:FarmCommand:
 The daemon receives it via an NGSI-LD subscription (plus a polling fallback
 that survives broker-cannot-reach-daemon topologies), forwards it to
 `POST /api/fleet/command`, and writes the acks back into `lastResult`.
-Replays are suppressed by nonce.  The broker never touches HARVEST state
-directly.
+Each nonce is executed once, however often and on whichever way it arrives, so
+give every command a new one.  The broker never touches HARVEST state directly.
 
-### ROS 2 topics (`full` mode)
+### ROS 2 topics
+
+They have their own page: **[ros2-integration.md](ros2-integration.md)** (topics, types,
+units, frames, clocks, QoS, how they reach Orion-LD over DDS, how to write a
+subscriber).  The topics that existed before keep their names and types:
 
 | Topic | Type | QoS |
 |---|---|---|
 | `/harvest/fleet/snapshot` | `String` (fleet JSON) | reliable, latched |
-| `/harvest/fleet/command` | `String` (command JSON, inbound) | reliable |
+| `/harvest/fleet/command` | `String` (command JSON, inbound, `full` and `isaac` modes only) | reliable |
 | `/harvest/fleet/ack` | `String` (acks) | reliable, latched |
-| `/harvest/grid/draw_kw`, `/harvest/grid/pv_kw`, `/harvest/grid/price_eur_per_kwh` | `Float32` | best-effort |
+| `/harvest/grid/draw_kw`, `/harvest/grid/pv_kw`, `/harvest/grid/price_eur_per_kwh` | `Float32` | reliable, latched (before Phase 4: best-effort) |
 | `/harvest/grid/tariff` | `String` | reliable, latched |
-| `/harvest/tractors/<id>/soc_pct` | `Float32` | best-effort |
-
-The bridge (`ros2_ws/src/harvest_ros`) needs only `rclpy` + `std_msgs` and
-talks to HARVEST over HTTP, so the coupling is one-way and fully
-containerised — plain `ros:jazzy-ros-base`, no Vulcanexus requirement.
+| `/harvest/tractors/<id>/soc_pct` | `Float32` | reliable, latched (before Phase 4: best-effort) |
 
 ### Simulator control
 
@@ -270,7 +285,7 @@ simulation and the camera controls cross that boundary on one narrow path:
 browser ──HTTPS/HTTP──► server.py (container)                 host
   click                  authorises: operator? same origin?    ┌──────────────────────────────┐
                          JSON? CSRF token? size? rate?         │ harvest_integrations.control │
-                              │ four fixed operations          │  controller (your user,      │
+                              │ fixed operations only          │  controller (your user,      │
                               └── Unix socket ─────────────────►  no privileges)              │
                                   /run/harvest-control (ro)    │    │ fixed argv + env,       │
                                                                │    ▼ own process group      │
@@ -286,8 +301,9 @@ browser ──HTTPS/HTTP──► server.py (container)                 host
   visible without recreating the container.  Every connection's peer credentials are
   checked (your uid, or root, which is what the container process is).  There is no
   Docker socket, no privileged container, no extra listening port and no shell.
-* **Four operations**: `status`, `start`, `stop`, `camera`.  The simulator's command
-  line and environment are fixed when the controller starts; a request carries none.
+* **A few fixed operations**: `status`, `choices`, `start`, `stop`, `camera`, `onboard`
+  and `ros` (switches the optional ROS 2 node on or off).  Command lines and environment
+  are fixed when the controller starts; a request carries none.
 * **One owner.**  The launcher's `isaac`, `isaac-stop` and `isaac-restart` and the
   browser's button all call the same `SimulatorManager` under one interprocess lock
   (`flock`), and identify the simulator by pid **and** kernel start time.  Racing
@@ -434,9 +450,11 @@ Docker socket).
   honest states: `healthy`, `simulated` (deliberate simulation never reads as
   a failure), `inactive` (optional component not started — with the launcher
   command that starts it), `failed` (expected but not answering), `unknown`.
-  The sync daemon and ROS bridge are detected from their own API polling (an
-  `X-Harvest-Client` header), so "running container" is never confused with
-  "actually working".  The `Isaac Sim` card distinguishes: not enabled
+  The sync daemon is detected from its own API polling (an `X-Harvest-Client`
+  header), so "running container" is never confused with "actually working".  For
+  ROS 2 even that is not enough: a second process subscribes to the topics, and the
+  card is healthy only when messages arrive there.  A panel below it follows the
+  messages into Orion-LD, link by link ([ros2-integration.md](ros2-integration.md)).  The `Isaac Sim` card distinguishes: not enabled
   (`inactive`, optional), bridge up but waiting for a simulator (`inactive`,
   with the start command), the GPU-free stand-in (`simulated`), real Isaac
   connected (`healthy` — with sim state, synced entity count and telemetry

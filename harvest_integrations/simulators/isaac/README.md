@@ -347,7 +347,7 @@ shows `/harvest/sim/telemetry`, `ros2 topic echo` times out forever, and nothing
 anywhere logs an error.
 
 Measured on this machine (host Isaac `rclpy` ↔ `harvest:ros2`, domain 42, both
-Fast DDS 2.14.6):
+Fast DDS 2.14.6 at the time):
 
 | configuration | discovery | data |
 |---|---|---|
@@ -359,6 +359,12 @@ UDPv4 is what HARVEST uses because it does not couple the container's user to
 whoever happens to run Isaac. The traffic is two latched JSON strings at 2 Hz,
 so loopback UDP costs nothing measurable. `HARVEST_DDS_TRANSPORT=DEFAULT`
 restores Fast DDS's own preference on both ends if you want to re-test this.
+
+The containers have since moved to Vulcanexus Jazzy (Fast DDS 3.4), which
+Orion-LD needs ([docs/ros2-integration.md](../../../docs/ros2-integration.md)).
+Isaac Sim keeps its own Fast DDS 2.14, and the two exchange these messages over
+UDPv4: 42,878 of 42,879 commands and 42,878 of 42,929 telemetry messages arrived
+in a test of both directions at once.
 
 Stale segments from a killed participant hang every later `ros2` command with no
 error at all, so `scripts/clean_dds_shm.sh` (ported from WISEPACK) is run before

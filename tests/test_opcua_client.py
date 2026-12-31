@@ -13,7 +13,10 @@ Run:  python -m unittest tests.test_opcua_client
 """
 from __future__ import annotations
 
+import importlib.util
+import socket
 import sys
+import threading
 import types
 import unittest
 from unittest import mock
@@ -61,8 +64,8 @@ class _RelativePath:
 class _World:
     """One fake asyncua installation; ``strict`` = the asyncua 3 API."""
 
-    def __init__(self, strict, missing=None):
-        self.strict, self.missing = strict, missing
+    def __init__(self, strict, missing=None, refused=False):
+        self.strict, self.missing, self.refused = strict, missing, refused
         self.paths, self.clients = [], []
         world = self
 
@@ -73,6 +76,8 @@ class _World:
                 world.clients.append(self)
 
             def connect(self):
+                if world.refused:
+                    raise ConnectionRefusedError(111, "Connection refused")
                 self.connected = True
 
             def disconnect(self):
@@ -138,6 +143,32 @@ class TestOpcUaClient(unittest.TestCase):
                 self.assertEqual(len(world.clients), 25)
                 self.assertEqual(world.open_clients(), [], "no session may be left open")
                 self.assertTrue(all(c.disconnects == 1 for c in world.clients))
+
+    def test_a_refused_connection_closes_its_client_too(self):
+        """A client owns a thread and sockets before it is connected."""
+        world = _World(strict=True, refused=True)
+        with self._run(world):
+            device = _device()
+            for _ in range(5):                          # a server being restarted
+                self.assertIsNone(device.read())
+            self.assertEqual([c.disconnects for c in world.clients], [1] * 5)
+            world.refused = False
+            self.assertEqual(device.read(), {"soc_pct": 21.0})
+        self.assertEqual(len(world.open_clients()), 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("asyncua"), "asyncua is not installed")
+    def test_the_real_library_leaves_no_thread_behind(self):
+        with socket.socket() as free:                   # a port nobody listens on
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        device = opcua_io.OpcUaDeviceIO(DeviceEndpoint(
+            device_id="tractor_1", kind="tractor", protocol="opcua",
+            options={"endpoint": f"opc.tcp://127.0.0.1:{port}/harvest/"},
+            points={"soc_pct": PointSpec(name="soc_pct", address="soc_pct")}))
+        before = threading.active_count()
+        for _ in range(3):
+            self.assertIsNone(device.read())
+        self.assertEqual(threading.active_count(), before)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  HARVEST_DDS_SCOPE=loopback (the default): ROS 2 stays on this computer.
+
+  Fast DDS opens its sockets on 127.0.0.1 only, so programs on this machine see
+  the topics, whatever their own settings, and no other machine can, not even
+  one that is told this machine's address.
+
+  Measured with Fast DDS 2.14 (docs/ros2-integration.md, "Who can see the
+  topics").  ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST was the obvious choice and
+  is not enough: a remote program that names this machine in ROS_STATIC_PEERS
+  still receives everything, while a local program with ROS 2's default
+  settings receives nothing.
+
+  UDP and no shared memory, for the reason given in docker-compose.yml.
+-->
+<profiles xmlns="http://www.eprosima.com">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>harvest_loopback</transport_id>
+      <type>UDPv4</type>
+      <interfaceWhiteList>
+        <address>127.0.0.1</address>
+      </interfaceWhiteList>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="harvest_loopback" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>harvest_loopback</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

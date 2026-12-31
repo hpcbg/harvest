@@ -3,13 +3,14 @@
 Why this exists.  The dashboard runs in a container; Isaac Sim runs on the GPU
 host.  A web page cannot be allowed to run commands on the host, and the
 container must not get the Docker socket.  So a small unprivileged CONTROLLER
-runs on the host as the user who launched HARVEST, and accepts exactly four
+runs on the host as the user who launched HARVEST, and accepts a few
 fixed operations over a Unix socket in a private directory:
 
     status   what is running, and which startup stage has been OBSERVED
     start    launch the one managed simulator (server-defined arguments only)
     stop     stop the managed simulator (never anything it did not start)
     camera   queue one validated camera operation for the running simulator
+    ros      switch the optional, read-only ROS 2 telemetry on or off (ros.py)
 
 ::
 

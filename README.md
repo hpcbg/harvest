@@ -35,11 +35,12 @@ Isaac Sim digital twin, and is validated against real ZETRABOT field telemetry.
 | **Energy management** | Renewable- and tariff-aware smart charging under a grid-power cap, battery swaps, tractor-roof PV, load shedding, vehicle-to-load (V2L) backup, scenario comparison |
 | **Farm operations** | Agricultural task scheduling with priorities, deadlines, transit, PTO work, preemption and delay handling |
 | **Decision architecture** | Multi-agent control (tractor / charger / load agents), forecasting, autonomous replanning under disruptions |
-| **Interoperability** | `FleetInterface` control boundary, Modbus / OPC-UA `DeviceIO`, FIWARE / NGSI-LD, ROS 2 |
+| **Interoperability** | `FleetInterface` control boundary, Modbus / OPC-UA `DeviceIO`, FIWARE / NGSI-LD, ROS 2 topics that Orion-LD receives directly over DDS |
+| **History and monitoring** | Farm days recorded from FIWARE, with energy, charging and task figures, comparisons, data quality and explained alerts |
 | **Physical simulation** | A kiwi plantation on three engines (kinematic CPU, MuJoCo CPU physics, NVIDIA Isaac Sim 6.0.1) that executes HARVEST's schedule, with onboard tractor cameras, an articulated trailer and simulation-only driving datasets |
 | **Field validation** | Real ZETRABOT mission replay, KPI analysis with data provenance, real-vs-model energy comparison |
 | **Economics** | Long-term ROI: electric vs diesel, farm PV, roof PV, charging infrastructure, reliability; NPV / IRR / payback |
-| **Deployment** | Host Python or one-command Docker stacks, interactive Operations / ROI / Diagnostics dashboard, end-to-end validation |
+| **Deployment** | Host Python or one-command Docker stacks, interactive Operations / Live Farm / Analytics / ROI / Diagnostics dashboard, end-to-end validation |
 
 The Operations view below is the entry point: the farm is configured on the left, and
 every selected charging strategy is simulated over the same day and ranked side by side.
@@ -242,12 +243,18 @@ by nonce) and writes the acknowledgements back.
 
 ### ROS 2
 
-A containerised ROS 2 Jazzy bridge (`ros2_ws/src/harvest_ros`, no host ROS install)
-publishes the live fleet on the `/harvest/*` topic family
-(`/harvest/fleet/snapshot` and `/ack`, `/harvest/grid/draw_kw` · `pv_kw` ·
-`price_eur_per_kwh` · `tariff`, `/harvest/tractors/<id>/soc_pct`) and accepts commands
-on `/harvest/fleet/command`. Messages are versioned JSON sharing one schema with the
-HTTP API and FIWARE (`harvest_integrations/codec.py`).
+HARVEST's ROS 2 nodes (`ros2_ws/src/harvest_ros`, Vulcanexus Jazzy in a container, no host
+ROS install) publish the running farm for every simulation engine: odometry, battery state,
+joint states, planned path and TF per tractor, grid and battery values, and numbered
+documents that carry the farm day and the time of measurement.
+
+**Orion-LD receives the mapped topics itself, over DDS**, with the same architecture as
+HARMONY and WISEPACK; no program copies them over HTTP. ROS 2 is optional and only
+publishes: it is switched on and off in Diagnostics while a farm day runs, and without it the
+same readings reach the broker over HTTP. Topics, frames, clocks and QoS:
+[docs/ros2-integration.md](docs/ros2-integration.md). Measured delivery, latency, size limits
+and behaviour during outages:
+[docs/dds-fiware-experimental-validation.md](docs/dds-fiware-experimental-validation.md).
 
 ### Live Farm: kiwi plantation, ZETRABOT and three simulation engines
 
@@ -596,8 +603,8 @@ Details: [docs/roi.md](docs/roi.md).
 
 ## Dashboard
 
-`http://localhost:8765` — one self-contained page (no internet needed) with four views:
-Operations, Live Farm, ROI & Investment and Diagnostics. The page talks to whichever
+`http://localhost:8765` — one self-contained page (no internet needed) with five views:
+Operations, Live Farm, Analytics, ROI & Investment and Diagnostics. The page talks to whichever
 server served it, so a custom `HARVEST_PORT`, a remote hostname or an HTTPS reverse
 proxy need no configuration (opened as a file it falls back to `http://localhost:8765`).
 
@@ -627,6 +634,26 @@ guide can be hidden; **Show guide** under the run button brings it back.
 camera (default stack, GPU-free stand-in, simulator still starting, preview switched
 off, camera lost). It only reads: it sends no command and never changes Operations or
 ROI results. See [Watching the farm in a browser](#watching-the-farm-in-a-browser--live-farm).
+
+**Analytics** — what happened on a farm day, which tractor or charger needs attention, and
+which measurements support that. Everything here was published through the context broker
+and stored; a day is still there after a restart.
+
+1. Start a simulation on Live Farm and open **Analytics**. The running day is already selected:
+   tasks done, energy imported, peak demand, charging time, open alerts, and all charts on one
+   time axis.
+2. Choose a tractor, drag across a chart to zoom, and read every chart at one moment.
+3. Click an alert to see the measured value, the limit, how long it lasted and what to check.
+4. **Compare** two days. The page says which conditions differ, also that a day began with fuller
+   batteries, and calls no day better when the figures do not allow it. **Export** gives CSV or JSON.
+
+[![Analytics tab with a completed farm day: five figures, grid import that stays within the 10.5 kW cap, three battery levels, what each tractor did with its tasks, both chargers, and the data-quality panel](./images/analytics-farm-day.png)](./images/analytics-farm-day.png)
+
+*A completed simulated farm day in Analytics.*
+
+Formulas, alert rules, API, storage and recovery: [docs/analytics.md](docs/analytics.md). A
+real finding of the monitoring, a tractor that could never move again, is kept as a
+[reproducible case study](docs/case-study-tractor3-stall.md).
 
 **ROI & Investment** — built strictly on the latest successful Operations run: fleet,
 PV, tasks, seed and scenarios carry over read-only, and ROI is disabled or marked stale
@@ -816,10 +843,13 @@ abstraction that a live AWS source will use once its interface is known.
             farm-device simulator                        ZETRABOT mission export
             (or real field devices)
 
-  server.py — HTTP API + dashboard (Operations · ROI · Diagnostics)
+  server.py — HTTP API + dashboard (Operations · Live Farm · Analytics · ROI · Diagnostics)
      ├─ /api/fleet/* ◄──► fiware-sync ◄──► Orion-LD / MongoDB   (NGSI-LD entities,
-     │                                                            inbound FarmCommand)
-     └─ /api/fleet/*, /api/tasks ◄──► ROS 2 bridges (/harvest/*)
+     │                                       ▲       │            inbound FarmCommand)
+     ├─ /api/* ──► ROS 2 nodes ── DDS ───────┘       └─ notifications ──► history (SQLite)
+     │             (/harvest/*, every engine)                                  │
+     ├─ /api/analytics/* ◄─────────────────────────── reads ───────────────────┘
+     └─ /api/fleet/*, /api/tasks ◄──► ROS 2 bridge of Isaac Sim (/harvest/sim/*)
                                          └──► Isaac Sim 6.0.1 or GPU-free stub
                                               (physical execution, measured poses back)
 ```
@@ -855,14 +885,16 @@ That one command starts the dashboard, the Modbus/OPC-UA device simulator, FIWAR
 small host controller, and leaves the simulation **stopped** until someone clicks
 **Start simulation** on the Live Farm tab. *Automatic* then runs Isaac Sim if this
 computer has it, otherwise MuJoCo once it is prepared, otherwise the built-in Lightweight CPU
-engine — so a standard CPU computer works with no GPU, NVIDIA driver or ROS 2. The ROS 2 bridge container is started only for an Isaac Sim session. No mode,
-environment variable or second terminal is needed.
+engine — so a standard CPU computer works with no GPU, NVIDIA driver or ROS 2 installation.
+HARVEST's ROS 2 node starts by itself if its image is already there; otherwise **Enable ROS 2**
+in Diagnostics prepares it once. No mode, environment variable or second terminal is needed.
 
 For automation and compatibility the explicit modes remain:
 
 ```bash
-./run_harvest_dashboard.sh fiware       # dashboard + devices + FIWARE only (the default before this release)
-./run_harvest_dashboard.sh full         # + ROS 2 bridge
+./run_harvest_dashboard.sh fiware       # dashboard + devices + FIWARE and history only
+./run_harvest_dashboard.sh full         # + ROS 2 nodes that also accept fleet commands
+./run_harvest_dashboard.sh ros topic list   # any ros2 command, inside the ROS 2 container
 ./run_harvest_dashboard.sh isaac        # the default stack, with Isaac Sim started at once
 ./run_harvest_dashboard.sh isaac-demo   # the same loop with the GPU-free simulator stand-in
 ./run_harvest_dashboard.sh replay --file telemetry/telemetria_mision_63.csv --speed 20
@@ -903,10 +935,16 @@ not Isaac Sim.
 | **Physical execution** — a tractor commanded by HARVEST physically drives to its charger and docks (real Isaac Sim 6.0.1 and the stub); task progress flows back to HARVEST | `isaac` / `isaac-demo` + validation |
 | **Real field data** — ZETRABOT mission 63 replayed through the canonical telemetry model and mirrored to NGSI-LD | `replay` + validation |
 | **Model validation** — HARVEST over-predicts mission energy by ≈ 37 % (19.93 vs 27.37 kWh); capacity assumption broadly consistent | [docs/telemetry.md](docs/telemetry.md) |
+| **ROS 2 ↔ FIWARE without a bridge** — Vulcanexus Jazzy and Orion-LD talk over DDS: a reading is in the broker 1.0 ms after it was published (median), a command on ROS 2 after 0.6 ms; every message is stored or named as lost | [measurements](docs/dds-fiware-experimental-validation.md), `scripts/validate_dds.py` |
+| **Explained alerts** — a tractor that stood still by itself in a simulated day was reported with its evidence; the day ended with its open work named, not counted as done | [case study](docs/case-study-tractor3-stall.md) |
 
-Current validation on this branch (2026-09-29): the unit suite passes (285 tests) and
-`validate_harvest_stack.sh` passes 25 / 25 on the `isaac-demo` stack with the mission
-replay running. The Stage-2 TPI table ([docs/project-status.md](docs/project-status.md))
+Current validation on this branch (2026-12-31, uncommitted state): the unit suite passes
+(1,262 tests, 1 skipped); `validate_harvest_stack.sh` passes 29 / 29 on the `isaac-demo` stack
+with the mission replay running, and 20 with Lightweight, where the replay and Isaac checks are
+skipped; `scripts/validate_dds.py --parallel` passes 84 / 84. All of it ran with simulated
+farms and one replayed recording, not with a connected tractor.
+
+The Stage-2 TPI table ([docs/project-status.md](docs/project-status.md))
 reports ≈ 40 % peak and ≈ 42 % cost reduction for TPI1 from the Stage-2 study; the
 numbers above are what the currently committed configuration reproduces.
 
@@ -936,6 +974,12 @@ numbers above are what the currently committed configuration reproduces.
   recorded state and its image is not measured.
 - **Towing**: a few sequences of trailer tasks leave the pair where it cannot turn; the
   tractor then stops and says why, and the task stays open.
+- **Analytics** covers simulated days and one replayed recording. The simulated tractor
+  battery does not discharge by driving, so energy per task or hectare cannot be measured, and
+  the page says so. Alerts use fixed limits; a real tractor needs its own.
+- **ROS 2 over DDS**: Orion-LD keeps only the newest message of a topic, so what it could not pass
+  on in time is lost, and counted. The tested version crashes when a single notification exceeds
+  about 61.9 kB; HARVEST stays below that. Camera images are not published yet.
 - **MARL** agents are **rule-based**. The learned-policy (PPO) hooks exist, but no
   trained policy is shipped.
 - **Forecasting:** `ForecastBundle` headroom forecasts are available but not yet used
@@ -950,7 +994,12 @@ numbers above are what the currently committed configuration reproduces.
 | Topic | Document |
 |---|---|
 | Installation, CLI, dashboard usage, configuration, dependencies | [docs/getting-started.md](docs/getting-started.md) |
-| Launcher modes, fleet API, FleetInterface, DeviceIO, FIWARE, ROS 2, Isaac, Diagnostics | [docs/integrations.md](docs/integrations.md) |
+| Launcher modes, fleet API, FleetInterface, DeviceIO, FIWARE, Isaac, Diagnostics | [docs/integrations.md](docs/integrations.md) |
+| Analytics: figures, alerts, API, export, storage, recovery | [docs/analytics.md](docs/analytics.md) |
+| ROS 2: topics, frames, clocks, switch, how they reach Orion-LD over DDS | [docs/ros2-integration.md](docs/ros2-integration.md) |
+| Measured: delivery, latency, limits and outages of ROS 2 → DDS → Orion-LD | [docs/dds-fiware-experimental-validation.md](docs/dds-fiware-experimental-validation.md) |
+| Case study: the Tractor 3 stall | [docs/case-study-tractor3-stall.md](docs/case-study-tractor3-stall.md) |
+| Phase 4 handoff: architecture, schema, tests, open work | [docs/phase4-handoff.md](docs/phase4-handoff.md) |
 | Real ZETRABOT telemetry: replay, signal dictionary, KPIs, provenance, validation, AWS | [docs/telemetry.md](docs/telemetry.md) · [AWS scaffold](harvest_integrations/aws/README.md) |
 | Live Farm: simulation engines, kiwi plantation, ZETRABOT model, farm profiles, views and controls, assets | [docs/live-farm-simulation.md](docs/live-farm-simulation.md) |
 | Onboard cameras, trailer hitch, driving datasets: calibration, format, validation, gaps | [docs/onboard-cameras-and-datasets.md](docs/onboard-cameras-and-datasets.md) |

@@ -1,13 +1,19 @@
-# HARVEST ROS 2 bridge image
-# ===========================
-# Plain ros:jazzy-ros-base (not Vulcanexus): the bridge reaches HARVEST over
-# HTTP and FIWARE sync is HTTP-based too, so nothing here depends on the
-# Orion-LD DDS Enabler that forces WISEPACK onto Vulcanexus.  ros-base already
-# ships colcon (ros-dev-tools).
+# HARVEST ROS 2 image
+# ===================
+# Vulcanexus Jazzy: ROS 2 Jazzy with eProsima's current Fast DDS.  Orion-LD takes
+# HARVEST's topics in over DDS (docs/ros2-integration.md), and for that it needs
+# the TYPE of a topic from its publisher.  The Fast DDS of plain ros:jazzy
+# (2.14) does not hand it over: the broker then sees the topic, matches it and
+# never stores a sample.  HARMONY and WISEPACK use this same image.
 #
-# The workspace is bind-mounted at /harvest and colcon-built incrementally at
-# container start (see docker-compose.yml), so the image is dependency-only.
-FROM ros:jazzy-ros-base
+# One image for every ROS service.  Isaac Sim's own ROS 2 (Fast DDS 2.14)
+# exchanges messages with it: both ends know those types already.
+#
+# The workspace is bind-mounted at /harvest and colcon-built at container start
+# (docker/ros2-entry.sh), so the image holds dependencies only.  The first build
+# downloads about 1.5 GB; another Vulcanexus Jazzy image can be named instead.
+ARG VULCANEXUS_IMAGE=eprosima/vulcanexus:jazzy-desktop
+FROM ${VULCANEXUS_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 

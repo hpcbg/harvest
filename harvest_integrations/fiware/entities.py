@@ -21,6 +21,12 @@ EnergyConsumer:<id>     name, shed, powerKw
 FarmEnergySystem:main   clockMin, gridDrawKw, gridCapKw, pvKw, tariff,
                         priceEurPerKwh
 FarmCommand:main        command (inbound, JSON string), lastResult, lastNonce
+FarmRun:<run uuid>      one farm day by one simulator session (runs.py): profile,
+                        engine, sourceKind, day, state, config ...
+TractorMotion:<id>      low-rate motion summary from the engine's own reports:
+                        speedMps, distanceM (odometer), activity, taskId, blocked ...
+FarmEvent:<stream>-<n>  one task or run transition, numbered at its source
+FarmEventStream:main    how far those events have been delivered
 TractorTelemetry:<id>   real ZETRABOT telemetry (see :func:`telemetry_entities`):
                         source, missionId, socPct, batteryVoltageV,
                         batteryCurrentA, batteryPowerKw, dischargedEnergyKwh,
@@ -28,15 +34,21 @@ TractorTelemetry:<id>   real ZETRABOT telemetry (see :func:`telemetry_entities`)
                         ``observedAt`` = the ROBOT's timestamp, not sync time
 ======================  =====================================================
 
-Telemetry attributes carry ``observedAt`` so freshness travels in the data
-(the broker mirrors current state, it is not a history log -- WISEPACK's
-``runCorrelation`` lesson).
+Attributes carry ``observedAt`` so freshness travels in the data (the broker
+mirrors current state, it is not a history log -- WISEPACK's ``runCorrelation``
+lesson; the history is harvest_integrations/analytics, fed by the broker's
+notifications).  ``observedAt`` is when the SOURCE was read: a device that stops
+answering keeps its last value in the mirror with its last ``observedAt``.
+
+Entities of the running farm day also carry ``runId`` and ``farmMin`` (minutes
+since that day's midnight).  ``runId`` is ``"none"`` while no day is running or
+the day is held -- stated, because an upsert never removes an attribute.
 """
 from __future__ import annotations
 
 import datetime as _dt
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from harvest_control.interface import FleetSnapshot
 
@@ -49,6 +61,17 @@ TASK_BOARD_ENTITY_ID = f"{ENTITY_PREFIX}FarmTaskBoard:main"
 _UNIT_KW = "KWT"        # UN/CEFACT: kilowatt
 _UNIT_KWH = "KWH"       # kilowatt hour
 _UNIT_PCT = "P1"        # percent
+_UNIT_MIN = "MIN"       # minute
+_UNIT_M = "MTR"         # metre
+_UNIT_MPS = "MTS"       # metre per second
+_UNIT_DEG = "DD"        # degree
+_UNIT_S = "SEC"         # second
+
+RUN_ENTITY_TYPE = "FarmRun"
+EVENT_ENTITY_TYPE = "FarmEvent"
+MOTION_ENTITY_TYPE = "TractorMotion"
+EVENT_STREAM_ENTITY_ID = f"{ENTITY_PREFIX}FarmEventStream:main"
+NO_RUN = "none"
 
 
 def entity_id(entity_type: str, local_id: str) -> str:
@@ -57,6 +80,32 @@ def entity_id(entity_type: str, local_id: str) -> str:
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def iso_from_epoch(ts: Optional[float]) -> Optional[str]:
+    if ts is None:
+        return None
+    return _dt.datetime.fromtimestamp(float(ts), _dt.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def run_attributes(run: Optional[Dict[str, Any]], observed_at: str) -> Dict[str, Any]:
+    """Which farm day a reading belongs to, and that day's minute.  A held day
+    is no day: its clock is not the farm's."""
+    active = bool(run) and run.get("run_id") and run.get("state") == "active"
+    out = {"runId": _prop(str(run["run_id"]) if active else NO_RUN, observed_at)}
+    if active and run.get("farm_min") is not None:
+        out["farmMin"] = _prop(round(float(run["farm_min"]), 2), observed_at, _UNIT_MIN)
+    return out
+
+
+def _without_nulls(value: Any) -> Any:
+    """JSON null has no meaning in an NGSI-LD value; an unknown is left out."""
+    if isinstance(value, dict):
+        return {str(k): _without_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, (list, tuple)):
+        return [_without_nulls(v) for v in value if v is not None]
+    return value
 
 
 def _prop(value: Any, observed_at: Optional[str] = None,
@@ -69,14 +118,59 @@ def _prop(value: Any, observed_at: Optional[str] = None,
     return prop
 
 
-def snapshot_to_entities(snap: FleetSnapshot,
-                         observed_at: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Map one fleet snapshot to a batch-upsert payload."""
-    ts = observed_at or _now_iso()
+#: Supply-model readings of the grid meter -> (attribute, unit).  The counters
+#: run from the start of the farm day and return to zero at midnight.
+_ENERGY_ATTRS = (
+    ("grid_import_kwh", "gridImportKwh", _UNIT_KWH), ("pv_used_kwh", "pvUsedKwh", _UNIT_KWH),
+    ("unmet_kwh", "unmetKwh", _UNIT_KWH), ("unmet_kw", "unmetKw", _UNIT_KW),
+    ("unmet_charging_kw", "unmetChargingKw", _UNIT_KW),
+    ("pv_curtailed_kw", "pvCurtailedKw", _UNIT_KW), ("off_grid", "offGrid", None),
+)
+_STORAGE_ATTRS = (
+    ("storage_kw", "storageKw", _UNIT_KW), ("storage_soc_pct", "storageSocPct", _UNIT_PCT),
+    ("storage_capacity_kwh", "storageCapacityKwh", _UNIT_KWH),
+)
+
+
+def snapshot_to_entities(snap: FleetSnapshot, observed_at: Optional[str] = None,
+                         run: Any = False,
+                         assignments: Optional[Dict[str, str]] = None) -> List[Dict[str, Any]]:
+    """Map one fleet snapshot to a batch-upsert payload.
+
+    ``run``: the snapshot's run identity (a dict, or None when no farm day is
+    running); leave it out for a producer that does not know about runs.
+    ``assignments``: tractor -> task from the task board, for backends whose
+    devices have no notion of a task.
+    """
+    now = observed_at or _now_iso()
+    observed = snap.observed or {}
     entities: List[Dict[str, Any]] = []
 
-    g = snap.grid
-    entities.append({
+    def seen(device_id: str) -> Optional[str]:
+        """When this device was last really read; now, if the backend cannot
+        say.  None: it has never answered, so the zeros in the snapshot are
+        placeholders and must not be published as measurements."""
+        if device_id not in observed:
+            return now
+        stamp = (observed[device_id] or {}).get("ts")
+        if stamp:
+            return iso_from_epoch(stamp)
+        return now if (observed[device_id] or {}).get("source") else None
+
+    def tag(entity: Dict[str, Any], real: bool = False) -> Dict[str, Any]:
+        if run is not False:
+            # A real tractor's telemetry is merged into the snapshot; it is not
+            # part of the simulated day, and says so.
+            entity.update(run_attributes(None if real else run, now))
+        return entity
+
+    def reachable(device_id: str) -> Dict[str, Any]:
+        """Whether the device answered THIS time, which its values cannot say."""
+        state = (observed.get(device_id) or {}).get("reachable")
+        return {} if state is None else {"reachable": _prop(bool(state), now)}
+
+    g, ts = snap.grid, seen("grid")
+    grid: Dict[str, Any] = {
         "id": GRID_ENTITY_ID,
         "type": "FarmEnergySystem",
         "clockMin": _prop(g.clock_min, ts),
@@ -85,9 +179,21 @@ def snapshot_to_entities(snap: FleetSnapshot,
         "pvKw": _prop(round(g.pv_kw, 3), ts, _UNIT_KW),
         "tariff": _prop(g.tariff, ts),
         "priceEurPerKwh": _prop(g.price_eur_per_kwh, ts),
-    })
+    }
+    if isinstance(g.energy, dict):
+        for key, attr, unit in _ENERGY_ATTRS + (
+                _STORAGE_ATTRS if g.energy.get("storage_installed") else ()):
+            if g.energy.get(key) is not None:
+                grid[attr] = _prop(g.energy[key], ts, unit)
+    if ts is not None:
+        entities.append(tag({**grid, **reachable("grid")}))
 
     for t in snap.tractors:
+        ts = seen(t.id)
+        if ts is None:
+            continue
+        source = (observed.get(t.id) or {}).get("source")
+        task = t.current_task or (assignments or {}).get(t.id)
         entity: Dict[str, Any] = {
             "id": entity_id("ElectricTractor", t.id),
             "type": "ElectricTractor",
@@ -97,33 +203,228 @@ def snapshot_to_entities(snap: FleetSnapshot,
             "charging": _prop(t.charging, ts),
             "discharging": _prop(t.discharging, ts),
             "dischargeKw": _prop(round(t.discharge_kw, 3), ts, _UNIT_KW),
-            "currentTask": _prop(t.current_task or "none", ts),
+            # HARVEST's own knowledge, true now -- not a reading of the device.
+            "currentTask": _prop(task or "none", now if assignments is not None else ts),
         }
+        if source:
+            entity["dataSource"] = _prop(str(source), ts)
         if t.position is not None:
             # Farm-local metres, not lon/lat -- a plain Property, deliberately
             # not a GeoProperty (which would claim WGS84 coordinates).
             entity["position"] = _prop({"x": t.position[0], "y": t.position[1]}, ts)
-        entities.append(entity)
+        entities.append(tag({**entity, **reachable(t.id)}, real=bool(source)))
 
     for c in snap.chargers:
-        entities.append({
+        ts = seen(c.id)
+        if ts is None:
+            continue
+        entities.append(tag({
             "id": entity_id("ChargingStation", c.id),
             "type": "ChargingStation",
             "level": _prop(c.level.value, ts),
             "powerKw": _prop(round(c.power_kw, 3), ts, _UNIT_KW),
             "occupiedBy": _prop(c.occupied_by or "none", ts),
-        })
+            **reachable(c.id),
+        }))
 
     for l in snap.loads:
-        entities.append({
+        ts = seen(l.id)
+        if ts is None:
+            continue
+        entities.append(tag({
             "id": entity_id("EnergyConsumer", l.id),
             "type": "EnergyConsumer",
             "name": _prop(l.name),
             "shed": _prop(l.shed, ts),
             "powerKw": _prop(round(l.power_kw, 3), ts, _UNIT_KW),
-        })
+            **reachable(l.id),
+        }))
 
     return entities
+
+
+# --------------------------------------------------------------------------- #
+#  The farm day, the motion summaries and the task events (runs.py, motion.py)
+# --------------------------------------------------------------------------- #
+def run_entity(run: Dict[str, Any], mirror_period_s: float,
+               observed_at: Optional[str] = None) -> Dict[str, Any]:
+    """One farm day by one simulator session.  Unknown facts are left out."""
+    ts = observed_at or _now_iso()
+    entity: Dict[str, Any] = {"id": entity_id(RUN_ENTITY_TYPE, str(run["run_id"])),
+                              "type": RUN_ENTITY_TYPE}
+    for key, attr in (("farm_id", "farmId"), ("farm_name", "farmName"), ("profile", "profile"),
+                      ("engine", "engine"), ("backend", "backend"), ("source_kind", "sourceKind"),
+                      ("time_base", "timeBase"),
+                      ("session_id", "sessionId"), ("day", "farmDay"), ("day_serial", "daySerial"),
+                      ("segment", "segment"), ("state", "state"), ("reason", "startReason"),
+                      ("config_hash", "configHash"), ("closed_reason", "closedReason"),
+                      ("outcome", "outcome"), ("continues", "continuesRunId")):
+        if run.get(key) is not None:
+            entity[attr] = _prop(run[key], ts)
+    if run.get("unfinished_total") is not None:
+        entity["unfinishedTasks"] = _prop({"total": run["unfinished_total"],
+                                           "tasks": run.get("unfinished") or []}, ts)
+    for key, attr in (("farm_start_min", "farmStartMin"), ("farm_min", "farmMin"),
+                      ("work_completed_min", "workCompletedMin")):
+        if run.get(key) is not None:
+            entity[attr] = _prop(round(float(run[key]), 2), ts, _UNIT_MIN)
+    for key, attr in (("started_unix", "startedAt"), ("ended_unix", "endedAt")):
+        if run.get(key) is not None:
+            entity[attr] = _prop(iso_from_epoch(run[key]), ts)
+    entity["config"] = _prop(_without_nulls(run.get("config") or {}), ts)
+    entity["mirrorPeriodS"] = _prop(float(mirror_period_s), ts, _UNIT_S)
+    return entity
+
+
+def motion_entities(motion: Dict[str, Any], run: Optional[Dict[str, Any]],
+                    observed_at: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Per-tractor motion summaries.  ``observedAt`` is the engine's own stamp.
+
+    Low rate by design: this is what a chart of the day needs, not the pose
+    stream (which stays on ``/api/simulator/state`` and ROS 2).
+    """
+    now = observed_at or _now_iso()
+    out: List[Dict[str, Any]] = []
+    for tid, row in sorted((motion.get("tractors") or {}).items()):
+        ts = iso_from_epoch(row.get("ts")) or now
+        entity: Dict[str, Any] = {
+            "id": entity_id(MOTION_ENTITY_TYPE, tid), "type": MOTION_ENTITY_TYPE,
+            "engine": _prop(str(motion.get("engine") or "unknown"), ts),
+            "distanceM": _prop(float(row.get("distance_m") or 0.0), ts, _UNIT_M),
+            "movingS": _prop(float(row.get("moving_s") or 0.0), ts, _UNIT_S),
+            "activity": _prop(str(row.get("activity") or "unknown"), ts),
+            "physicalState": _prop(str(row.get("physical_state") or "unknown"), ts),
+            "taskId": _prop(str(row.get("task_id") or "none"), ts),
+            "atTask": _prop(bool(row.get("at_task")), ts),
+            "blocked": _prop(bool(row.get("blocked")), ts),
+            "blockedReason": _prop(str(row.get("blocked_reason") or "none"), ts),
+            "contactWith": _prop(str(row.get("contact_with") or "none"), ts),
+            "localPosition": _prop({"x": round(row["x"], 2), "y": round(row["y"], 2)}, ts, _UNIT_M),
+            "jumpsIgnored": _prop(int(row.get("jumps_ignored") or 0), ts),
+        }
+        for key, attr, unit in (("speed_mps", "speedMps", _UNIT_MPS),
+                                ("heading_deg", "headingDeg", _UNIT_DEG),
+                                ("distance_to_task_m", "distanceToTaskM", _UNIT_M),
+                                ("seq", "engineSeq", None)):
+            if row.get(key) is not None:
+                entity[attr] = _prop(row[key], ts, unit)
+        entity.update(run_attributes(run, now))
+        out.append(entity)
+    return out
+
+
+def event_entity(event: Dict[str, Any]) -> Dict[str, Any]:
+    """One transition as an entity of its own, under its stable id: delivering
+    it again replaces it with itself."""
+    ts = iso_from_epoch(event["ts"])
+    entity: Dict[str, Any] = {
+        "id": entity_id(EVENT_ENTITY_TYPE, str(event["event_id"])), "type": EVENT_ENTITY_TYPE,
+        "streamId": _prop(str(event["stream_id"]), ts), "seq": _prop(int(event["seq"]), ts),
+        "kind": _prop(str(event["kind"]), ts), "occurredAt": _prop(ts, ts),
+        "runId": _prop(str(event.get("run_id") or NO_RUN), ts),
+    }
+    if event.get("farm_min") is not None:
+        entity["farmMin"] = _prop(float(event["farm_min"]), ts, _UNIT_MIN)
+    for key, attr in (("subject", "subject"), ("tractor_id", "tractorId")):
+        if event.get(key):
+            entity[attr] = _prop(str(event[key]), ts)
+    if event.get("data"):
+        entity["data"] = _prop(_without_nulls(event["data"]), ts)
+    return entity
+
+
+def event_stream_entity(outbox: Dict[str, Any], delivered: Optional[Dict[str, Any]],
+                        observed_at: Optional[str] = None) -> Dict[str, Any]:
+    """How far the events have been delivered, kept beside the events: a broker
+    whose data is gone has also lost this mark, and gets everything again."""
+    ts = observed_at or _now_iso()
+    entity = {
+        "id": EVENT_STREAM_ENTITY_ID, "type": "FarmEventStream",
+        "streamId": _prop(str(outbox["stream_id"]), ts),
+        "lastSeq": _prop(int(outbox["last_seq"]), ts),
+        "durable": _prop(bool(outbox["durable"]), ts),
+        "trimmed": _prop(int(outbox.get("trimmed") or 0), ts),
+    }
+    if delivered:
+        entity["deliveredEventId"] = _prop(str(delivered["event_id"]), ts)
+        entity["deliveredStreamId"] = _prop(str(delivered["stream_id"]), ts)
+        entity["deliveredSeq"] = _prop(int(delivered["seq"]), ts)
+    return entity
+
+
+def engine_entity(kind: str, status: Optional[Dict[str, Any]], motion: Dict[str, Any],
+                  connected: bool, run: Optional[Dict[str, Any]] = None,
+                  observed_at: Optional[str] = None) -> Dict[str, Any]:
+    """``FarmSimulation:<engine>`` for the engines HARVEST launches itself.
+
+    The same attributes as the Isaac entity.  An engine that has gone is
+    written once more as disconnected, so the broker never keeps claiming that
+    a stopped simulator is running.
+    """
+    ts = observed_at or _now_iso()
+    rows = (motion.get("tractors") or {}) if connected else {}
+    health = (status or {}).get("health") or {}
+    entity = {
+        "id": entity_id("FarmSimulation", kind), "type": "FarmSimulation",
+        "connected": _prop(bool(connected), ts),
+        "simulatorKind": _prop(kind, ts),
+        "simulatorState": _prop("running" if connected else "stopped", ts),
+        "tractorsSynced": _prop(len(rows), ts),
+        "physicalStates": _prop({tid: str(row.get("physical_state") or "unknown")
+                                 for tid, row in sorted(rows.items())}, ts),
+        "dockedTractors": _prop(sorted(t for t, row in rows.items() if row.get("docked")), ts),
+    }
+    if connected and (status or {}).get("steps_per_s") is not None:
+        entity["stepsPerS"] = _prop(float(status["steps_per_s"]), ts)
+    if connected and health.get("sim_time_s") is not None:
+        entity["simTimeS"] = _prop(float(health["sim_time_s"]), ts, _UNIT_S)
+    entity.update(run_attributes(run if connected else None, ts))
+    return entity
+
+
+#: A client's status document older than this no longer speaks for it.
+CLIENT_FRESH_S, ENGINE_FRESH_S = 30.0, 10.0
+
+
+def running_engines(integrations: Optional[Dict[str, Any]], motion: Optional[Dict[str, Any]],
+                    run: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    """``(entities, names)`` of the engines that report to HARVEST now.  Isaac Sim
+    does through its ROS bridge, Lightweight and MuJoCo directly."""
+    clients = (integrations or {}).get("clients") or {}
+    out: List[Dict[str, Any]] = []
+    names: Set[str] = set()
+    info = clients.get("isaac-bridge") or {}
+    if info and info.get("age_s", 1e9) <= CLIENT_FRESH_S:
+        entity = simulation_entity(info.get("status") or {})
+        entity.update(run_attributes(run, entity["connected"]["observedAt"]))
+        out.append(entity)
+        if entity["connected"]["value"]:
+            names.add("isaac")
+    info = clients.get("sim-runner") or {}
+    engine = str((info.get("status") or {}).get("engine") or "")
+    if engine and info.get("age_s", 1e9) <= ENGINE_FRESH_S:
+        out.append(engine_entity(engine, info.get("status"), motion or {}, True, run))
+        names.add(engine)
+    return out, names
+
+
+def integration_entity(name: str, health: Dict[str, Any], run: Optional[Dict[str, Any]] = None,
+                       observed_at: Optional[str] = None) -> Dict[str, Any]:
+    """``IntegrationHealth:<name>``: does an optional integration work?
+
+    ``health`` is the ``ros`` part of ``GET /api/integrations/status``.  What
+    HARVEST itself knows and nobody else can say: whether the integration is
+    WANTED, and whether its service runs.  Nothing measured on ROS 2 goes this
+    way; that reaches the broker over DDS (dds/manifest.py).
+    """
+    ts = observed_at or _now_iso()
+    entity = {
+        "id": entity_id("IntegrationHealth", name), "type": "IntegrationHealth",
+        "expected": _prop(bool(health.get("expected")), ts),
+        "state": _prop(str(health.get("state") or "unknown"), ts),
+    }
+    entity.update(run_attributes(run, ts))
+    return entity
 
 
 def simulation_entity(status: Dict[str, Any],
@@ -177,7 +478,7 @@ def simulation_entity(status: Dict[str, Any],
 
 
 def task_board_entity(document: Dict[str, Any],
-                      observed_at: Optional[str] = None) -> Dict[str, Any]:
+                      observed_at: Optional[str] = None, run: Any = False) -> Dict[str, Any]:
     """Mirror of HARVEST's live task board.
 
     ``document`` is ``GET /api/tasks``.
@@ -197,6 +498,7 @@ def task_board_entity(document: Dict[str, Any],
     active = sorted(t["id"] for t in tasks
                     if isinstance(t, dict) and t.get("state") == "active")
     return {
+        **(run_attributes(run, ts) if run is not False else {}),
         "id": TASK_BOARD_ENTITY_ID,
         "type": "FarmTaskBoard",
         "day": _prop(str(document.get("day") or ""), ts),
@@ -291,6 +593,9 @@ def telemetry_entities(document: Dict[str, Any]) -> List[Dict[str, Any]]:
         }
         if t.get("mission_id") is not None:
             entity["missionId"] = _prop(str(t["mission_id"]), ts)
+        run_id = (document.get("run") or {}).get("run_id")
+        if run_id:
+            entity["runId"] = _prop(str(run_id), ts)
         if replay:
             entity["replayState"] = _prop(str(replay.get("state") or "unknown"), ts)
             if replay.get("progress_pct") is not None:

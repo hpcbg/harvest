@@ -97,6 +97,13 @@ class FleetSnapshot:
     tractors: list[TractorState]
     chargers: list[ChargerState]
     loads: list[LoadState]
+    #: Optional evidence of WHEN each device was really read:
+    #: ``{device id: {"ts": epoch seconds, "reachable": bool, "source": str}}``
+    #: ("grid" for the meter).  A device that cannot be read keeps its last
+    #: values in the snapshot; its ``ts`` then stays at the last good read, so
+    #: a repeated value is never mistaken for a fresh one.  None on a backend
+    #: that does not say.
+    observed: Optional[dict] = None
 
     # convenience look-ups
     def tractor(self, tid: str) -> TractorState:

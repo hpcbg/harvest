@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  HARVEST_DDS_SCOPE=lan: ROS 2's own behaviour.  Every machine on the network
+  that uses the same ROS_DOMAIN_ID finds these topics and can publish on them,
+  including /harvest/fleet/command where a bridge accepts commands.  A domain ID
+  separates systems, it is no password.  Nothing is changed here:
+  FASTDDS_BUILTIN_TRANSPORTS (UDPv4) applies.  The empty profile is there because
+  Fast DDS reports a file without any as an error.
+-->
+<profiles xmlns="http://www.eprosima.com">
+  <participant profile_name="harvest_lan" is_default_profile="true">
+    <rtps/>
+  </participant>
+</profiles>

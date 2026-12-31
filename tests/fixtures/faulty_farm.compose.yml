@@ -1,0 +1,5 @@
+# TEST FIXTURE: puts tests/support/faulty_farm.py in the place of the device
+# simulator. Only for a stack of its own (docs/analytics.md, "Showing a fault").
+services:
+  farm-sim:
+    command: python -m tests.support.faulty_farm --config config.yaml

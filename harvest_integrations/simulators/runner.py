@@ -225,7 +225,7 @@ class Runner:
                 "activity": row.get("activity"),
                 "blocked": bool(row.get("blocked")),
                 "blocked_reason": row.get("blocked_reason"),
-                "contacts": row.get("contacts"),
+                "contacts": row.get("contacts"), "contact_with": row.get("contact_with"),
                 # harvest-sim/1.2: measured yaw rate, the task's implement and
                 # the trailer as the engine computed it this step.
                 "yaw_rate_dps": row.get("yaw_rate_dps"),

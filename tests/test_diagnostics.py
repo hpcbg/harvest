@@ -63,15 +63,18 @@ class TestCollector(_EnvGuard):
         self.assertTrue(all(d["protocol"] == "sim" for d in doc["devices"]))
         self.assertTrue(all(d["reachable"] for d in doc["devices"]))
 
-    def test_ros_bridge_heartbeat_flips_state(self):
+    def test_a_ros_heartbeat_is_not_a_delivery(self):
+        """The bridge polls this API whether or not anyone receives its topics
+        (tests/test_ros_health.py has the states that follow from receipt)."""
         self.clients.mark("ros2-bridge")
         services, _ = self._services()
-        self.assertEqual(services["ROS 2 bridge"]["state"], diag.HEALTHY)
+        self.assertEqual(services["ROS 2 bridge"]["state"], diag.UNKNOWN)
+        self.assertIn("nothing confirms", services["ROS 2 bridge"]["detail"])
 
     def test_inactive_details_point_to_launcher_modes(self):
         services, _ = self._services()
-        self.assertIn("run_harvest_dashboard.sh full",
-                      services["ROS 2 bridge"]["detail"])
+        self.assertIn("started with ./run_harvest_dashboard.sh.",
+                      services["ROS 2 bridge"]["detail"], "the one command, no mode")
         self.assertIn("run_harvest_dashboard.sh devices",
                       services["Modbus adapter"]["detail"])
 
@@ -89,8 +92,8 @@ class TestCollector(_EnvGuard):
 class TestIsaacRow(_EnvGuard):
     """The Isaac Sim service row must stay honest in every state."""
 
-    def _row(self):
-        doc = diag.collect(self.runtime, self.clients)
+    def _row(self, **controller):
+        doc = diag.collect(self.runtime, self.clients, simulator=controller or None)
         return next(s for s in doc["services"] if s["name"] == "Isaac Sim")
 
     def _report(self, **sim):
@@ -131,6 +134,28 @@ class TestIsaacRow(_EnvGuard):
         row = self._row()
         self.assertEqual(row["state"], diag.FAILED)
         self.assertIn("connection lost", row["detail"])
+
+    def test_a_simulator_that_was_stopped_has_not_failed(self):
+        """Its bridge stays up and still says: connection lost."""
+        self._report(connected=False, ever_connected=True, telemetry_age_s=45.0, kind="isaac")
+        for controller in ({"process": "stopped", "engine": None},
+                           {"process": "running", "engine": "lightweight"},
+                           {"process": "failed", "engine": "mujoco", "message": "It crashed."}):
+            with self.subTest(controller):
+                row = self._row(**controller)
+                self.assertEqual(row["state"], diag.INACTIVE)
+                self.assertIn("not running", row["detail"])
+
+    def test_a_simulator_that_should_run_and_is_gone_has_failed(self):
+        self._report(connected=False, ever_connected=True, telemetry_age_s=45.0, kind="isaac")
+        self.assertEqual(self._row(process="running", engine="isaac")["state"], diag.FAILED)
+        row = self._row(process="failed", engine="isaac", message="Isaac Sim stopped unexpectedly.")
+        self.assertEqual((row["state"], row["detail"]),
+                         (diag.FAILED, "Isaac Sim stopped unexpectedly."))
+
+    def test_a_lost_stand_in_has_failed_whatever_the_controller_says(self):
+        self._report(connected=False, ever_connected=True, telemetry_age_s=45.0, kind="stub")
+        self.assertEqual(self._row(process="stopped", engine=None)["state"], diag.FAILED)
 
     def test_simulator_error_is_failed(self):
         self._report(connected=True, ever_connected=True, kind="isaac",

@@ -25,6 +25,9 @@ setup(
         "console_scripts": [
             "fleet_bridge = harvest_ros.bridge:main",
             "isaac_bridge = harvest_ros.isaac_bridge:main",
+            "telemetry = harvest_ros.telemetry:main",
+            "probe = harvest_ros.probe:main",
+            "sandbox = harvest_ros.sandbox:main",
         ],
     },
 )

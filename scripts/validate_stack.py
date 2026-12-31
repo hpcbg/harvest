@@ -320,24 +320,65 @@ def check_mission_kpis() -> None:
         record("Mission KPI CSV export", FAIL, str(exc))
 
 
-def check_ros2() -> None:
-    probe = subprocess.run(
-        ["docker", "ps", "--filter", "name=ros2-bridge", "--format", "{{.Names}}"],
-        capture_output=True, text=True)
-    container = probe.stdout.strip().splitlines()
-    if probe.returncode != 0 or not container:
-        record("ROS 2 checks", SKIP, "ros2-bridge container not running (non-full mode?)")
+def check_analytics() -> None:
+    """The history: FIWARE's notifications arrive, are stored and can be read."""
+    try:
+        _, doc = http_json("GET", f"{HARVEST}/api/analytics/health")
+    except Exception as exc:
+        record("Analytics checks", SKIP, f"no analytics API ({exc})")
         return
-    name = container[0]
-    cmd = ("source /opt/ros/jazzy/setup.bash && "
-           "source /tmp/ros_install/setup.bash 2>/dev/null; "
-           "timeout 20 ros2 topic echo --once /harvest/fleet/snapshot std_msgs/msg/String")
-    proc = subprocess.run(["docker", "exec", name, "bash", "-lc", cmd],
-                          capture_output=True, text=True, timeout=60)
+    if not doc.get("available"):
+        record("Analytics checks", SKIP, str(doc.get("error") or doc.get("reason")))
+        return
+    seen = doc["collector"]
+    record("History collector", PASS if seen["running"] and not seen["last_error"] else FAIL,
+           f"{seen['mode']}, {seen['samples']['stored']} readings stored, "
+           f"{seen['batches_lost']} batches lost, {seen['write_errors']} write errors")
+    _, runs = http_json("GET", f"{HARVEST}/api/analytics/runs?limit=1")
+    if not runs["runs"]:
+        record("Stored farm days", SKIP, "none yet; start the simulation on the Live Farm tab")
+        return
+    run = runs["runs"][0]
+    _, series = http_json("GET", f"{HARVEST}/api/analytics/series?run_id={run['run_id']}"
+                                 "&metric=grid.draw_kw&max_points=50")
+    points = sum(len(row["value"]) for row in series["series"])
+    record("A stored farm day can be charted", PASS if points else FAIL,
+           f"run {run['run_id'][:8]}, {points} points of grid power")
+
+
+def check_ros2() -> None:
+    """The optional ROS 2 part: what a subscriber receives, and what Orion-LD
+    took from the topics over DDS."""
+    try:
+        _, diag = http_json("GET", f"{HARVEST}/api/diagnostics")
+    except Exception as exc:
+        record("ROS 2 checks", FAIL, str(exc))
+        return
+    ros, dds = diag.get("ros") or {}, diag.get("dds") or {}
+    if not ros.get("expected"):
+        record("ROS 2 checks", SKIP, "ROS 2 is off (Diagnostics tab, Enable ROS 2)")
+        return
+    # The launcher knows the container, its setup files and its DDS domain.
+    launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "run_harvest_dashboard.sh")
+    proc = subprocess.run([launcher, "ros", "topic", "echo", "--once", "--full-length",
+                           "/harvest/fleet/snapshot", "std_msgs/msg/String"],
+                          capture_output=True, text=True, timeout=90)
     ok = proc.returncode == 0 and "harvest-fleet/1.0" in proc.stdout
     record("ROS 2 snapshot topic", PASS if ok else FAIL,
            "received /harvest/fleet/snapshot" if ok
-           else (proc.stderr.strip()[:200] or "no message received"))
+           else (proc.stderr.strip()[-200:] or "no message received"))
+    topics = ros.get("topics") or []
+    twice = ros.get("duplicate_publishers") or []
+    record("ROS 2 topics arrive at a subscriber",
+           PASS if ros.get("state") == "delivering" and not twice else FAIL,
+           f"{sum(bool(t.get('arriving')) for t in topics)} of {len(topics)} topics now; "
+           + (f"published twice: {twice}" if twice else "one publisher each"))
+    if not reachable(f"{ORION}/version"):
+        record("ROS 2 to Orion-LD over DDS", SKIP, "Orion-LD not running")
+        return
+    record("ROS 2 to Orion-LD over DDS", PASS if dds.get("state") == "recorded" else FAIL,
+           str(dds.get("message")))
 
 
 def check_isaac() -> None:
@@ -422,6 +463,7 @@ def main() -> int:
     check_fiware()
     check_telemetry()
     check_mission_kpis()
+    check_analytics()
     check_ros2()
     check_isaac()
 

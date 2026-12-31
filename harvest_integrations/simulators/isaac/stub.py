@@ -15,8 +15,8 @@ rendered.
 Reports itself honestly as ``"kind": "stub"`` so Diagnostics shows SIMULATED,
 never a fake HEALTHY Isaac (the WISEPACK honesty rule).
 
-Needs only rclpy + std_msgs (runs in the harvest:ros2 container with the
-repository on PYTHONPATH).
+Needs only rclpy + std_msgs (runs in the harvest:ros2 container, a Vulcanexus
+Jazzy, with the repository on PYTHONPATH).
 """
 from __future__ import annotations
 

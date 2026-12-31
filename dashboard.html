@@ -4,7 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <!-- Which view opens first.  The server changes this to "live" when the
-       launch offers "Start simulation"; a #ops / #live / #roi / #diag link wins. -->
+       launch offers "Start simulation"; a #ops / #live / #analytics / #roi / #diag
+       link wins. -->
   <meta name="harvest-landing" content="ops">
   <title>HARVEST — Smart Recharging Dashboard</title>
   <!-- Fonts loaded from system stack - no external dependencies -->
@@ -194,6 +195,31 @@
     .ds-inactive{background:var(--bg2);color:var(--text3);border:1px solid var(--border)}
     .ds-failed{background:var(--red-lt);color:var(--red)}
     .ds-unknown{background:var(--bg2);color:var(--text3);border:1px solid var(--border)}
+    /* ROS 2 integration */
+    .ros-head{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+    .ros-head>div{flex:1 1 260px;min-width:0}
+    .ros-msg{font-size:12px;color:var(--text2);line-height:1.5}
+    #ros-panel .diag-note{font-size:11px;color:var(--text2);line-height:1.5}
+    .ros-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 16px;margin:12px 0}
+    .ros-facts:empty{display:none}
+    .ros-facts dt{font-size:10px;color:var(--text2)}
+    .ros-facts dd{font-size:12px;color:var(--text);margin:1px 0 0;word-break:break-word}
+    #ros-table caption{text-align:left;padding:0 0 6px}
+    #ros-table td{white-space:nowrap}
+    #ros-table td[colspan]{white-space:normal}
+    #ros-table .no{color:var(--red);font-weight:600}
+    #ros-how{margin-top:10px;font-size:12px;color:var(--text2);line-height:1.55}
+    #dds-chain{border-top:1px solid var(--border);margin-top:14px;padding-top:12px}
+    .dds-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:4px}
+    .dds-head h3{font-size:12px;font-weight:600;color:var(--text);margin:0}
+    .dds-links{list-style:none;margin:10px 0 0;padding:0;display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 16px}
+    .dds-links li{border-left:3px solid var(--border2);padding:1px 0 1px 9px;font-size:11px;color:var(--text2);
+      line-height:1.45;overflow-wrap:anywhere}
+    .dds-links strong{display:block;font-size:12px;font-weight:600;color:var(--text)}
+    .dds-links .yes{border-left-color:var(--green)}
+    .dds-links .no{border-left-color:var(--red)}
+    #dds-table td{white-space:nowrap}
     .proto-pill{font-size:9px;font-family:var(--mono);padding:1px 6px;border-radius:4px;font-weight:700;text-transform:uppercase}
     .pr-modbus{background:var(--blue-lt);color:var(--blue)}
     .pr-opcua{background:var(--teal-lt);color:var(--teal)}
@@ -495,6 +521,126 @@
     details.lv-more{border:1px solid var(--border);border-radius:var(--r);background:var(--bg3)}
     details.lv-more>summary{cursor:pointer;padding:8px 11px;font-size:11px;font-weight:600;color:var(--text2);user-select:none}
     details.lv-more>div{padding:0 11px 10px;font-size:11px;color:var(--text2);line-height:1.55}
+    /* ── Analytics ── */
+    :root{--an-idle:#d5d2c8;--an-wait:#a9a59a}
+    [data-theme="dark"]{--an-idle:#3a3b32;--an-wait:#6f6d61}
+    .an-top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+    .an-top .grow,.an-bar2 .grow{flex:1}
+    .an-top .lv-lab{font-size:12px;color:var(--text2)}
+    .an-ctl{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0}
+    .an-top select,.an-time{background:var(--bg2);border:1px solid var(--border2);border-radius:6px;padding:7px 9px;font-size:12px;color:var(--text);font-family:var(--sans);max-width:min(420px,78vw);min-height:32px}
+    .an-time{width:84px}
+    .an-top .lv-btn[aria-pressed="true"],.an-mini[aria-pressed="true"]{background:var(--amber-lt);border-color:var(--amber-dk);color:var(--amber)}
+    .an-top select:focus-visible,.an-time:focus-visible,.an-mini:focus-visible,.an-panel:focus-visible,.an-alert-head:focus-visible,.an-export>summary:focus-visible,.an-table:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+    .an-mini{background:var(--bg3);border:1px solid var(--border2);border-radius:5px;padding:3px 8px;font-size:11px;cursor:pointer;color:var(--text2);font-family:var(--sans);white-space:nowrap}
+    .an-mini:hover{border-color:var(--amber);color:var(--amber)}
+    .an-export{position:relative}
+    .an-export>summary{list-style:none;display:inline-block}
+    .an-export>summary::-webkit-details-marker{display:none}
+    .an-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:20;background:var(--bg2);border:1px solid var(--border2);border-radius:var(--r);padding:12px;box-shadow:0 6px 24px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:8px;width:300px;max-width:88vw}
+    .an-ex{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--text2)}
+    .an-ex span{flex:1}
+    .an-identity{display:flex;flex-wrap:wrap;gap:6px}
+    .an-chip{border:1px solid var(--border);border-radius:20px;padding:3px 10px;font-size:11px;color:var(--text2);background:var(--bg2)}
+    .an-chip .k,.an-cursor .k{color:var(--text2)}
+    .an-chip{color:var(--text)}
+    .an-chip.live{border-color:var(--green)}
+    .an-chip.weak{border-color:var(--amber-dk);background:var(--amber-lt)}
+    .an-banner:empty{display:none}
+    .an-banner{display:flex;flex-direction:column;gap:8px}
+    .an-say{border:1px solid var(--border2);border-radius:var(--r);padding:10px 14px;font-size:12px;line-height:1.5;color:var(--text);background:var(--bg2)}
+    .an-say.info{border-color:var(--blue)}
+    .an-say.warn{border-color:var(--amber-dk);background:var(--amber-lt)}
+    .an-say.bad{border-color:var(--red);background:var(--red-lt)}
+    .an-say.good{border-color:var(--green);background:var(--green-lt)}
+    .an-say ul{margin:6px 0 0 18px}
+    .an-empty{flex:1;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:min(16vh,9rem) 1rem 3rem;font-size:13px;color:var(--text2)}
+    .an-empty-t{font-size:15px;font-weight:600;color:var(--text)}
+    #analytics-main .kpi-val{font-family:var(--sans);font-size:22px;font-weight:600}
+    #analytics-main .kpi-unit{margin-left:5px;font-size:12px;font-weight:400}
+    #analytics-main .kpi-card{position:relative}
+    #analytics-main .kpi-card.weak{border-style:dashed}
+    #analytics-main .kpi-label,#analytics-main .kpi-delta,#analytics-main .diag-note{color:var(--text2)}
+    #analytics-main .kpi-delta{min-height:17px;line-height:1.4}
+    .an-tile-link{position:absolute;right:12px;top:12px;font-size:11px}
+    .an-panel{padding:12px 14px}
+    .an-bar2{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12px;color:var(--text2);margin-bottom:6px}
+    .an-cursor b,.an-window b{color:var(--text)}
+    .an-bar2 .lv-btn{padding:5px 11px}
+    .an-lane{padding:9px 0 4px;border-top:1px solid var(--border);min-width:0}
+    .an-lane-head{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;margin-bottom:4px}
+    .an-lane-head h3{font-size:12px;font-weight:600;color:var(--text)}
+    .an-lane-head h3 .u{font-weight:400;color:var(--text3)}
+    .an-lane-head .an-mini{margin-left:auto}
+    .an-legend{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:12px;color:var(--text2);min-width:0}
+    .an-read{display:inline-flex;gap:5px;align-items:center}
+    .an-read b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+    .an-key{display:inline-block;flex-shrink:0;width:16px;height:0;border-top:2.5px solid var(--c)}
+    .an-key.dash{border-top:2px dashed var(--c)}
+    .an-key.box{width:11px;height:11px;border:none;border-radius:2px;background:var(--c)}
+    .an-canvas{position:relative;width:100%;min-width:0}
+    .an-canvas canvas{touch-action:pan-y;cursor:crosshair}
+    .an-lane.dim .an-canvas{opacity:.45}
+    .an-foot{font-size:11px;color:var(--text2);line-height:1.5}
+    .an-foot:empty{display:none}
+    .an-keys{display:flex;flex-wrap:wrap;gap:2px 14px}
+    .an-key.hatch{background:repeating-linear-gradient(135deg,var(--c) 0 3px,rgba(255,255,255,.55) 3px 4px)}
+    .an-table{max-height:280px;overflow:auto;border:1px solid var(--border);border-radius:var(--r);margin:6px 0}
+    .an-table .task-table th{position:sticky;top:0}
+    .an-table td,.an-scroll td{font-variant-numeric:tabular-nums}
+    .an-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:var(--r);margin:4px 0 10px}
+    .an-two{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:14px;align-items:start}
+    .an-two.tight{grid-template-columns:1fr 1fr;gap:12px}
+    .an-sevs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+    .an-sev{font-weight:600;white-space:nowrap}
+    .an-sev.critical{color:var(--red)} .an-sev.warning{color:var(--amber)} .an-sev.info{color:var(--blue)}
+    .an-alerts{list-style:none;display:flex;flex-direction:column;gap:6px}
+    .an-alerts>li{border:1px solid var(--border);border-radius:var(--r);background:var(--bg3)}
+    .an-alerts>li.open{border-color:var(--border2);background:var(--bg2)}
+    .an-alerts>li.none{padding:12px;font-size:12px;color:var(--text2)}
+    .an-alert-head{width:100%;display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline;text-align:left;background:none;border:none;padding:9px 12px;font:inherit;font-size:12px;color:var(--text);cursor:pointer;border-radius:var(--r)}
+    .an-alert-head:hover .t{text-decoration:underline;text-underline-offset:2px}
+    .an-alert-head .t{flex:1;min-width:200px}
+    .an-alert-head .w{color:var(--text2);font-size:11px}
+    .an-alert-head .w b.open{color:var(--text)}
+    .an-alert-head .w b.resolved{font-weight:400}
+    .an-alert-body{padding:2px 14px 14px;font-size:12px;color:var(--text2);line-height:1.55;display:flex;flex-direction:column;gap:8px}
+    .an-alert-body h4,.an-sect h4,.an-h4{font-size:12px;font-weight:600;color:var(--text);margin-top:4px}
+    .an-alert-body ul{margin-left:17px}
+    .an-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .an-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px 14px;font-size:12px}
+    .an-facts dt{color:var(--text2);font-size:11px}
+    .an-facts dd{color:var(--text);word-break:break-word}
+    .an-bar{display:block;height:7px;background:var(--bg3);border-radius:4px;overflow:hidden;flex:1;min-width:50px}
+    .an-bar i{display:block;height:100%;background:var(--c);border-radius:4px}
+    .an-meter{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text2)}
+    .an-meter b{font-size:18px;color:var(--text)}
+    .an-gaps,.an-notes{list-style:none;font-size:12px;color:var(--text2);display:flex;flex-direction:column;gap:4px;margin:8px 0;line-height:1.5}
+    .an-health{display:flex;flex-direction:column;gap:7px;font-size:12px;margin-top:10px;border-top:1px solid var(--border);padding-top:10px}
+    .an-health div{display:grid;grid-template-columns:130px minmax(0,1fr);gap:8px}
+    .an-health dt{color:var(--text2)}
+    .an-health dd{color:var(--text);line-height:1.45}
+    .an-more>div{padding:0 14px 12px}
+    .an-sect{margin-top:14px}
+    .an-sect>h4{margin-bottom:6px}
+    .an-weak{border-bottom:1px dotted var(--text3)}
+    .an-weak small{color:var(--text3)}
+    .an-split{min-width:190px}
+    .an-split .b{display:flex;gap:2px;height:9px}
+    .an-split .b i{display:block;height:100%;background:var(--c);border-radius:2px;min-width:2px}
+    .an-split small{color:var(--text2);font-size:10px}
+    .an-rank{display:grid;gap:5px;max-width:620px}
+    .an-rank div{display:grid;grid-template-columns:160px 1fr 74px;gap:10px;align-items:center;font-size:12px;color:var(--text2)}
+    .an-rank b{text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
+    .an-rules{display:flex;flex-direction:column;gap:5px}
+    .an-rules ul{margin:6px 0 6px 16px}
+    @media(max-width:900px){
+      .an-two,.an-two.tight{grid-template-columns:minmax(0,1fr)}
+      .an-rank div{grid-template-columns:110px 1fr 66px}
+      .an-pop{right:auto;left:0}
+      .shell.view-analytics .main{order:2}
+      .shell.view-analytics .sidebar{order:3;border-top:1px solid var(--border)}
+    }
     @media(max-width:900px){
       header{flex-wrap:wrap;height:auto;padding:8px 12px;gap:8px}
       .shell{grid-template-rows:auto auto 1fr}
@@ -530,6 +676,7 @@
     <div class="vtabs">
       <div class="vtab active" id="vtab-ops" onclick="switchView('ops')">Operations</div>
       <div class="vtab" id="vtab-live" onclick="switchView('live')">Live Farm</div>
+      <div class="vtab" id="vtab-analytics" onclick="switchView('analytics')">Analytics</div>
       <div class="vtab" id="vtab-roi" onclick="switchView('roi')">ROI &amp; Investment</div>
       <div class="vtab" id="vtab-diag" onclick="switchView('diag')">Diagnostics</div>
     </div>
@@ -642,6 +789,44 @@
       </details>
     </div><!-- /live-controls -->
 
+    <div id="analytics-controls" class="sidebar-view lv-side" style="display:none">
+      <hr>
+      <div>
+        <div class="slabel">What this shows</div>
+        <p>What happened on a farm day, which tractor or charger needs attention, and the readings behind it.</p>
+        <p style="margin-top:7px">Everything here is <strong>stored FIWARE history</strong>: values that were published
+          through the context broker and kept. The live picture is in
+          <button type="button" class="link-btn" onclick="switchView('live')">Live Farm</button>, the state of the services in
+          <button type="button" class="link-btn" onclick="switchView('diag')">Diagnostics</button>, and forecasts are in
+          <button type="button" class="link-btn" onclick="switchView('ops')">Operations</button>.</p>
+      </div>
+      <hr>
+      <div>
+        <div class="slabel">Where a run comes from</div>
+        <dl class="lv-kv">
+          <dt>Simulation</dt><dd>A farm day driven by one of the engines. The device values are simulated.</dd>
+          <dt>Replay</dt><dd>A recorded ZETRABOT mission, played back with its original times.</dd>
+          <dt>Estimate</dt><dd>Never mixed in here. Forecasts stay in Operations and ROI.</dd>
+        </dl>
+      </div>
+      <hr>
+      <div>
+        <div class="slabel">Reading the charts</div>
+        <ul class="lv-steps" style="list-style:disc">
+          <li>All charts share one time axis. Point at one and read all of them.</li>
+          <li><strong>Farm time</strong> is the tractors' day. It runs faster than UTC in a simulation.</li>
+          <li>A shaded stretch means nobody observed the farm. Nothing is filled in.</li>
+          <li>A total that covers only part of a run says so, and is withheld below half.</li>
+        </ul>
+      </div>
+      <hr>
+      <div>
+        <div class="slabel">Rules that raise alerts</div>
+        <div id="an-rules" class="an-rules"><p>Loaded with the first look at Analytics.</p></div>
+        <p style="margin-top:8px">A rule only reports. It never changes charging, routes or the simulation.</p>
+      </div>
+    </div><!-- /analytics-controls -->
+
 
     <div id="roi-controls" class="sidebar-view" style="display:none">
       <div>
@@ -714,23 +899,20 @@
         <div style="font-size:11px;color:var(--text3);line-height:1.55">
           Read-only operational view of the external-integration services:
           live fleet backend, Modbus/OPC-UA field devices, FIWARE NGSI-LD
-          mirror, the optional ROS&nbsp;2 bridge and the optional Isaac Sim
+          mirror, the optional ROS&nbsp;2 topics and the optional Isaac Sim
           physical-simulation layer.
           Refreshes every 3&nbsp;s while open.
         </div>
       </div>
       <hr>
       <div>
-        <div class="slabel">Startup modes</div>
-        <div style="font-size:10px;color:var(--text3)">default — devices + FIWARE:</div>
+        <div class="slabel">Starting HARVEST</div>
+        <div style="font-size:11px;color:var(--text3);line-height:1.55">One command starts everything below.
+          The simulator is chosen and started in Live Farm, and ROS&nbsp;2 is switched on here.</div>
         <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh</span></div>
-        <div style="font-size:10px;color:var(--text3);margin-top:7px">with the ROS 2 bridge:</div>
-        <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh full</span></div>
-        <div style="font-size:10px;color:var(--text3);margin-top:7px">with the Isaac Sim bridge (simulator on the host):</div>
-        <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac</span></div>
-        <div style="font-size:10px;color:var(--text3);margin-top:7px">GPU-free simulator stand-in:</div>
-        <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh isaac-demo</span></div>
-        <div style="font-size:10px;color:var(--text3);margin-top:7px">lightweight, no Docker:</div>
+        <div style="font-size:10px;color:var(--text3);margin-top:7px">other modes, for automation:</div>
+        <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh --help</span></div>
+        <div style="font-size:10px;color:var(--text3);margin-top:7px">without Docker (no FIWARE, no Analytics history):</div>
         <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh lite</span></div>
         <div style="font-size:10px;color:var(--text3);margin-top:7px">end-to-end check:</div>
         <div class="diag-cmd"><span class="c">./validate_harvest_stack.sh</span></div>
@@ -913,12 +1095,17 @@
       <section class="lv-panel" aria-labelledby="lv-task-title">
         <div class="lv-head">
           <span class="lv-title" id="lv-task-title">Current tasks and tractor assignments</span>
+          <button type="button" class="link-btn" style="font-size:12px" onclick="analyticsOf(null)">See this day in Analytics</button>
           <span class="lv-hint" id="lv-task-age">waiting for task data…</span>
         </div>
         <div class="lv-day" id="lv-day" role="status"></div>
         <div id="lv-task-body" style="font-size:12px;color:var(--text3)">Loading task data…</div>
       </section>
     </div><!-- /live-main -->
+
+    <div id="analytics-main" style="display:none;flex-direction:column;gap:14px;flex:1;min-width:0">
+      <div class="an-empty" id="an-boot">Loading Analytics…</div>
+    </div><!-- /analytics-main -->
 
 
     <div id="roi-main" style="display:none;flex-direction:column;gap:16px;flex:1">
@@ -942,7 +1129,53 @@
       <div class="diag-panel">
         <div class="diag-title">Service health
           <span class="diag-note" id="diag-updated">waiting for first refresh…</span></div>
+        <p class="diag-note" style="margin-bottom:10px">This page answers “are the services connected?”.
+          For “what happened on this farm day?” open
+          <button type="button" class="link-btn" onclick="switchView('analytics')">Analytics</button>.</p>
         <div class="diag-grid" id="diag-services"></div>
+      </div>
+      <div class="diag-panel" id="ros-panel">
+        <div class="diag-title">ROS 2 integration
+          <span class="dstate ds-unknown" id="ros-state">checking</span></div>
+        <div class="ros-head">
+          <div>
+            <p class="ros-msg" id="ros-msg" role="status">Waiting for the first refresh…</p>
+            <p class="diag-note" id="ros-note"></p>
+          </div>
+          <button type="button" class="lv-btn" id="ros-switch" onclick="rosSwitch()" hidden></button>
+        </div>
+        <dl class="ros-facts" id="ros-facts"></dl>
+        <div style="overflow-x:auto" id="ros-table" hidden>
+          <table class="task-table">
+            <caption class="diag-note">Sent is counted by the publisher. Received is counted by a separate
+              subscriber that gets the messages over DDS, as your own program would.</caption>
+            <thead><tr><th>Topic</th><th>Sent</th><th>Received</th><th>Last received</th>
+              <th>Time stamp</th><th>Your subscribers</th></tr></thead>
+            <tbody id="ros-topics"></tbody>
+          </table>
+        </div>
+        <details class="lv-more" id="ros-how" hidden>
+          <summary>Listen from your own ROS 2 program</summary>
+          <div id="ros-how-body"></div>
+        </details>
+        <section id="dds-chain" aria-labelledby="dds-title" hidden>
+          <div class="dds-head"><h3 id="dds-title">From ROS 2 into FIWARE and the history</h3>
+            <span class="dstate ds-unknown" id="dds-state">checking</span></div>
+          <p class="ros-msg" id="dds-msg" role="status"></p>
+          <ol class="dds-links" id="dds-links"></ol>
+          <details class="lv-more" id="dds-more">
+            <summary>What the context broker holds</summary>
+            <div style="overflow-x:auto">
+              <table class="task-table" id="dds-table">
+                <caption class="diag-note" style="text-align:left;padding:6px 0">Read from Orion-LD. It takes part in
+                  DDS itself: no program of HARVEST carries these messages to it.</caption>
+                <thead><tr><th>Topic</th><th>Entity and attribute</th><th>Holds</th><th>Newest</th>
+                  <th>Number</th><th>Size</th></tr></thead>
+                <tbody id="dds-topics"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
       </div>
       <div class="diag-panel" id="mk-panel">
         <div class="diag-title">Real ZETRABOT mission — KPIs &amp; model validation
@@ -1379,8 +1612,8 @@ function switchTab(i){
    ROI & Investment view
    ═══════════════════════════════════════════════════════════════════════ */
 let currentView='ops';
-const VIEWS=['ops','live','roi','diag'];
-function switchView(v,fromLink){
+const VIEWS=['ops','live','analytics','roi','diag'];
+function switchView(v,fromLink,params){
   if(!VIEWS.includes(v))return;
   currentView=v;
   // The address names the view, so a reload or a shared link returns to it.
@@ -1393,12 +1626,45 @@ function switchView(v,fromLink){
     document.getElementById(k+'-main').style.display=v===k?'flex':'none';
   }
   document.querySelector('.shell').classList.toggle('view-live',v==='live');
+  document.querySelector('.shell').classList.toggle('view-analytics',v==='analytics');
   if(v==='roi' && !roiBuilt){buildRoiPanels();roiBuilt=true;}
   if(v==='roi')updateRoiGate();
   if(v==='diag')startDiag();else stopDiag();
+  if(v==='analytics')openAnalytics(params);else closeAnalytics();
   // Idempotent both ways: clicking the tab you are on starts nothing twice.
   if(v==='live')startLiveFarm();else stopLiveFarm();
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   Analytics view — stored history, figures and alerts (web/analytics.js).
+   Loaded when the tab is first opened.  It only reads: GET /api/analytics/*.
+   ═══════════════════════════════════════════════════════════════════════ */
+const AN={view:null,loading:null};
+/* What follows "#analytics?" (or "#live?") in the address. */
+function viewParams(){return Object.fromEntries(new URLSearchParams((location.hash.split('?')[1])||''));}
+function analyticsHash(params){
+  if(currentView!=='analytics'||!SERVED)return;
+  const text=new URLSearchParams(params).toString();
+  try{history.replaceState(null,'','#analytics'+(text?'?'+text:''));}catch(_){ }
+}
+async function openAnalytics(params){
+  const main=document.getElementById('analytics-main');
+  if(!SERVED){main.textContent='';const p=document.createElement('div');p.className='an-empty';
+    p.textContent='Analytics needs the HARVEST server. Open the dashboard at '+SRV_FALLBACK+'.';main.appendChild(p);return;}
+  try{
+    if(!AN.view){
+      AN.loading=AN.loading||import(liveUrl('web/analytics.js'));
+      const mod=await AN.loading;
+      if(!AN.view)AN.view=mod.createAnalytics(main,document.getElementById('an-rules'),{url:liveUrl,hash:analyticsHash,view:v=>switchView(v),live:liveTractor});
+    }
+  }catch(e){AN.loading=null;main.textContent='The Analytics view could not be loaded: '+e.message;return;}
+  if(currentView==='analytics')AN.view.open(params);
+}
+function closeAnalytics(){if(AN.view)AN.view.close();}
+/* From a stored event to the running farm.  This selects a tractor in the
+   browser's own view; nothing is sent to the farm. */
+function liveTractor(id){switchView('live');if(id)fvSelect('tractor',id,true);}
+function analyticsOf(id){switchView('analytics',false,id?{tractor:id,live:1}:{live:1});}
 
 /* ═══════════════════════════════════════════════════════════════════════
    Diagnostics view — integration stack health + cross-protocol demo.
@@ -1409,7 +1675,8 @@ function switchView(v,fromLink){
 let diagTimer=null, demoTimer=null;
 const escDiag=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-function startDiag(){ fetchDiag(); fetchMissionKpis(false); if(!diagTimer) diagTimer=setInterval(fetchDiag,3000); }
+function startDiag(){ fetchDiag(); fetchRosRights(); fetchMissionKpis(false);
+  if(!diagTimer) diagTimer=setInterval(()=>{fetchDiag();fetchRosRights();},3000); }
 function stopDiag(){ if(diagTimer){clearInterval(diagTimer);diagTimer=null;}
   if(demoTimer){clearInterval(demoTimer);demoTimer=null;} }
 
@@ -1421,6 +1688,7 @@ async function fetchDiag(){
     if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
     err.style.display='none';
     renderDiagServices(d.services||[]);
+    renderRos(d.ros||null);renderDds(d.dds||null);
     renderDiagDevices(d.devices||[]);
     renderTelemetry(d.telemetry||null);
     if(!demoTimer) renderDemo(d.demo);   // demoTimer owns rendering while running
@@ -1448,6 +1716,109 @@ function renderDiagServices(services){
       <div class="dd">${escDiag(s.detail)}</div>
       ${factsHtml}
     </div>`;}).join('');
+}
+
+/* ── ROS 2 integration ── what was asked for, what is sent, what arrives.
+   The verdict comes from the server (harvest_integrations/ros_health.py); the
+   only thing this page can do is switch the optional, read-only telemetry, by
+   an operator's click. */
+const ROS={doc:null,busy:false,err:''};
+const ROS_PILL={delivering:['delivering','healthy'],waiting:['ready','healthy'],starting:['starting','simulated'],
+  disabled:['off','inactive'],unavailable:['not available','inactive'],unverified:['not verified','unknown'],
+  failed:['failed','failed'],silent:['nothing arrives','failed'],interrupted:['interrupted','failed']};
+async function fetchRosRights(){                 // read only: may this page switch it
+  if(!SERVED||SIM.unsupported||LV.on)return;
+  try{const r=await fetch(SRV+'/api/simulator/status',{cache:'no-store',credentials:'same-origin'});
+    if(r.ok&&!LV.on){simApply(await r.json());renderRosSwitch();}}catch(_){ }
+}
+function rosAgo(unix){
+  if(!unix)return 'never';
+  const s=Math.max(0,Date.now()/1000-unix);
+  return s<3?'just now':s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':(s/3600).toFixed(1)+' h ago';
+}
+function renderRos(d){
+  ROS.doc=d;
+  const el=id=>document.getElementById(id);
+  if(!d){el('ros-state').textContent='unknown';el('ros-msg').textContent='This server does not report on ROS 2.';return;}
+  const [word,cls]=ROS_PILL[d.state]||[d.state,'unknown'];
+  el('ros-state').textContent=word;el('ros-state').className='dstate ds-'+cls;
+  const say=[d.message,d.next_action].filter(Boolean).join(' ');
+  if(el('ros-msg').textContent!==say)el('ros-msg').textContent=say;
+  el('ros-note').textContent='Optional. While it is on, FIWARE and Analytics take their readings from ROS 2; without it, over HTTP. '
+    +(d.read_only?'It only publishes: no program can control the farm through it.':'ROS 2 programs in its domain can command the fleet on /harvest/fleet/command.')
+    +(d.required?' Isaac Sim has a ROS 2 channel of its own for goals and poses, whatever is chosen here.'
+      :d.isaac_channel?' The ROS 2 channel of the last Isaac Sim session stays open until another engine starts or HARVEST stops.':'')
+    +((d.isaac_channel||{}).accepts_commands?` On that channel, programs ${d.isaac_channel.scope==='lan'?'in the network':'on this computer'} can also command the fleet (/harvest/fleet/command).`:'');
+  renderRosSwitch();
+  const on=d.topics.length>0||d.domain_id!=null;
+  const facts=on?[['Engine',d.engine||'none running'],['ROS domain',d.domain_id],['Middleware',d.rmw],['Transport',d.transport],
+    ['Visible to',{project:'containers on HARVEST’s own Docker network',loopback:'programs on this computer',lan:'every machine on the network with this domain',container:'programs in HARVEST’s own containers'}[d.scope]||'unknown'],
+    ['Last message received',rosAgo(d.last_received_unix)],
+    ['Engine reports missed',d.missed_samples==null?'unknown':d.missed_samples],
+    ['Publishers per topic',d.duplicate_publishers.length?'more than one on '+d.duplicate_publishers.join(', '):'one'],
+    ...(d.documents?[['Messages for FIWARE',d.documents.published+(d.documents.too_large?', '+d.documents.too_large+' too large to send':'')]]:[])]:[];
+  el('ros-facts').innerHTML=facts.map(([k,v])=>`<div><dt>${escDiag(k)}</dt><dd>${escDiag(v??'unknown')}</dd></div>`).join('');
+  el('ros-table').hidden=!on;
+  const rate=v=>v==null?'—':v>=0.05?v.toFixed(1)+' /s':'0 /s';
+  el('ros-topics').innerHTML=d.topics.map(t=>{
+    const place=t.name==='tf'?'/tf':t.name==='fleet_snapshot'?'/harvest/fleet/snapshot':'/harvest/tractors/<id>/'+t.name;
+    const change=t.sent!=null&&t.expected_hz==null;            // sent when it changes, not at a rate
+    const came=!t.sampled?'<span class="diag-note">not published now</span>'
+      :!t.received?'<span class="no">nothing yet</span>':(change||t.sent==null&&t.received_hz==null?t.received+' messages':rate(t.received_hz));
+    return `<tr><td><code>${escDiag(place)}</code><br><span class="diag-note">${escDiag(t.type||'')}</span></td>
+      <td>${t.sent==null?'—':change?escDiag(t.sent)+' messages':rate(t.sent_hz)}</td><td>${came}</td>
+      <td>${t.sampled?escDiag(rosAgo(t.last_received_unix)):'—'}</td><td>${escDiag(t.stamp||'none')}</td>
+      <td>${t.other_subscribers==null?'—':escDiag(t.other_subscribers)}</td></tr>`;}).join('')
+    +(d.unsupported.length?`<tr><td colspan="6"><span class="diag-note">Not available: ${d.unsupported.map(escDiag).join(', ')}. No engine supplies camera frames to ROS 2 yet; the browser's pictures are not sensor data.</span></td></tr>`:'');
+  el('ros-how').hidden=!on;
+  const how=`From this folder, without a ROS installation:<div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh ros topic list</span></div>
+    <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh ros topic echo /harvest/tractors/tractor_1/odom --once</span></div>
+    A program of your own runs in a Vulcanexus Jazzy container on the same Docker network, with ROS_DOMAIN_ID=${escDiag(d.domain_id)}: docs/ros2-integration.md has the command, and all topics, frames and units.
+    Times in the headers are real time (UTC). The accelerated farm clock is never used as a sensor time and /clock is not published, so leave use_sim_time off.`;
+  if(on&&el('ros-how-body').innerHTML.length<9)el('ros-how-body').innerHTML=how;
+}
+const DDS_PILL={recorded:['recorded','healthy'],arriving:['arriving','healthy'],off:['off','inactive'],broker_unreachable:['no broker','inactive'],
+  dds_not_enabled:['not enabled','inactive'],no_sample:['nothing yet','unknown'],stale:['stopped','failed'],not_recorded:['not recorded','failed'],
+  mapping_differs:['wrong mapping','failed'],no_type_information:['no types','failed']};
+const DDS_LINK={broker:'Context broker',mapping:'Topic mapping',types:'Message types',samples:'Messages',history:'History'};
+const DDS_HOLDS={real:'a message',uninitialized:'nothing yet',missing:'nothing yet',untyped:'no type information',oversized:'too large, lost'};
+function renderDds(d){                           // link by link, read from the broker and the history
+  const el=id=>document.getElementById(id);
+  el('dds-chain').hidden=!d;
+  if(!d)return;
+  const [word,cls]=DDS_PILL[d.state]||[d.state,'unknown'],quiet=cls==='inactive';
+  el('dds-state').textContent=word;el('dds-state').className='dstate ds-'+cls;
+  const say=[d.message,d.next_action].filter(Boolean).join(' ');
+  if(el('dds-msg').textContent!==say)el('dds-msg').textContent=say;
+  el('dds-links').innerHTML=quiet?'':d.links.map(l=>`<li class="${l.ok===true?'yes':l.ok===false?'no':''}">
+    <strong>${l.ok===true?'✓':l.ok===false?'✕':'–'} ${escDiag(DDS_LINK[l.name]||l.name)}</strong>${escDiag(l.detail)}</li>`).join('');
+  el('dds-more').hidden=!d.topics.length;
+  el('dds-topics').innerHTML=d.topics.map(t=>`<tr><td><code>${escDiag(t.topic)}</code></td>
+    <td>${escDiag(t.entity.replace('urn:ngsi-ld:',''))}<br><span class="diag-note">${escDiag(t.attribute)}</span></td>
+    <td>${escDiag(t.value!=null?t.value:DDS_HOLDS[t.state]||t.state)}</td>
+    <td>${t.published_ms?escDiag(rosAgo(t.published_ms/1000)):'—'}</td><td>${t.seq==null?'—':escDiag(t.seq)}</td>
+    <td>${t.bytes==null?'—':escDiag(t.bytes)+' B'}</td></tr>`).join('');
+}
+function renderRosSwitch(){
+  const b=document.getElementById('ros-switch'),d=ROS.doc;
+  const can=!!d&&simCan('ros');
+  b.hidden=!can;
+  if(!can)return;
+  const on=!!d.wanted||d.expected;
+  b.textContent=ROS.busy?'Working…':on?'Disable ROS 2':'Enable ROS 2';
+  b.disabled=ROS.busy;
+  if(ROS.err)document.getElementById('ros-note').textContent=ROS.err;
+}
+async function rosSwitch(){                      // click: Enable / Disable ROS 2
+  const d=ROS.doc;
+  if(!d||ROS.busy||!simCan('ros'))return;
+  ROS.busy=true;ROS.err='';renderRosSwitch();
+  try{
+    const {status,json}=await simPost('ros',{enabled:!(d.wanted||d.expected)});
+    if(status!==202)ROS.err=[json.message,json.next_action].filter(Boolean).join(' ')||'ROS 2 could not be switched.';
+  }catch(_){ROS.err='Could not reach the HARVEST server. Nothing was changed.';}
+  ROS.busy=false;
+  await fetchDiag();renderRosSwitch();
 }
 
 function protoPill(p){
@@ -3447,6 +3818,7 @@ function fvRenderSel(){
     const where=d.source==='preview'?'Configured home position — nothing is running':d.source==='held'?'Held at the last reported position (reports have stopped)':'Reported by the simulator';
     html=`<h4><span class="lv-sw" style="background:${st.fleetColor(sel.id)}"></span>${lvEsc(sel.id)} · ZETRABOT
       <button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(sel.id)}',true)">Follow</button>
+      <button class="lv-btn" type="button" onclick="analyticsOf('${lvEsc(sel.id)}')">History</button>
       <button class="lv-btn" type="button" onclick="fvOnboard('${lvEsc(sel.id)}')">Onboard</button>
       <button class="lv-btn" type="button" onclick="fvSelect(null)">Clear</button></h4><dl>
       <dt>Activity</dt><dd>${lvEsc(d.activity)}${d.speed!=null&&d.source==='live'?' · '+(+d.speed).toFixed(1)+' m/s':''}</dd>
@@ -4081,14 +4453,16 @@ function xsBusy(run,ex){
 }
 
 renderExercises();
-/* Which view opens first: a deliberate link (#ops, #live, #roi, #diag) wins;
+/* Which view opens first: a deliberate link (#ops, #live, #analytics, #roi, #diag) wins;
    otherwise the server's choice (Live Farm when it offers Start simulation). */
 (function(){
-  const fromHash=()=>(location.hash||'').replace(/^#/,'');
+  const fromHash=()=>(location.hash||'').replace(/^#/,'').split('?')[0];
   const landing=((document.querySelector('meta[name="harvest-landing"]')||{}).content)||'ops';
   const first=VIEWS.includes(fromHash())?fromHash():(SERVED&&VIEWS.includes(landing)?landing:'ops');
-  if(first!=='ops')switchView(first,true);
-  window.addEventListener('hashchange',()=>{const v=fromHash();if(VIEWS.includes(v)&&v!==currentView)switchView(v,true);});
+  const go=v=>{const p=viewParams();switchView(v,true,p);if(v==='live'&&/^[\w:.-]{1,80}$/.test(p.tractor||''))fvSelect('tractor',p.tractor,true);};
+  if(first!=='ops')go(first);
+  // Another link to the same view with other parameters is followed too.
+  window.addEventListener('hashchange',()=>{const v=fromHash();if(VIEWS.includes(v)&&(v!==currentView||location.hash.includes('?')))go(v);});
 })();
 (function(){let hidden=false;try{hidden=localStorage.getItem('hguide')==='0';}catch(_){ }
   if(hidden)document.getElementById('guide').style.display='none';})();

@@ -4,17 +4,25 @@
   <name>harvest_ros</name>
   <version>0.1.0</version>
   <description>
-    ROS 2 bridge for the HARVEST farm energy-management system.  Mirrors the
-    live fleet state onto canonical /harvest topics and forwards command-topic
-    messages to the HARVEST fleet API.  Deliberately decoupled: it talks to
-    HARVEST over HTTP, so the HARVEST core needs no ROS installation and the
-    bridge needs none of HARVEST's Python dependencies.
+    ROS 2 nodes of the HARVEST farm energy-management system.  They publish the
+    live fleet state, numbered observations and per-tractor measurements, and
+    forward command-topic messages to the HARVEST fleet API (unless started
+    read-only).  Orion-LD receives the mapped topics over DDS, through its own
+    DDS Enabler.  The nodes read HARVEST over HTTP, so the HARVEST core needs no
+    ROS installation, and need the repository beside them
+    (harvest_integrations/dds), but none of HARVEST's Python dependencies.
   </description>
   <maintainer email="office@hpc.bg">HPC</maintainer>
   <license>MIT</license>
 
   <depend>rclpy</depend>
   <depend>std_msgs</depend>
+  <depend>builtin_interfaces</depend>
+  <depend>diagnostic_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>tf2_ros_py</depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

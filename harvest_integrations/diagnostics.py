@@ -30,9 +30,15 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional
 
 from harvest_control.interface import Command
+
+from . import ros_health
+from .analytics import http as analytics_http
+from .dds import health as dds_health, mapping
+from .fiware.client import ContextBrokerClient
 
 # Component states (the vocabulary the UI colour-codes).
 HEALTHY = "healthy"
@@ -49,8 +55,8 @@ _PROBE_TTL_S = 2.5
 #  Client heartbeats (daemons announce themselves via X-Harvest-Client)
 # --------------------------------------------------------------------------- #
 class ClientRegistry:
-    """Last-seen timestamps of known API clients (fiware-sync, ros2-bridge,
-    isaac-bridge), plus an optional status document per client.
+    """Last-seen timestamps of the API's clients (fiware-sync, ros2-bridge,
+    isaac-bridge ...), plus an optional status document per client.
 
     The daemons already poll the fleet API; tagging their requests with an
     ``X-Harvest-Client`` header turns that existing traffic into a liveness
@@ -60,8 +66,6 @@ class ClientRegistry:
     interpretation stays in :func:`collect`, so no integration-specific logic
     leaks into server.py.
     """
-
-    KNOWN = ("fiware-sync", "ros2-bridge", "isaac-bridge")
 
     def __init__(self) -> None:
         self._seen: Dict[str, float] = {}
@@ -187,6 +191,36 @@ def _probe_entities() -> Optional[Dict[str, Any]]:
     return _cache.get("entities", produce)
 
 
+#: Kept between two looks: the broker does not say how old a plain value is.
+_dds_memory = dds_health.Memory()
+
+
+@lru_cache(maxsize=1)
+def _dds_topics() -> Dict[str, Any]:
+    """The mapping this configuration needs; it cannot change while we run."""
+    return mapping.topics_of(
+        mapping.installed_fleet(profile=os.environ.get("HARVEST_CONFIG_PROFILE") or None),
+        sandbox=os.environ.get("HARVEST_DDS_SANDBOX") == "1")
+
+
+def _probe_dds(wanted: Optional[bool], stopped_unix: Optional[float] = None) -> Dict[str, Any]:
+    """From ROS 2 over DDS into the broker and the history, link by link.  Read
+    from the broker and the history themselves, never from the publisher."""
+    def produce():
+        try:
+            topics = _dds_topics()
+        except (mapping.MappingError, OSError) as exc:
+            return {"schema": dds_health.SCHEMA, "state": "mapping_differs", "links": [],
+                    "topics": [], "message": f"No topic mapping for this configuration: {exc}",
+                    "next_action": None, "newest_ms": None, "digest": None, "recorder": None}
+        status, history = analytics_http.answer(analytics_http.PREFIX + "health", {})
+        recorder = (history.get("collector") or {}).get("dds") if status == 200 else None
+        return dds_health.document(ContextBrokerClient(orion_url(), timeout_s=1.5), topics,
+                                   wanted=wanted, recorder=recorder, memory=_dds_memory,
+                                   stopped_ms=stopped_unix and int(stopped_unix * 1000))
+    return _cache.get(f"dds:{wanted}:{stopped_unix}", produce)
+
+
 def _observed_age_s(observed_at: Optional[str]) -> Optional[float]:
     if not observed_at:
         return None
@@ -201,15 +235,32 @@ def _observed_age_s(observed_at: Optional[str]) -> Optional[float]:
 # --------------------------------------------------------------------------- #
 #  The collector
 # --------------------------------------------------------------------------- #
-def collect(runtime, clients: ClientRegistry, tasks: Any = None) -> Dict[str, Any]:
+#: The state of the ROS 2 integration (ros_health.STATES) in this page's words.
+_ROS_ROW = {"delivering": HEALTHY, "waiting": HEALTHY, "starting": UNKNOWN, "unverified": UNKNOWN,
+            "disabled": INACTIVE, "unavailable": INACTIVE,
+            "failed": FAILED, "silent": FAILED, "interrupted": FAILED}
+#: And that of the way from ROS 2 into the broker (dds/health.py).
+_DDS_ROW = {"recorded": HEALTHY, "arriving": HEALTHY, "off": INACTIVE,
+            "broker_unreachable": INACTIVE, "dds_not_enabled": INACTIVE, "no_sample": UNKNOWN,
+            "mapping_differs": FAILED, "no_type_information": FAILED, "stale": FAILED,
+            "not_recorded": FAILED}
+
+
+def collect(runtime, clients: ClientRegistry, tasks: Any = None,
+            ros: Optional[Dict[str, Any]] = None,
+            simulator: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Build the full diagnostics document.
 
     ``runtime`` is the live :class:`FleetRuntime` (may be ``None`` when
     harvest_integrations could not be created — reported, not raised).
     ``tasks`` is the optional :class:`~harvest_integrations.tasks.LiveTaskService`;
-    absent, the farm-tasks row says so rather than disappearing.
+    absent, the farm-tasks row says so rather than disappearing.  ``ros`` is
+    :func:`harvest_integrations.ros_health.document` with the controller's
+    account; without it, what the bridges themselves report.  ``simulator`` is
+    the controller's status: it knows a stopped simulator from a lost one.
     """
     now = time.time()
+    ros = ros_health.document(clients) if ros is None else ros
     services: List[Dict[str, Any]] = []
 
     def svc(name: str, state: str, detail: str, **extra: Any) -> None:
@@ -303,25 +354,25 @@ def collect(runtime, clients: ClientRegistry, tasks: Any = None) -> Dict[str, An
         svc("FIWARE sync", HEALTHY if fresh else FAILED,
             detail if fresh else f"stale — {detail}")
 
-    # ROS 2 bridge: optional, detected from its own polling traffic.  A short
-    # silence reads as failed (it was alive moments ago); a long one reads as
-    # inactive again — a deliberately stopped optional service is not an error.
-    ros_age = clients.age_s("ros2-bridge")
-    if ros_age is None or ros_age > 120.0:
-        svc("ROS 2 bridge", INACTIVE,
-            "not running — optional (start with ./run_harvest_dashboard.sh full)")
-    elif ros_age < 15.0:
-        svc("ROS 2 bridge", HEALTHY,
-            f"polling this API (last {ros_age:.0f}s ago) and publishing /harvest/* topics")
-    else:
-        svc("ROS 2 bridge", FAILED, f"was running but silent for {ros_age:.0f}s")
+    # ROS 2: optional for the CPU engines, required by Isaac Sim.  Healthy only
+    # when a subscriber of its own receives the messages (ros_health.py); a
+    # bridge that merely polls this API has shown no such thing.
+    svc("ROS 2 bridge", _ROS_ROW[ros["state"]],
+        " ".join(filter(None, (ros["message"], ros["next_action"]))), ros_state=ros["state"])
+
+    # From there into FIWARE: Orion-LD takes part in DDS itself.  What counts is
+    # what stands in the broker and in the history, not what was sent.
+    dds = _probe_dds(ros["expected"] if ros["supported"] or ros["expected"] else None,
+                     ros.get("stopped_unix"))
+    svc("ROS 2 to FIWARE over DDS", _DDS_ROW[dds["state"]],
+        " ".join(filter(None, (dds["message"], dds["next_action"]))), dds_state=dds["state"])
 
     # Isaac Sim: optional physical/3D simulation layer.  The isaac-bridge
     # pushes its status (bridge + simulator view) to
     # POST /api/integrations/status; every state below must stay honest:
-    # a deliberately-not-started simulator is INACTIVE, a stand-in is
-    # SIMULATED, only a lost connection is FAILED.
-    name, state, detail, extra = _isaac_row(clients)
+    # a deliberately-not-started or stopped simulator is INACTIVE, a stand-in
+    # is SIMULATED, only a lost connection is FAILED.
+    name, state, detail, extra = _isaac_row(clients, bool(ros["supported"]), simulator)
     svc(name, state, detail, **extra)
 
     # Farm tasks: HARVEST's own work schedule, and which layer is executing it.
@@ -342,6 +393,8 @@ def collect(runtime, clients: ClientRegistry, tasks: Any = None) -> Dict[str, An
         "fleet": runtime.status() if runtime is not None else None,
         "demo": DEMO.status(),
         "telemetry": telemetry_doc,
+        "ros": ros,
+        "dds": dds,
     }
 
 
@@ -432,8 +485,14 @@ def _telemetry_row(doc: Dict[str, Any]) -> tuple[str, str, str, Dict[str, Any]]:
             {"facts": facts, "telemetry": {"source": kind, "mode": mode}})
 
 
-def _isaac_row(clients: ClientRegistry) -> tuple[str, str, str, Dict[str, Any]]:
+def _isaac_row(clients: ClientRegistry, from_page: bool = False,
+               controller: Optional[Dict[str, Any]] = None
+               ) -> tuple[str, str, str, Dict[str, Any]]:
     """The Isaac Sim service row: (name, state, detail, extras).
+
+    ``from_page``: this launch can start the simulator from the dashboard, so
+    nobody is sent to the command line.  ``controller``: its status, if there is
+    one: a simulator that is gone was stopped, or has failed, and it knows which.
 
     Distinguishes: never enabled (INACTIVE/optional), bridge up but waiting
     for a simulator (INACTIVE with instructions), stand-in connected
@@ -442,18 +501,27 @@ def _isaac_row(clients: ClientRegistry) -> tuple[str, str, str, Dict[str, Any]]:
     """
     name = "Isaac Sim"
     info = clients.latest("isaac-bridge")
-    if info is None or info["age_s"] > 120.0:
-        return (name, INACTIVE,
-                "not running — optional (start with "
-                "./run_harvest_dashboard.sh isaac, or isaac-demo for the "
-                "GPU-free stand-in)", {})
+    status = info["status"] if info and isinstance(info["status"], dict) else {}
+    sim = status.get("simulator") or {}
+    gone = info is None or info["age_s"] > 20.0 or not sim.get("connected")
+    stopped = False
+    if controller and gone and sim.get("kind") != "stub":
+        process = controller.get("process")
+        if process == "failed" and controller.get("engine") == "isaac":
+            return (name, FAILED, " ".join(filter(None, (
+                controller.get("message"), controller.get("next_action"))))
+                or "Isaac Sim has stopped with an error", {})
+        stopped = process in ("stopped", "failed") or controller.get("engine") != "isaac"
+    if info is None or info["age_s"] > 120.0 or stopped:
+        return (name, INACTIVE, "not running — optional " + (
+                "(choose Isaac Sim in Live Farm, then Start simulation)" if from_page else
+                "(start with ./run_harvest_dashboard.sh isaac, or isaac-demo for the "
+                "GPU-free stand-in)"), {})
     if info["age_s"] > 20.0:
         return (name, FAILED,
                 f"isaac bridge was running but silent for {info['age_s']:.0f}s",
                 {})
 
-    status = info["status"] if isinstance(info["status"], dict) else {}
-    sim = status.get("simulator") or {}
     extra: Dict[str, Any] = {"simulator": sim}
     if not sim.get("connected"):
         if sim.get("ever_connected"):
@@ -462,10 +530,10 @@ def _isaac_row(clients: ClientRegistry) -> tuple[str, str, str, Dict[str, Any]]:
                     "simulator connection lost — last telemetry "
                     f"{age:.0f}s ago" if isinstance(age, (int, float))
                     else "simulator connection lost", extra)
-        return (name, INACTIVE,
-                "bridge running, waiting for a simulator — start Isaac Sim "
-                "with ./scripts/run_isaac_sim.sh, or use isaac-demo for the "
-                "GPU-free stand-in", extra)
+        return (name, INACTIVE, "bridge running, waiting for a simulator — " + (
+                "choose Isaac Sim in Live Farm, then Start simulation" if from_page else
+                "start Isaac Sim with ./scripts/run_isaac_sim.sh, or use isaac-demo for the "
+                "GPU-free stand-in"), extra)
 
     kind = str(sim.get("kind") or "?")
     detail = (f"{kind} connected — sim state {sim.get('state', '?')}, "

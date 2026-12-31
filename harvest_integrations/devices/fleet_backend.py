@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from harvest_control.interface import (
     ChargerLevel,
@@ -51,6 +51,63 @@ _TARIFF_BY_CODE = {0: "valle", 1: "llano", 2: "punta"}
 _LEVEL_BY_CODE = {0: ChargerLevel.OFF, 1: ChargerLevel.HALF, 2: ChargerLevel.FULL}
 _CODE_BY_LEVEL = {v: k for k, v in _LEVEL_BY_CODE.items()}
 
+Reading = Tuple[float, Optional[Dict[str, float]]]      # when, and what (None: unreachable)
+
+#: A server none of whose devices has answered for this long keeps nobody
+#: waiting: what is missing counts as unreachable until it answers.
+SILENT_SERVER_S = 1.5
+#: Read in memory: they cannot hang.
+_IN_MEMORY = ("fake",)
+
+
+class _ServerReader:
+    """Reads the devices behind one server, one after the other, beside the caller.
+
+    A device that is off refuses the connection, and that takes no time.  One that
+    hangs, or whose cable was cut, does not answer at all.  Fifteen of those used
+    to hold up every snapshot, and with it the dashboard, the scheduler and the
+    FIWARE mirror, for more than a minute (measured with a frozen device server).
+    """
+
+    def __init__(self) -> None:
+        self.ios: Dict[str, DeviceIO] = {}
+        self._news = threading.Condition()
+        self._found: Dict[str, Reading] = {}
+        self.busy = False                       # a round is under way
+        self._silent = False                    # and somebody has waited in vain for it
+
+    def start(self) -> None:
+        """Begins a round, unless the last one is still under way or has left
+        readings that came too late for the snapshot that asked for them."""
+        with self._news:
+            if self.busy or self._found:
+                return
+            self.busy, self._silent = True, False
+        threading.Thread(target=self._round, name="device-read", daemon=True).start()
+
+    def _round(self) -> None:
+        try:
+            for device_id, io in self.ios.items():
+                values = io.read()
+                with self._news:
+                    self._found[device_id] = (time.time(), values)
+                    self._news.notify_all()
+        finally:
+            with self._news:
+                self.busy = False
+                self._news.notify_all()
+
+    def collect(self) -> Dict[str, Reading]:
+        """What was read.  Waits as long as one device after the other answers."""
+        with self._news:
+            while self.busy and not self._silent:
+                known = len(self._found)
+                self._news.wait_for(lambda: not self.busy or len(self._found) > known,
+                                    SILENT_SERVER_S)
+                self._silent = self.busy and len(self._found) == known
+            found, self._found = self._found, {}
+            return found
+
 
 class DeviceFleetInterface(FleetInterface):
     """Aggregates one ``DeviceIO`` per endpoint into fleet snapshots/commands."""
@@ -64,9 +121,13 @@ class DeviceFleetInterface(FleetInterface):
         #               "ok_ts": epoch of last successful read}
         self._read_health: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
+        self._readers: Dict[str, _ServerReader] = {}        # by server
         for ep in endpoints:
             self._endpoints[ep.device_id] = ep
-            self._ios[ep.device_id] = create_device_io(ep)
+            io = self._ios[ep.device_id] = create_device_io(ep)
+            if ep.protocol.lower() not in _IN_MEMORY:
+                server = f"{ep.protocol} {_endpoint_label(ep)}"
+                self._readers.setdefault(server, _ServerReader()).ios[ep.device_id] = io
         self._tractor_ids: List[str] = [
             ep.device_id for ep in endpoints if ep.kind == "tractor"
         ]
@@ -74,14 +135,17 @@ class DeviceFleetInterface(FleetInterface):
     # -- FleetInterface -------------------------------------------------------
     def snapshot(self) -> FleetSnapshot:
         with self._lock:
-            readings = {dev_id: io.read() for dev_id, io in self._ios.items()}
+            found = self._read_all()
         now = time.time()
-        for dev_id, vals in readings.items():
+        readings = {}
+        for dev_id in self._ios:
+            read_at, vals = found.get(dev_id, (now, None))
+            readings[dev_id] = vals
             health = self._read_health.setdefault(dev_id, {"ok_ts": None})
             health["reachable"] = vals is not None
             health["ts"] = now
             if vals is not None:
-                health["ok_ts"] = now
+                health["ok_ts"] = read_at
         grid = GridState(0, 0.0, 0.0, 0.0, "valle", 0.0)
         tractors: List[TractorState] = []
         chargers: List[ChargerState] = []
@@ -139,7 +203,24 @@ class DeviceFleetInterface(FleetInterface):
                     shed=bool(round(vals.get("shed", 0.0))),
                     power_kw=vals.get("power_kw", 0.0),
                 ))
-        return FleetSnapshot(grid=grid, tractors=tractors, chargers=chargers, loads=loads)
+        observed = {
+            dev_id: {"ts": round(health["ok_ts"], 3) if health.get("ok_ts") else None,
+                     "reachable": bool(health.get("reachable"))}
+            for dev_id, health in self._read_health.items()}
+        return FleetSnapshot(grid=grid, tractors=tractors, chargers=chargers, loads=loads,
+                             observed=observed)
+
+    def _read_all(self) -> Dict[str, Reading]:
+        """All servers at once, the devices behind each in turn."""
+        for reader in self._readers.values():
+            reader.start()
+        found: Dict[str, Reading] = {}
+        for reader in self._readers.values():
+            found.update(reader.collect())
+        for device_id, io in self._ios.items():
+            if self._endpoints[device_id].protocol.lower() in _IN_MEMORY:
+                found[device_id] = (time.time(), io.read())
+        return found
 
     def submit(self, commands: Sequence[Command]) -> list[CommandAck]:
         return [self._submit_one(cmd) for cmd in commands]
@@ -205,6 +286,8 @@ class DeviceFleetInterface(FleetInterface):
         if io is None:
             raise KeyError(f"Unknown device id {device_id!r}")
         with self._lock:
+            if any(r.busy and device_id in r.ios for r in self._readers.values()):
+                raise ConnectionError(f"{device_id} does not answer")
             io.write(point, value)
 
 

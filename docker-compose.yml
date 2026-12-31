@@ -5,20 +5,28 @@
 #
 #   (no profile)        harvest dashboard/API only            [backend: sim]
 #   --profile devices     + farm device simulator (Modbus/OPC-UA)
-#   --profile fiware      + Orion-LD context broker + sync daemon
-#   --profile ros2        + ROS 2 fleet bridge
+#   --profile fiware      + Orion-LD context broker + sync daemon + history
+#                           collector (the Analytics tab's data)
+#   --profile ros2-telemetry  + HARVEST's ROS 2 node, read-only (the dashboard
+#                           switches it on and off)
+#   --profile ros2        + the same node, accepting /harvest/fleet/command
 #   --profile isaac       + fleet & Isaac bridges on the HOST network, so a
 #                           host-run NVIDIA Isaac Sim can join over DDS
 #   --profile isaac-demo  + GPU-free simulator stand-in (with isaac)
 #
-# Everything except the isaac profile runs on a normal bridge network:
-# HARVEST's integrations are HTTP-based (fleet API, NGSI-LD), so none of the
-# host-networking that DDS forces on WISEPACK/TEMPO is needed and DDS traffic
-# stays inside the ros2-bridge container.  The isaac profile is the
-# exception: Isaac Sim runs on the host, outside Docker (WISEPACK rule), and
-# Fast DDS discovery does not cross a bridged Docker network -- so the two
-# bridge nodes get network_mode: host + ipc: host and reach HARVEST through
-# its published localhost port.
+# ROS 2 AND FIWARE (docs/ros2-integration.md).  Orion-LD is itself a DDS
+# participant: what HARVEST's ROS 2 node publishes goes over DDS straight into
+# the broker and becomes NGSI-LD attributes.  No service stands in between.  Both
+# are on this project's own network, over UDP, so neither needs the host's
+# network, shared IPC or privileges, and nothing outside the project hears them.
+# HARVEST's own ROS 2 tools run there too: ./run_harvest_dashboard.sh ros ...
+#
+# The isaac profile is the exception: Isaac Sim runs on the host, outside Docker
+# (WISEPACK rule), and Fast DDS discovery does not cross a bridged Docker network
+# -- so its two bridge nodes get network_mode: host + ipc: host and reach
+# HARVEST through its published localhost port.  They carry the simulator's
+# channel and publish nothing that the broker takes in.  On the host network
+# ROS 2 stays on THIS computer unless HARVEST_DDS_SCOPE=lan (docker/fastdds/).
 #
 # Prefer ./run_harvest_dashboard.sh, which picks profiles, waits for health
 # and prints the URLs; plain `docker compose --profile devices up` works too.
@@ -30,7 +38,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile
-    image: harvest:app
+    image: ${HARVEST_APP_IMAGE:-harvest:app}
     command: python server.py
     working_dir: /harvest
     volumes:
@@ -52,7 +60,16 @@ services:
       # recreating this container.  No Docker socket, no extra port, no
       # privileges.  ./run_harvest_dashboard.sh creates it (0700, yours).
       - ${HARVEST_CONTROL_DIR:-/tmp/harvest-control-1000}:/run/harvest-control:ro
+      # The outbox of run and task events (harvest_integrations/runs.py): what
+      # has not reached the context broker yet survives a restart here.
+      - harvest_state:/var/lib/harvest
+      # The history the `history` service writes.  This service only reads it
+      # (server.py opens the database read-only; SQLite's write-ahead log needs
+      # the directory itself to be writable even for a reader).
+      - harvest_history:/var/lib/harvest-history
     environment:
+      HARVEST_STATE_DIR: /var/lib/harvest
+      HARVEST_HISTORY_DB: /var/lib/harvest-history/history.sqlite3
       HARVEST_HOST: 0.0.0.0
       HARVEST_NO_BROWSER: "1"
       # Where server.py's preview relay looks (the mount above), and its limits.
@@ -85,7 +102,10 @@ services:
       HARVEST_TELEMETRY_LOOP: ${HARVEST_TELEMETRY_LOOP:-}
       # Diagnostics probes (resolve only when the fiware profile is up; an
       # unresolvable name simply reports the service as inactive/optional).
+      # The domain is part of the topic mapping the broker should have loaded.
       ORION_URL: http://orion:1026
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      HARVEST_DDS_SANDBOX: ${HARVEST_DDS_SANDBOX:-0}
       HARVEST_MONGO_HOST: mongodb:27017
     ports:
       - "${HARVEST_BIND_ADDRESS:-0.0.0.0}:${HARVEST_PORT:-8765}:8765"
@@ -99,7 +119,7 @@ services:
   # ── Field-device simulator (Modbus TCP + OPC-UA over one farm state) ───────
   farm-sim:
     profiles: [devices]
-    image: harvest:app
+    image: ${HARVEST_APP_IMAGE:-harvest:app}
     build:
       context: .
       dockerfile: docker/Dockerfile
@@ -133,24 +153,69 @@ services:
       timeout: 5s
       retries: 24
 
+  # Which ROS 2 topic becomes which attribute.  Written before the broker starts,
+  # because the broker reads it only then: from harvest_integrations/dds/manifest.py
+  # and the farms of this configuration, for this ROS_DOMAIN_ID.  Runs once.
+  dds-mapping:
+    profiles: [fiware]
+    image: ${HARVEST_APP_IMAGE:-harvest:app}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    command: python -m harvest_integrations.dds generate --output /orionld/.orionld
+    network_mode: none
+    working_dir: /harvest
+    volumes:
+      - .:/harvest:ro
+      - harvest_orionld:/orionld
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      HARVEST_CONFIG_PROFILE: ${HARVEST_CONFIG_PROFILE:-}
+      # The test stack's command topic (scripts/validate_dds.py); 0 = not mapped.
+      HARVEST_DDS_SANDBOX: ${HARVEST_DDS_SANDBOX:-0}
+
+  # `-wip dds` switches Orion-LD's DDS Enabler on; image and flags are those
+  # HARMONY and WISEPACK use.  With no ROS 2 node running it simply hears nothing.
+  # It reads the mapping from ~/.orionld, a file, here in a volume mounted as its
+  # home directory.  Logging: this version takes ERR where its help says ERROR (and
+  # else falls back to WARN, about 45 lines per update), and it writes a second log
+  # into the container, 3.7 GB a day here, unless told not to.
   orion:
     profiles: [fiware]
     image: fiware/orion-ld:1.13.0-PRE-1835
-    command: -dbhost mongodb -mongocOnly
+    command: -dbhost mongodb -wip dds -mongocOnly -logLevel ERR -disableFileLog
+    environment:
+      ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
+      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+    volumes:
+      - harvest_orionld:/root:ro
     depends_on:
       mongodb:
         condition: service_healthy
+      dds-mapping:
+        condition: service_completed_successfully
+    # This computer only, also when the dashboard is published on the network:
+    # the broker holds the fleet's command entity and checks nobody's rights.
     ports:
-      - "${ORION_PORT:-1026}:1026"
+      - "${ORION_BIND_ADDRESS:-127.0.0.1}:${ORION_PORT:-1026}:1026"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:1026/version"]
       interval: 5s
       timeout: 5s
       retries: 24
+    # This version ends when one notification exceeds about 60 kB.  HARVEST stays
+    # below that (docs/dds-fiware-experimental-validation.md); if it happens all
+    # the same, the broker comes back and both ways into it resume.  No limit on
+    # the number of times: Docker would never count from zero again.
+    restart: on-failure
+    logging: &bounded_log
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
 
   fiware-sync:
     profiles: [fiware]
-    image: harvest:app
+    image: ${HARVEST_APP_IMAGE:-harvest:app}
     build:
       context: .
       dockerfile: docker/Dockerfile
@@ -168,50 +233,119 @@ services:
       orion:
         condition: service_healthy
 
-  # ── ROS 2 fleet bridge (DDS stays inside this container) ───────────────────
-  ros2-bridge:
-    profiles: [ros2]
+  # ── History collector (the Analytics tab's data) ────────────────────────────
+  # Orion-LD notifies it; it keeps what it is told in one SQLite file on a
+  # named volume.  It only reads the broker and writes that file: it does not
+  # know the fleet API and cannot send a command.  Its receiver is published on
+  # no host port -- only the broker, on this project's own network, reaches it,
+  # and only with the key the collector registered.  Nothing depends on this
+  # service: without it the farm runs on and its history has a gap.
+  history:
+    profiles: [fiware]
+    image: ${HARVEST_APP_IMAGE:-harvest:app}
     build:
       context: .
+      dockerfile: docker/Dockerfile
+    command: >
+      python -m harvest_integrations.analytics.collector
+      --broker http://orion:1026
+      --db /var/lib/harvest-history/history.sqlite3
+      --notify-url http://history:8767/notify
+    working_dir: /harvest
+    volumes:
+      - .:/harvest:ro
+      - harvest_history:/var/lib/harvest-history
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Retention (defaults in config.yaml, analytics.retention).
+      HARVEST_HISTORY_RAW_DAYS: ${HARVEST_HISTORY_RAW_DAYS:-}
+      HARVEST_HISTORY_ROLLUP_DAYS: ${HARVEST_HISTORY_ROLLUP_DAYS:-}
+      HARVEST_HISTORY_MAX_MB: ${HARVEST_HISTORY_MAX_MB:-}
+    expose:
+      - "8767"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8767/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    stop_grace_period: 15s
+    restart: on-failure:5
+    depends_on:
+      orion:
+        condition: service_healthy
+
+  # ── HARVEST's ROS 2 node ───────────────────────────────────────────────────
+  # The fleet, the farm day, numbered observations and per-tractor measurements
+  # on ROS 2, for every engine.  Orion-LD listens to it over DDS; so can any ROS 2
+  # program on this network.  Optional: switched on and off in the dashboard
+  # (Diagnostics, ROS 2 integration), and without it the farm runs, and FIWARE and
+  # Analytics work from the HTTP mirror.  READ-ONLY: it does not subscribe to
+  # /harvest/fleet/command, the repository is mounted read-only, and it holds no
+  # privileges.
+  ros2-telemetry:
+    profiles: [ros2-telemetry]
+    build: &ros_build
+      context: .
       dockerfile: docker/Dockerfile.ros2
-    image: harvest:ros2
+      args:
+        VULCANEXUS_IMAGE: ${VULCANEXUS_IMAGE:-eprosima/vulcanexus:jazzy-desktop}
+    image: ${HARVEST_ROS_IMAGE:-harvest:ros2-vulcanexus}
+    # ros2 launch ends its nodes on SIGINT; on SIGTERM it leaves them to be killed.
+    stop_signal: SIGINT
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     working_dir: /harvest/ros2_ws
     volumes:
-      - .:/harvest
-    environment:
+      - .:/harvest:ro
+    environment: &ros_project
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
-      COLCON_LOG_PATH: /tmp/ros_log   # keep colcon logs out of the bind mount too
-    # Build out-of-tree (/tmp) so the bind-mounted repo never collects
-    # root-owned build/install/log directories.
-    command:
-      - bash
-      - -lc
-      - >-
-        source /opt/ros/jazzy/setup.bash &&
-        colcon build --symlink-install
-        --build-base /tmp/ros_build --install-base /tmp/ros_install
-        --base-paths src &&
-        source /tmp/ros_install/setup.bash &&
-        ros2 launch harvest_ros bridge.launch.py harvest_url:=http://harvest:8765
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      # UDP between containers: they share no memory.
+      FASTDDS_BUILTIN_TRANSPORTS: UDPv4
+      HARVEST_DDS_SCOPE: project       # this project's Docker network, no further
+      HARVEST_REPO_ROOT: /harvest
+      PYTHONDONTWRITEBYTECODE: "1"
+    command: ["bash", "/harvest/docker/ros2-entry.sh",
+              "ros2", "launch", "harvest_ros", "bridge.launch.py",
+              "accept_commands:=false", "harvest_url:=http://harvest:8765"]
+    logging: *bounded_log
+
+  # The launcher's `full` mode: the same nodes, and ROS 2 programs on this network
+  # may command the fleet through /harvest/fleet/command.  Never together with
+  # ros2-telemetry: every topic has one publisher.
+  ros2-bridge:
+    profiles: [ros2]
+    build: *ros_build
+    image: ${HARVEST_ROS_IMAGE:-harvest:ros2-vulcanexus}
+    stop_signal: SIGINT
+    working_dir: /harvest/ros2_ws
+    volumes:
+      - .:/harvest:ro
+    environment: *ros_project
+    command: ["bash", "/harvest/docker/ros2-entry.sh",
+              "ros2", "launch", "harvest_ros", "bridge.launch.py",
+              "harvest_url:=http://harvest:8765"]
+    logging: *bounded_log
     depends_on:
       harvest:
         condition: service_healthy
 
   # ── Isaac mode: both bridges on the host network (DDS must reach the host) ─
-  # Same image and out-of-tree colcon build as ros2-bridge; one launch starts
-  # the fleet bridge plus the Isaac bridge.  HARVEST is reached via its
-  # published localhost port because this container has no bridge network.
+  # Isaac Sim's own channel: the fleet bridge, whose snapshot drives the scene,
+  # plus the Isaac bridge.  Observations and measurements come from
+  # ros2-telemetry, with this engine as with the others.  HARVEST is reached via
+  # its published localhost port because this container has no bridge network.
   ros2-bridge-isaac:
     profiles: [isaac]
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.ros2
-    image: harvest:ros2
+    build: *ros_build
+    image: ${HARVEST_ROS_IMAGE:-harvest:ros2-vulcanexus}
+    stop_signal: SIGINT
     network_mode: host
     ipc: host
     working_dir: /harvest/ros2_ws
     volumes:
-      - .:/harvest
+      - .:/harvest:ro
     environment:
       ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-42}
       # Same RMW as scripts/run_isaac_sim.sh pins for Isaac -- different RMWs
@@ -229,19 +363,16 @@ services:
       # times out; UDPv4 = works.  scripts/run_isaac_sim.sh pins the same value,
       # and the two MUST agree -- see the long note there.
       FASTDDS_BUILTIN_TRANSPORTS: ${HARVEST_DDS_TRANSPORT:-UDPv4}
-      COLCON_LOG_PATH: /tmp/ros_log
+      # Who may see these topics: this computer (loopback) or the network (lan).
+      HARVEST_DDS_SCOPE: ${HARVEST_DDS_SCOPE:-loopback}
+      FASTDDS_DEFAULT_PROFILES_FILE: /harvest/docker/fastdds/${HARVEST_DDS_SCOPE:-loopback}.xml
       HARVEST_REPO_ROOT: /harvest
-    command:
-      - bash
-      - -lc
-      - >-
-        source /opt/ros/jazzy/setup.bash &&
-        colcon build --symlink-install
-        --build-base /tmp/ros_build --install-base /tmp/ros_install
-        --base-paths src &&
-        source /tmp/ros_install/setup.bash &&
-        ros2 launch harvest_ros bridge.launch.py isaac_bridge:=true
-        harvest_url:=http://127.0.0.1:${HARVEST_PORT:-8765}
+      PYTHONDONTWRITEBYTECODE: "1"
+    command: ["bash", "/harvest/docker/ros2-entry.sh",
+              "ros2", "launch", "harvest_ros", "bridge.launch.py", "isaac_bridge:=true",
+              "observations:=false", "telemetry:=false", "probe:=false",
+              "harvest_url:=http://${HARVEST_LOCAL_HOST:-127.0.0.1}:${HARVEST_PORT:-8765}"]
+    logging: *bounded_log
     depends_on:
       harvest:
         condition: service_healthy
@@ -251,10 +382,8 @@ services:
   # motion core, so the whole loop runs without a GPU or Isaac install.
   isaac-sim-stub:
     profiles: [isaac-demo]
-    image: harvest:ros2
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.ros2
+    image: ${HARVEST_ROS_IMAGE:-harvest:ros2-vulcanexus}
+    build: *ros_build
     network_mode: host
     ipc: host
     working_dir: /harvest
@@ -266,16 +395,20 @@ services:
       # The same transport pin as ros2-bridge-isaac: both ends of a DDS pair
       # must agree, and the stub shares the isaac profile's host network.
       FASTDDS_BUILTIN_TRANSPORTS: ${HARVEST_DDS_TRANSPORT:-UDPv4}
+      HARVEST_DDS_SCOPE: ${HARVEST_DDS_SCOPE:-loopback}
+      FASTDDS_DEFAULT_PROFILES_FILE: /harvest/docker/fastdds/${HARVEST_DDS_SCOPE:-loopback}.xml
       PYTHONPATH: /harvest
-    command:
-      - bash
-      - -lc
-      - >-
-        source /opt/ros/jazzy/setup.bash &&
-        python3 -m harvest_integrations.simulators.isaac.stub
+      PYTHONDONTWRITEBYTECODE: "1"
+    command: ["bash", "-c", "source /opt/vulcanexus/jazzy/setup.bash &&
+              exec python3 -m harvest_integrations.simulators.isaac.stub"]
     depends_on:
       harvest:
         condition: service_healthy
 
 volumes:
   harvest_mongo:
+  # The generated topic mapping, written again at every start.
+  harvest_orionld:
+  # Kept by `./run_harvest_dashboard.sh stop` and by recreated containers.
+  harvest_state:
+  harvest_history:

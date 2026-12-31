@@ -1,0 +1,1421 @@
+{
+ "schema": "harvest-case-evidence/1",
+ "case": "Tractor 3 stall",
+ "about": "docs/case-study-tractor3-stall.md",
+ "nature": "A simulated farm. The stall was not injected: it came out of the normal programs. No real tractor was involved.",
+ "live": {
+  "captured_utc": "2026-12-31T10:13:49Z",
+  "run_id": "90177975-c773-46b4-8bf0-68aad50ca44d",
+  "farm_day": "2026-06-02",
+  "engine": "lightweight",
+  "profile": "pilot6_grid",
+  "session": "launch:b49be645ae854b2a",
+  "farm_start_min": 484.0,
+  "started_ms": 1798709117227,
+  "farm_min_at_capture": 3391.0,
+  "mirror_period_s": 2.0,
+  "stack": "isolated Compose project, default services (Orion-LD, farm-device simulator, FIWARE sync, history collector); Lightweight CPU engine",
+  "operator_actions": [
+   [
+    "request_charge",
+    "tractor_3",
+    500
+   ],
+   [
+    "request_charge",
+    "tractor_2",
+    900
+   ]
+  ],
+  "tractor_3_at_start": {
+   "at": [
+    90.0,
+    16.0
+   ],
+   "place": "charger_2",
+   "home": [
+    98.0,
+    26.0
+   ],
+   "distance_m": 12.81
+  },
+  "columns": [
+   "farm_min",
+   "ms",
+   "odometer_m",
+   "activity",
+   "blocked",
+   "blocked_reason",
+   "soc_pct"
+  ],
+  "readings_first_stop": [
+   [
+    486.0,
+    1798709119018,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    488.0,
+    1798709121027,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    490.0,
+    1798709123036,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    492.0,
+    1798709125045,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    494.0,
+    1798709127055,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    496.0,
+    1798709129064,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    498.0,
+    1798709131073,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    500.0,
+    1798709133083,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    502.0,
+    1798709134891,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    504.0,
+    1798709136900,
+    12.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    30.0
+   ],
+   [
+    506.0,
+    1798709138909,
+    15.35,
+    "charging",
+    false,
+    "none",
+    30.37
+   ],
+   [
+    508.0,
+    1798709140917,
+    18.81,
+    "charging",
+    false,
+    "none",
+    30.73
+   ],
+   [
+    510.0,
+    1798709142926,
+    18.81,
+    "charging",
+    false,
+    "none",
+    31.1
+   ],
+   [
+    512.0,
+    1798709144935,
+    18.81,
+    "charging",
+    false,
+    "none",
+    31.47
+   ]
+  ],
+  "readings_second_stop": [
+   [
+    881.0,
+    1798709514962,
+    18.81,
+    "charging",
+    false,
+    "none",
+    99.19
+   ],
+   [
+    885.0,
+    1798709518978,
+    18.81,
+    "charging",
+    false,
+    "none",
+    99.92
+   ],
+   [
+    889.0,
+    1798709523000,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    893.0,
+    1798709527016,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    897.0,
+    1798709531038,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    901.0,
+    1798709535042,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    905.0,
+    1798709539068,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    909.0,
+    1798709543085,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    913.0,
+    1798709547097,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    917.0,
+    1798709550904,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    921.0,
+    1798709554917,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    925.0,
+    1798709558934,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    929.0,
+    1798709562952,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    933.0,
+    1798709566969,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ],
+   [
+    937.0,
+    1798709570986,
+    18.81,
+    "travelling",
+    true,
+    "trailer_no_room_to_couple",
+    100.0
+   ]
+  ],
+  "events": [
+   [
+    "run.started",
+    null,
+    null,
+    484.0
+   ],
+   [
+    "task.assigned",
+    "task_001",
+    "tractor_1",
+    484.0
+   ],
+   [
+    "task.assigned",
+    "task_002",
+    "tractor_2",
+    484.0
+   ],
+   [
+    "task.assigned",
+    "task_003",
+    "tractor_3",
+    484.0
+   ],
+   [
+    "task.deferred",
+    "task_004",
+    null,
+    484.0
+   ],
+   [
+    "task.deferred",
+    "task_005",
+    null,
+    484.0
+   ],
+   [
+    "task.deferred",
+    "task_006",
+    null,
+    484.0
+   ],
+   [
+    "task.started",
+    "task_001",
+    "tractor_1",
+    507.0
+   ],
+   [
+    "task.started",
+    "task_002",
+    "tractor_2",
+    509.0
+   ],
+   [
+    "task.completed",
+    "task_002",
+    "tractor_2",
+    518.0
+   ],
+   [
+    "task.assigned",
+    "task_004",
+    "tractor_2",
+    518.0
+   ],
+   [
+    "task.completed",
+    "task_001",
+    "tractor_1",
+    519.0
+   ],
+   [
+    "task.assigned",
+    "task_005",
+    "tractor_1",
+    519.0
+   ],
+   [
+    "task.started",
+    "task_004",
+    "tractor_2",
+    540.0
+   ],
+   [
+    "task.started",
+    "task_005",
+    "tractor_1",
+    541.0
+   ],
+   [
+    "task.completed",
+    "task_004",
+    "tractor_2",
+    547.0
+   ],
+   [
+    "task.completed",
+    "task_005",
+    "tractor_1",
+    547.0
+   ],
+   [
+    "task.assigned",
+    "task_006",
+    "tractor_2",
+    547.0
+   ],
+   [
+    "task.started",
+    "task_006",
+    "tractor_2",
+    609.0
+   ],
+   [
+    "task.completed",
+    "task_006",
+    "tractor_2",
+    616.0
+   ]
+  ],
+  "completed": [
+   "task_001",
+   "task_002",
+   "task_004",
+   "task_005",
+   "task_006"
+  ],
+  "missed": [],
+  "alert": {
+   "rule": "tractor.stalled",
+   "rule_version": 1,
+   "severity": "warning",
+   "alert_id": "2536fd81-d7fd-5a1f-a296-5fa2fa9c86e5",
+   "title_at_capture": "Tractor 3 has made no progress for 2506 seconds while assigned to travel",
+   "detail": "Task task_003, 72 m from the target. The simulator reports it blocked: trailer no room to couple.",
+   "first_farm_min": 887.0,
+   "first_ms": 1798709520985,
+   "occurrences": 1,
+   "state_at_capture": "open",
+   "limits": {
+    "arrived_m": 3.0,
+    "clear": 10,
+    "hold": 0,
+    "progress_m": 1.0,
+    "rejoin": 60,
+    "stalled_s": 45
+   },
+   "evidence": {
+    "blocked": true,
+    "blocked_reason": "trailer_no_room_to_couple",
+    "contact_with": "none",
+    "distance_to_target_m": 72.47,
+    "task": "task_003"
+   }
+  },
+  "until_midnight": {
+   "imported_kwh": 116.9,
+   "from_farm_min": 486.0,
+   "to_farm_min": 1441.0
+  },
+  "at_capture": {
+   "tasks_done": 5,
+   "energy_imported": 203.8,
+   "peak_demand": 10.5,
+   "energy_per_task": 40.76
+  }
+ },
+ "live_repeats": [
+  {
+   "run_id": "814461a3-75a7-4143-9014-6c57c47372e3",
+   "farm_day": "2026-06-01",
+   "farm_start_min": 484.0,
+   "reason": "trailer_no_room_to_couple",
+   "task": "task_003",
+   "pose": [
+    84.0,
+    16.0
+   ],
+   "blocked_ms": 1798718317759,
+   "first_ms": 1798718318263,
+   "first_farm_min": 541.0,
+   "detected_ms": 1798718364287,
+   "detected_farm_min": 587.0,
+   "seconds_from_blocked": 46.53,
+   "seconds_to_detect": 46.0,
+   "seconds_until_shown": 46.56
+  },
+  {
+   "run_id": "931eff05-f063-4bbd-a465-783dae4a25b3",
+   "farm_day": "2026-06-01",
+   "farm_start_min": 484.0,
+   "reason": "trailer_no_room_to_couple",
+   "task": "task_003",
+   "pose": [
+    84.0,
+    16.0
+   ],
+   "blocked_ms": 1798718440161,
+   "first_ms": 1798718440117,
+   "first_farm_min": 541.0,
+   "detected_ms": 1798718486289,
+   "detected_farm_min": 586.0,
+   "seconds_from_blocked": 46.13,
+   "seconds_to_detect": 46.2,
+   "seconds_until_shown": 47.24
+  },
+  {
+   "run_id": "7a59185e-b83b-4f3c-9c0f-a912bce5408c",
+   "farm_day": "2026-06-01",
+   "farm_start_min": 484.0,
+   "reason": "trailer_no_room_to_couple",
+   "task": "task_003",
+   "pose": [
+    84.0,
+    16.0
+   ],
+   "blocked_ms": 1798718563736,
+   "first_ms": 1798718564105,
+   "first_farm_min": 541.0,
+   "detected_ms": 1798718610280,
+   "detected_farm_min": 587.0,
+   "seconds_from_blocked": 46.54,
+   "seconds_to_detect": 46.2,
+   "seconds_until_shown": 46.73
+  },
+  {
+   "run_id": "0bd3fc47-fdf8-4873-be70-55d48318a715",
+   "farm_day": "2026-06-01",
+   "farm_start_min": 484.0,
+   "reason": "trailer_no_room_to_couple",
+   "task": "task_003",
+   "pose": [
+    84.0,
+    16.0
+   ],
+   "blocked_ms": 1798718685244,
+   "first_ms": 1798718685201,
+   "first_farm_min": 540.0,
+   "detected_ms": 1798718731287,
+   "detected_farm_min": 586.0,
+   "seconds_from_blocked": 46.04,
+   "seconds_to_detect": 46.1,
+   "seconds_until_shown": 47.07
+  },
+  {
+   "run_id": "53ab17c9-63f4-4a08-8132-3dc5ac063181",
+   "farm_day": "2026-06-01",
+   "farm_start_min": 485.0,
+   "reason": "trailer_no_room_to_couple",
+   "task": "task_003",
+   "pose": [
+    84.0,
+    16.0
+   ],
+   "blocked_ms": 1798718808904,
+   "first_ms": 1798718809272,
+   "first_farm_min": 541.0,
+   "detected_ms": 1798718855286,
+   "detected_farm_min": 587.0,
+   "seconds_from_blocked": 46.38,
+   "seconds_to_detect": 46.0,
+   "seconds_until_shown": 46.49
+  },
+  {
+   "run_id": "1b0aa239-a889-4210-ab3e-6b456637d563",
+   "farm_day": "2026-06-01",
+   "farm_start_min": 485.0,
+   "reason": "trailer_no_room_to_couple",
+   "task": "task_003",
+   "pose": [
+    84.0,
+    16.0
+   ],
+   "blocked_ms": 1798718932125,
+   "first_ms": 1798718932075,
+   "first_farm_min": 541.0,
+   "detected_ms": 1798718977286,
+   "detected_farm_min": 586.0,
+   "seconds_from_blocked": 45.16,
+   "seconds_to_detect": 45.2,
+   "seconds_until_shown": 45.22
+  }
+ ],
+ "live_repeats_summary": {
+  "n": 6,
+  "seconds_from_blocked": {
+   "min": 45.16,
+   "median": 46.26,
+   "max": 46.54
+  },
+  "clock": "one computer clock for the engine's report, the history and the poll of the API (every 0.25 s)"
+ },
+ "live_closure": {
+  "about": "The sixth repeat was left running until midnight, with the readings over ROS 2 and DDS. Nobody touched it.",
+  "run_id": "1b0aa239-a889-4210-ab3e-6b456637d563",
+  "farm_day": "2026-06-01",
+  "farm_start_min": 485.0,
+  "farm_end_min": 1440.0,
+  "outcome": "partial",
+  "closed_reason": "work_unfinished",
+  "unfinished": {
+   "total": 1,
+   "tasks": [
+    {
+     "task_id": "task_003",
+     "name": "Bin transport · Block B",
+     "state": "assigned",
+     "tractor": "tractor_3",
+     "deadline_min": 800.0,
+     "without_progress_min": 900.0,
+     "blocked_reason": "trailer_no_room_to_couple"
+    }
+   ]
+  },
+  "tasks": {
+   "total": 6,
+   "completed": 5,
+   "missed": 0,
+   "unfinished": 1,
+   "completion_pct": 83.3
+  },
+  "task_events": [
+   [
+    "task.assigned",
+    "task_003"
+   ]
+  ],
+  "tractor_3_minutes": {
+   "working": 0.0,
+   "travelling": 0.0,
+   "charging": 0.0,
+   "waiting": 0.0,
+   "blocked": 899.5,
+   "idle": 55.5
+  },
+  "coverage_pct": 100.0,
+  "imported_kwh": 63.5,
+  "alert": {
+   "alert_id": "de934bb7-e2eb-5b26-bf62-8ef8499d36e7",
+   "rule": "tractor.stalled",
+   "severity": "warning",
+   "state": "resolved",
+   "first_farm": 541.0,
+   "last_farm": 1440.0,
+   "seconds_to_detect": 45.2,
+   "occurrences": 1,
+   "title": "Tractor 3 has made no progress for 15 minutes while assigned to travel",
+   "detail": "Task task_003, 72 m from the target. The simulator reports it blocked: trailer no room to couple."
+  },
+  "next_run": {
+   "run_id": "df57e8ca-3b6d-4525-84c7-5c83bb4e7f52",
+   "farm_day": "2026-06-02",
+   "farm_start_min": 0.0,
+   "start_reason": "carried_over",
+   "continues": "1b0aa239-a889-4210-ab3e-6b456637d563"
+  }
+ },
+ "virtual": {
+  "made_with": "scripts/reproduce_tractor3_stall.py --report",
+  "clearances": {
+   "its own place": {
+    "at": [
+     98.0,
+     26.0
+    ],
+    "headings_with_room": 72,
+    "headings_tried": 72,
+    "best_clearance_m": 12.05,
+    "worst_clearance_m": 8.59,
+    "worst_against": "weather/station"
+   },
+   "charger_1": {
+    "at": [
+     84.0,
+     16.0
+    ],
+    "headings_with_room": 61,
+    "headings_tried": 72,
+    "best_clearance_m": 1.84,
+    "worst_clearance_m": -0.82,
+    "worst_against": "charger_1/cabinet"
+   },
+   "charger_2": {
+    "at": [
+     90.0,
+     16.0
+    ],
+    "headings_with_room": 55,
+    "headings_tried": 72,
+    "best_clearance_m": 1.84,
+    "worst_clearance_m": -0.83,
+    "worst_against": "depot/grid_cabinet"
+   }
+  },
+  "cases": {
+   "recorded": {
+    "case": "recorded",
+    "shows": "The day as it was recorded, with the operator's two charges",
+    "profile": "pilot6_grid",
+    "farm_day": "2026-06-02",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 90.0,
+     "y": 16.0,
+     "distance_m": 12.81,
+     "task_id": "task_003"
+    },
+    "blocked_episodes": [
+     {
+      "farm_min": 484.0,
+      "reason": "trailer_no_room_to_couple",
+      "task": "task_003",
+      "pose": [
+       90.0,
+       16.0
+      ],
+      "heading_deg": 86.1,
+      "distance_to_task_m": 68.82,
+      "clearance_m": -0.81,
+      "against": "charger_2/cabinet",
+      "at_s": 0.0,
+      "lasted_s": 17.0
+     },
+     {
+      "farm_min": 882.0,
+      "reason": "trailer_no_room_to_couple",
+      "task": "task_003",
+      "pose": [
+       84.0,
+       16.0
+      ],
+      "heading_deg": 80.0,
+      "distance_to_task_m": 72.47,
+      "clearance_m": -0.73,
+      "against": "charger_1/cabinet",
+      "at_s": 398.0,
+      "lasted_s": null
+     }
+    ],
+    "alerts": [
+     {
+      "title": "Tractor 3 has made no progress for 9 minutes while assigned to travel",
+      "detail": "Task task_003, 72 m from the target. The simulator reports it blocked: trailer no room to couple.",
+      "resolution": "run_ended",
+      "first_farm_min": 883.0,
+      "detected_farm_min": 929.0,
+      "seconds_to_detect": 46.0,
+      "seconds_from_blocked": 47.0
+     }
+    ],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "events": [
+     [
+      "run.started",
+      null,
+      null,
+      484.0
+     ],
+     [
+      "task.assigned",
+      "task_001",
+      "tractor_1",
+      484.0
+     ],
+     [
+      "task.assigned",
+      "task_002",
+      "tractor_2",
+      484.0
+     ],
+     [
+      "task.assigned",
+      "task_003",
+      "tractor_3",
+      484.0
+     ],
+     [
+      "task.deferred",
+      "task_004",
+      null,
+      484.0
+     ],
+     [
+      "task.deferred",
+      "task_005",
+      null,
+      484.0
+     ],
+     [
+      "task.deferred",
+      "task_006",
+      null,
+      484.0
+     ],
+     [
+      "task.started",
+      "task_001",
+      "tractor_1",
+      507.0
+     ],
+     [
+      "task.started",
+      "task_002",
+      "tractor_2",
+      509.0
+     ],
+     [
+      "task.completed",
+      "task_002",
+      "tractor_2",
+      518.0
+     ],
+     [
+      "task.assigned",
+      "task_004",
+      "tractor_2",
+      518.0
+     ],
+     [
+      "task.completed",
+      "task_001",
+      "tractor_1",
+      519.0
+     ],
+     [
+      "task.assigned",
+      "task_005",
+      "tractor_1",
+      519.0
+     ],
+     [
+      "task.started",
+      "task_004",
+      "tractor_2",
+      539.0
+     ],
+     [
+      "task.started",
+      "task_005",
+      "tractor_1",
+      540.0
+     ],
+     [
+      "task.completed",
+      "task_004",
+      "tractor_2",
+      546.0
+     ],
+     [
+      "task.completed",
+      "task_005",
+      "tractor_1",
+      546.0
+     ],
+     [
+      "task.assigned",
+      "task_006",
+      "tractor_2",
+      546.0
+     ],
+     [
+      "task.started",
+      "task_006",
+      "tractor_2",
+      607.0
+     ],
+     [
+      "task.completed",
+      "task_006",
+      "tractor_2",
+      615.0
+     ],
+     [
+      "run.closed",
+      null,
+      null,
+      1440.0
+     ]
+    ],
+    "closed": {
+     "closed_reason": "work_unfinished",
+     "outcome": "partial",
+     "farm_min": 1440.0,
+     "work_completed_min": null,
+     "unfinished": [
+      {
+       "task_id": "task_003",
+       "name": "Bin transport · Block B",
+       "state": "assigned",
+       "tractor": "tractor_3",
+       "deadline_min": 844.0,
+       "without_progress_min": 956.0,
+       "blocked_reason": "trailer_no_room_to_couple"
+      }
+     ]
+    },
+    "next_run": {
+     "reason": "carried_over",
+     "day": "2026-06-03"
+    },
+    "next_run_continues_it": true,
+    "headline": {
+     "tasks_done": 5,
+     "energy_imported": 116.9,
+     "peak_demand": 10.5
+    }
+   },
+   "shortest": {
+    "case": "shortest",
+    "shows": "Without a charge on the second day: it stands from the first minute",
+    "profile": "pilot6_grid",
+    "farm_day": "2026-06-02",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 90.0,
+     "y": 16.0,
+     "distance_m": 12.81,
+     "task_id": "task_003"
+    },
+    "blocked_episodes": [
+     {
+      "farm_min": 484.0,
+      "reason": "trailer_no_room_to_couple",
+      "task": "task_003",
+      "pose": [
+       90.0,
+       16.0
+      ],
+      "heading_deg": 86.1,
+      "distance_to_task_m": 68.82,
+      "clearance_m": -0.81,
+      "against": "charger_2/cabinet",
+      "at_s": 0.0,
+      "lasted_s": null
+     }
+    ],
+    "alerts": [
+     {
+      "title": "Tractor 3 has made no progress for 15 minutes while assigned to travel",
+      "detail": "Task task_003, 69 m from the target. The simulator reports it blocked: trailer no room to couple.",
+      "resolution": "run_ended",
+      "first_farm_min": 485.0,
+      "detected_farm_min": 531.0,
+      "seconds_to_detect": 46.0,
+      "seconds_from_blocked": 47.0
+     }
+    ],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "closed": {
+     "closed_reason": "work_unfinished",
+     "outcome": "partial",
+     "farm_min": 1440.0,
+     "work_completed_min": null,
+     "unfinished": [
+      {
+       "task_id": "task_003",
+       "name": "Bin transport · Block B",
+       "state": "assigned",
+       "tractor": "tractor_3",
+       "deadline_min": 844.0,
+       "without_progress_min": 956.0,
+       "blocked_reason": "trailer_no_room_to_couple"
+      }
+     ]
+    },
+    "next_run": {
+     "reason": "carried_over",
+     "day": "2026-06-03"
+    },
+    "next_run_continues_it": true,
+    "headline": {
+     "tasks_done": 5,
+     "energy_imported": 63.6,
+     "peak_demand": 5.4
+    }
+   },
+   "first_day": {
+    "case": "first_day",
+    "shows": "Not the next day but the same one again: it stops when the work is due",
+    "profile": "pilot6_grid",
+    "farm_day": "2026-06-01",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 90.0,
+     "y": 16.0,
+     "distance_m": 12.81,
+     "task_id": null
+    },
+    "blocked_episodes": [
+     {
+      "farm_min": 540.0,
+      "reason": "trailer_no_room_to_couple",
+      "task": "task_003",
+      "pose": [
+       90.0,
+       16.0
+      ],
+      "heading_deg": 86.1,
+      "distance_to_task_m": 68.82,
+      "clearance_m": -0.81,
+      "against": "charger_2/cabinet",
+      "at_s": 0.0,
+      "lasted_s": null
+     }
+    ],
+    "alerts": [
+     {
+      "title": "Tractor 3 has made no progress for 14 minutes while assigned to travel",
+      "detail": "Task task_003, 69 m from the target. The simulator reports it blocked: trailer no room to couple.",
+      "resolution": "run_ended",
+      "first_farm_min": 540.0,
+      "detected_farm_min": 586.0,
+      "seconds_to_detect": 46.0,
+      "seconds_from_blocked": 46.0
+     }
+    ],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "closed": {
+     "closed_reason": "work_unfinished",
+     "outcome": "partial",
+     "farm_min": 1440.0,
+     "work_completed_min": null,
+     "unfinished": [
+      {
+       "task_id": "task_003",
+       "name": "Bin transport · Block B",
+       "state": "assigned",
+       "tractor": "tractor_3",
+       "deadline_min": 800.0,
+       "without_progress_min": 900.0,
+       "blocked_reason": "trailer_no_room_to_couple"
+      }
+     ]
+    },
+    "next_run": {
+     "reason": "carried_over",
+     "day": "2026-06-02"
+    },
+    "next_run_continues_it": true,
+    "headline": {
+     "tasks_done": 5,
+     "energy_imported": 63.7,
+     "peak_demand": 5.4
+    }
+   },
+   "one_day": {
+    "case": "one_day",
+    "shows": "One day, no restart: it charged, and then was given the trailer task",
+    "profile": "pilot6_grid",
+    "farm_day": "2026-06-01",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 98.0,
+     "y": 26.0,
+     "distance_m": 0.0,
+     "task_id": null
+    },
+    "blocked_episodes": [
+     {
+      "farm_min": 540.0,
+      "reason": "trailer_no_room_to_couple",
+      "task": "task_003",
+      "pose": [
+       84.0,
+       16.0
+      ],
+      "heading_deg": 80.0,
+      "distance_to_task_m": 72.47,
+      "clearance_m": -0.73,
+      "against": "charger_1/cabinet",
+      "at_s": 0.0,
+      "lasted_s": null
+     }
+    ],
+    "alerts": [
+     {
+      "title": "Tractor 3 has made no progress for 14 minutes while assigned to travel",
+      "detail": "Task task_003, 72 m from the target. The simulator reports it blocked: trailer no room to couple.",
+      "resolution": "run_ended",
+      "first_farm_min": 540.0,
+      "detected_farm_min": 586.0,
+      "seconds_to_detect": 46.0,
+      "seconds_from_blocked": 46.0
+     }
+    ],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "closed": {
+     "closed_reason": "work_unfinished",
+     "outcome": "partial",
+     "farm_min": 1440.0,
+     "work_completed_min": null,
+     "unfinished": [
+      {
+       "task_id": "task_003",
+       "name": "Bin transport · Block B",
+       "state": "assigned",
+       "tractor": "tractor_3",
+       "deadline_min": 800.0,
+       "without_progress_min": 900.0,
+       "blocked_reason": "trailer_no_room_to_couple"
+      }
+     ]
+    },
+    "next_run": {
+     "reason": "carried_over",
+     "day": "2026-06-02"
+    },
+    "next_run_continues_it": true,
+    "headline": {
+     "tasks_done": 5,
+     "energy_imported": 66.6,
+     "peak_demand": 10.5
+    }
+   },
+   "other_farm": {
+    "case": "other_farm",
+    "shows": "Another farm (agrivoltaics), one day: two tractors charge in the morning",
+    "profile": "pilot6_agrivoltaics",
+    "farm_day": "2026-06-01",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 98.0,
+     "y": 26.0,
+     "distance_m": 0.0,
+     "task_id": null
+    },
+    "blocked_episodes": [
+     {
+      "farm_min": 835.0,
+      "reason": "trailer_no_room_to_couple",
+      "task": "task_003",
+      "pose": [
+       90.0,
+       16.0
+      ],
+      "heading_deg": 86.1,
+      "distance_to_task_m": 68.82,
+      "clearance_m": -0.81,
+      "against": "charger_2/cabinet",
+      "at_s": 0.0,
+      "lasted_s": null
+     }
+    ],
+    "alerts": [
+     {
+      "title": "Tractor 3 has made no progress for 10 minutes while assigned to travel",
+      "detail": "Task task_003, 69 m from the target. The simulator reports it blocked: trailer no room to couple.",
+      "resolution": "run_ended",
+      "first_farm_min": 836.0,
+      "detected_farm_min": 882.0,
+      "seconds_to_detect": 46.0,
+      "seconds_from_blocked": 47.0
+     }
+    ],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "closed": {
+     "closed_reason": "work_unfinished",
+     "outcome": "partial",
+     "farm_min": 1440.0,
+     "work_completed_min": null,
+     "unfinished": [
+      {
+       "task_id": "task_003",
+       "name": "Bin transport · Block B",
+       "state": "assigned",
+       "tractor": "tractor_3",
+       "deadline_min": 800.0,
+       "without_progress_min": 871.0,
+       "blocked_reason": "trailer_no_room_to_couple"
+      }
+     ]
+    },
+    "next_run": {
+     "reason": "carried_over",
+     "day": "2026-06-02"
+    },
+    "next_run_continues_it": true,
+    "headline": {
+     "tasks_done": 5,
+     "energy_imported": 51.9,
+     "peak_demand": 10.5
+    }
+   },
+   "not_charged": {
+    "case": "not_charged",
+    "shows": "Tractor 3 did not charge the day before",
+    "profile": "pilot6_grid",
+    "farm_day": "2026-06-01",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 98.0,
+     "y": 26.0,
+     "distance_m": 0.0,
+     "task_id": null
+    },
+    "blocked_episodes": [],
+    "alerts": [],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_003",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "closed": {
+     "closed_reason": "next_day",
+     "outcome": "complete",
+     "farm_min": 1439.0,
+     "work_completed_min": 647.0,
+     "unfinished": []
+    },
+    "next_run": {
+     "reason": "midnight",
+     "day": "2026-06-02"
+    },
+    "next_run_continues_it": false,
+    "headline": {
+     "tasks_done": 6,
+     "energy_imported": 63.6,
+     "peak_demand": 5.4
+    }
+   },
+   "devices_first": {
+    "case": "devices_first",
+    "shows": "The devices were reset before the engine started",
+    "profile": "pilot6_grid",
+    "farm_day": "2026-06-02",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 97.98,
+     "y": 26.07,
+     "distance_m": 0.07,
+     "task_id": "task_003"
+    },
+    "blocked_episodes": [],
+    "alerts": [],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_003",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "closed": {
+     "closed_reason": "next_day",
+     "outcome": "complete",
+     "farm_min": 1439.0,
+     "work_completed_min": 591.0,
+     "unfinished": []
+    },
+    "next_run": {
+     "reason": "midnight",
+     "day": "2026-06-03"
+    },
+    "next_run_continues_it": false,
+    "headline": {
+     "tasks_done": 6,
+     "energy_imported": 63.6,
+     "peak_demand": 5.4
+    }
+   },
+   "no_trailer": {
+    "case": "no_trailer",
+    "shows": "The same task without its trailer",
+    "profile": "pilot6_grid",
+    "farm_day": "2026-06-02",
+    "farm_start_min": 484.0,
+    "tractor_3_at_start": {
+     "x": 90.01,
+     "y": 16.13,
+     "distance_m": 12.94,
+     "task_id": "task_003"
+    },
+    "blocked_episodes": [],
+    "alerts": [],
+    "tasks_total": 6,
+    "completed": [
+     "task_001",
+     "task_002",
+     "task_003",
+     "task_004",
+     "task_005",
+     "task_006"
+    ],
+    "missed": [],
+    "closed": {
+     "closed_reason": "next_day",
+     "outcome": "complete",
+     "farm_min": 1439.0,
+     "work_completed_min": 559.0,
+     "unfinished": []
+    },
+    "next_run": {
+     "reason": "midnight",
+     "day": "2026-06-03"
+    },
+    "next_run_continues_it": false,
+    "headline": {
+     "tasks_done": 6,
+     "energy_imported": 63.6,
+     "peak_demand": 5.4
+    }
+   }
+  },
+  "delays": {
+   "rows": [
+    {
+     "mirror_s": 1.0,
+     "limit_s": 45,
+     "n": 5,
+     "min_s": 45.0,
+     "mean_s": 45.4,
+     "max_s": 45.8
+    },
+    {
+     "mirror_s": 2.0,
+     "limit_s": 15,
+     "n": 3,
+     "min_s": 16.33,
+     "mean_s": 17.0,
+     "max_s": 17.67
+    },
+    {
+     "mirror_s": 2.0,
+     "limit_s": 30,
+     "n": 3,
+     "min_s": 30.33,
+     "mean_s": 31.0,
+     "max_s": 31.67
+    },
+    {
+     "mirror_s": 2.0,
+     "limit_s": 45,
+     "n": 10,
+     "min_s": 46.0,
+     "mean_s": 46.9,
+     "max_s": 47.8
+    },
+    {
+     "mirror_s": 2.0,
+     "limit_s": 60,
+     "n": 3,
+     "min_s": 60.33,
+     "mean_s": 61.0,
+     "max_s": 61.67
+    },
+    {
+     "mirror_s": 2.0,
+     "limit_s": 90,
+     "n": 3,
+     "min_s": 90.33,
+     "mean_s": 91.0,
+     "max_s": 91.67
+    }
+   ]
+  }
+ }
+}

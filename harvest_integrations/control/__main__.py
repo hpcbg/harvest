@@ -8,6 +8,8 @@
     restart    stop, then start
     pid        print the managed simulator's pid (nothing when it is not running)
     quit       stop the controller itself (not the simulator)
+    ros <auto|on|off>   switch HARVEST's ROS 2 node; auto = on, unless that would
+                   first have to download its image
     mujoco-check   say which Python would run the MuJoCo CPU engine, what was
                    checked and how to repair it (local diagnostic; exit 0 = usable;
                    --local does not ask the running controller)
@@ -30,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import client, controller, mujoco_setup
+from . import ros as ros_services
 from .engines import EngineRegistry
 from .manager import REASONS, SimulatorManager, default_control_dir, default_run_dir
 
@@ -60,23 +63,11 @@ def build_manager() -> SimulatorManager:
             # A new farm day: the device simulator holds the farm clock, the
             # batteries and the energy model, so it is recreated -- with the
             # chosen farm profile (HARVEST_FARM_PROFILE, set by the manager) --
-            # together with the engine that acts on it.  Only Isaac Sim needs
-            # the ROS 2 bridge; the CPU engines never start it.
-            commands = [["docker", "compose", "--profile", "devices", "up", "-d",
-                         "--force-recreate", "--no-deps", "farm-sim"]]
-            if engine != "isaac":
-                # A CPU engine: the ROS 2 bridge of an earlier Isaac Sim session
-                # is not part of this path, so it is stopped (a no-op when it is
-                # not running or was never created).
-                commands.append(["docker", "compose", "--profile", "isaac", "stop",
-                                 "-t", "2", "ros2-bridge-isaac"])
-            if engine == "isaac":
-                # Recreated too: the bridge derives the scene once, from the
-                # farm profile of THIS session -- one left over from an earlier
-                # session would describe the wrong farm.
-                commands.append(["docker", "compose", "--profile", "isaac", "up", "-d",
-                                 "--force-recreate", "--no-deps", "ros2-bridge-isaac"])
-            return commands
+            # together with the engine that acts on it.  Only Isaac Sim needs a
+            # ROS 2 bridge of its own; the CPU engines never start it (ros.py).
+            return [["docker", "compose", "--profile", "devices", "up", "-d",
+                     "--force-recreate", "--no-deps", "farm-sim"],
+                    *ros_services.RosTelemetry.plan(engine)]
     profile = os.environ.get("HARVEST_FARM_PROFILE", "").strip()
     if profile not in KNOWN_PROFILES:
         profile = "default"
@@ -88,8 +79,11 @@ def build_manager() -> SimulatorManager:
         repo, env=env,
         mujoco_setup_state=lambda: mujoco_setup.read_state(default_run_dir(), repo),
         dashboard_url=f"http://{host}:{os.environ.get('HARVEST_PORT', '8765')}")
-    return SimulatorManager(repo, launch_env=env, engines=engines, prepare_plan=plan,
-                            default_profile=profile, known_profiles=KNOWN_PROFILES)
+    manager = SimulatorManager(repo, launch_env=env, engines=engines, prepare_plan=plan,
+                               default_profile=profile, known_profiles=KNOWN_PROFILES)
+    if plan is not None:
+        manager.ros = ros_services.RosTelemetry(repo, manager.run_dir, env, manager.isaac_active)
+    return manager
 
 
 def _via_controller(operation: str, args: Optional[Dict[str, Any]] = None,
@@ -140,11 +134,32 @@ def _start(restart: bool, engine: Optional[str] = "isaac") -> int:
     return 0
 
 
+def _ros(wish: str) -> int:
+    """What the launcher asks for: on, off, or on if that needs no download.
+    Prints one short line for its summary."""
+    if wish not in ("auto", "on", "off"):
+        print(f"HARVEST_ROS must be auto, on or off, not {wish!r}", file=sys.stderr)
+        return 2
+    if wish == "auto" and not ros_services.image_present(dict(os.environ)):
+        print("off - Diagnostics, Enable ROS 2 (1.5 GB once)")
+        return 0
+    enabled = wish != "off"
+    reply = _via_controller("ros", {"enabled": enabled})
+    if not reply or not reply.get("accepted"):
+        print("off - " + ("no controller" if not reply else "not available in this mode"))
+        return 0 if not enabled else 1
+    print("starting - see the Diagnostics tab" if enabled else "off - Diagnostics, Enable ROS 2")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     command = argv[0] if argv else "status"
     if command == "serve":
-        return controller.serve(build_manager())
+        manager = build_manager()
+        if manager.ros is not None and manager.ros.wanted:
+            manager.ros.converge()                  # a controller that was restarted
+        return controller.serve(manager)
     if command == "ping":
         return 0 if _via_controller("ping", timeout=1.0) else 1
     if command == "status":
@@ -164,6 +179,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("The simulation stopped." if reply.get("stopped")
               else "No simulation was running (nothing HARVEST started).")
         return 0
+    if command == "ros":
+        return _ros(argv[1] if len(argv) > 1 else "auto")
     if command == "mujoco-check":
         from . import mujoco_env
         code, text = mujoco_env.describe(Path(__file__).resolve().parents[2])

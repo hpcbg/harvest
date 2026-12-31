@@ -66,6 +66,29 @@ def fleet_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return (cfg.get("integrations") or {}).get("fleet") or {}
 
 
+#: Hosts of the bundled farm-device simulator (the Compose service, or the same
+#: program on this computer).  Devices anywhere else are taken to be real ones.
+_SIMULATED_DEVICE_HOSTS = ("farm-sim", "127.0.0.1", "localhost", "::1")
+
+
+def source_kind(cfg: Dict[str, Any]) -> str:
+    """What the live fleet readings ARE: ``simulation`` or ``field_devices``.
+
+    Speaking Modbus and OPC-UA does not make a reading real: the default stack
+    speaks both to a simulator.  A site whose real gateway is on this computer
+    says so with ``integrations.fleet.source_kind: field_devices``.
+    """
+    settings = fleet_settings(cfg)
+    explicit = str(settings.get("source_kind") or "").strip().lower()
+    if explicit in ("simulation", "field_devices"):
+        return explicit
+    backend = os.environ.get("HARVEST_FLEET_BACKEND", str(settings.get("backend", "sim"))).lower()
+    if backend != "devices":
+        return "simulation"
+    host = os.environ.get("HARVEST_MODBUS_HOST", str(settings.get("modbus_host", "127.0.0.1")))
+    return "simulation" if host in _SIMULATED_DEVICE_HOSTS else "field_devices"
+
+
 # --------------------------------------------------------------------------- #
 #  Endpoint derivation
 # --------------------------------------------------------------------------- #
@@ -189,6 +212,12 @@ class FleetRuntime:
     def snapshot(self) -> FleetSnapshot:
         with self._lock:
             snap = self.fleet.snapshot()
+        if snap.observed is None:
+            # An in-process backend computes its state when asked: now is when.
+            now = round(time.time(), 3)
+            snap.observed = {dev: {"ts": now, "reachable": True} for dev in (
+                ["grid"] + [t.id for t in snap.tractors] + [c.id for c in snap.chargers]
+                + [l.id for l in snap.loads])}
         return self._merge_telemetry(snap)
 
     def submit(self, commands: List[Command]) -> List[CommandAck]:
@@ -219,10 +248,16 @@ class FleetRuntime:
         if not real:
             return snap
         by_id = {t.id: t for t in real}
+        # A real (or replayed) tractor is marked as such, so nothing downstream
+        # can count it as part of the simulated farm day.
+        observed = dict(snap.observed or {})
+        for t in real:
+            observed[t.id] = {**observed.get(t.id, {}), "source": self.telemetry.source_kind(),
+                              "reachable": bool(t.available)}
         merged = [by_id.pop(t.id, t) for t in snap.tractors]
         merged.extend(by_id.values())
         return FleetSnapshot(grid=snap.grid, tractors=merged,
-                             chargers=snap.chargers, loads=snap.loads)
+                             chargers=snap.chargers, loads=snap.loads, observed=observed)
 
     def telemetry_document(self) -> Dict[str, Any]:
         """``GET /api/telemetry`` -- honest even when nothing is configured."""

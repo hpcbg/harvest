@@ -749,6 +749,7 @@ class MujocoAdapter(SimulatorAdapter):
             ent = self.kin.entities[tid]
             row["blocked"] = bool(st["blocked"] or ent.blocked)
             row["blocked_reason"] = ent.blocked_reason or st.get("blocked_reason")
+            row["contact_with"] = st.get("contact")
             row["contact"] = st["contact"]
             if row["blocked"]:
                 row["at_task"] = False                      # a blocked tractor has not arrived

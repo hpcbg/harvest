@@ -1,0 +1,995 @@
+{
+ "schema": "harvest-dds-validation/1",
+ "at": "2026-12-31T16:02:12+00:00",
+ "passed": true,
+ "images": {
+  "fiware/orion-ld:1.13.0-PRE-1835": "fiware/orion-ld@sha256:947f2ed731910ed46e52de9d85fd767b20cc60de8cfe5818a5e69f14423119ab",
+  "eprosima/vulcanexus:jazzy-desktop": "eprosima/vulcanexus@sha256:f81742b65a07217f2e6dd70963fcae4f82f3526585ec3b89969a4d8640ee63d9",
+  "harvest-p4a:ros2": "sha256:57a91a38f6cee48ec4925e0520d0d5bccd225446aa40278e0e2db5310e48335c",
+  "mongo:7.0": "mongo@sha256:8ecb514b00bdcc0bde67ef4e6c330385377a9dc68e24ee94e28c07c891647348"
+ },
+ "broker": {
+  "orionld version": "post-v1.12.0",
+  "orion version": "1.15.0-next"
+ },
+ "broker_command": "[\"-dbhost\",\"mongodb\",\"-wip\",\"dds\",\"-mongocOnly\",\"-logLevel\",\"ERR\",\"-disableFileLog\"]",
+ "network": "a private Docker bridge network, UDP only; no host network, no host IPC, no privileges",
+ "docker": "29.9.2",
+ "revision": "fd8a4b4 with local changes",
+ "parts": {
+  "stack": {
+   "checks": [
+    {
+     "what": "The test stack starts",
+     "ok": true,
+     "detail": "project harvest-ddstest-58423de3"
+    }
+   ],
+   "facts": {},
+   "took_s": 12.1,
+   "domain": 84
+  },
+  "types": {
+   "checks": [
+    {
+     "what": "Before any message, the mapped attribute exists and says so",
+     "ok": true,
+     "detail": "uninitialized"
+    },
+    {
+     "what": "An attribute that merely exists is not reported as data",
+     "ok": true,
+     "detail": "no_sample"
+    },
+    {
+     "what": "A publisher without type information is found and matched",
+     "ok": true,
+     "detail": "1 matched"
+    },
+    {
+     "what": "Its message never becomes a value",
+     "ok": true,
+     "detail": "uninitialized"
+    },
+    {
+     "what": "Diagnostics names the missing type information, not a healthy link",
+     "ok": true,
+     "detail": "no_type_information"
+    }
+   ],
+   "facts": {
+    "broker_attribute": {
+     "type": "Property",
+     "value": "uninitialized",
+     "ddsTypeName": {
+      "type": "Property",
+      "value": "std_msgs::msg::dds_::Float32_"
+     }
+    }
+   },
+   "took_s": 3.0,
+   "domain": 60
+  },
+  "native": {
+   "checks": [
+    {
+     "what": "HARVEST's HTTP mirror is stopped, and no ROS 2 node of HARVEST runs",
+     "ok": true,
+     "detail": "running: farm-sim, harvest, history, mongodb, orion"
+    },
+    {
+     "what": "The broker loaded a mapping",
+     "ok": true,
+     "detail": "21 topics"
+    },
+    {
+     "what": "Seven values published on ROS 2 were read from Orion-LD, in order, zeros included",
+     "ok": true,
+     "detail": [
+      3.5,
+      0,
+      7.25,
+      7.25,
+      12,
+      0,
+      0.1
+     ]
+    },
+    {
+     "what": "They are in the history as a recording of their own, not mixed into a farm day",
+     "ok": true,
+     "detail": [
+      "3.5",
+      "0.0",
+      "7.25",
+      "7.25",
+      "12.0",
+      "0.0",
+      "0.1"
+     ]
+    },
+    {
+     "what": "Text too: tariff 'valle'",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "Text too: tariff 'punta'",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "No HTTP writer touched the mirror's own entity meanwhile",
+     "ok": true,
+     "detail": [
+      "2026-12-31T16:00:36.114Z"
+     ]
+    },
+    {
+     "what": "The same values, sent as numbered observations, are in the history",
+     "ok": true,
+     "detail": [
+      "3.5",
+      "0.0",
+      "7.25",
+      "7.25",
+      "12.0",
+      "0.0",
+      "0.1"
+     ]
+    },
+    {
+     "what": "Each with where it came from: DDS, this publisher, its number",
+     "ok": true,
+     "detail": "dds, be304c2b..., 1 to 7"
+    },
+    {
+     "what": "The chart's own request returns them, unchanged, and says how they came",
+     "ok": true,
+     "detail": "[3.5, 0.0, 7.25, 7.25, 12.0, 0.0, 0.1], {'dds': 7}"
+    },
+    {
+     "what": "Diagnostics follows it to the end: recorded",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "Analytics names the way these data came: dds",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "facts": {
+    "mapping": {
+     "rt/harvest/grid/draw_kw": {
+      "entityType": "RosGridTelemetry",
+      "entityId": "urn:ngsi-ld:RosGridTelemetry:main",
+      "attribute": "drawKw"
+     },
+     "rt/harvest/grid/pv_kw": {
+      "entityType": "RosGridTelemetry",
+      "entityId": "urn:ngsi-ld:RosGridTelemetry:main",
+      "attribute": "pvKw"
+     },
+     "rt/harvest/grid/price_eur_per_kwh": {
+      "entityType": "RosGridTelemetry",
+      "entityId": "urn:ngsi-ld:RosGridTelemetry:main",
+      "attribute": "priceEurPerKwh"
+     },
+     "rt/harvest/grid/tariff": {
+      "entityType": "RosGridTelemetry",
+      "entityId": "urn:ngsi-ld:RosGridTelemetry:main",
+      "attribute": "tariff"
+     },
+     "rt/harvest/grid/observation": {
+      "entityType": "RosGridTelemetry",
+      "entityId": "urn:ngsi-ld:RosGridTelemetry:main",
+      "attribute": "observation"
+     },
+     "rt/harvest/tractors/tractor_1/soc_pct": {
+      "entityType": "RosTractorTelemetry",
+      "entityId": "urn:ngsi-ld:RosTractorTelemetry:tractor_1",
+      "attribute": "socPct"
+     },
+     "rt/harvest/tractors/tractor_2/soc_pct": {
+      "entityType": "RosTractorTelemetry",
+      "entityId": "urn:ngsi-ld:RosTractorTelemetry:tractor_2",
+      "attribute": "socPct"
+     },
+     "rt/harvest/tractors/tractor_3/soc_pct": {
+      "entityType": "RosTractorTelemetry",
+      "entityId": "urn:ngsi-ld:RosTractorTelemetry:tractor_3",
+      "attribute": "socPct"
+     },
+     "rt/harvest/tractors/tractor_1/observation": {
+      "entityType": "RosTractorTelemetry",
+      "entityId": "urn:ngsi-ld:RosTractorTelemetry:tractor_1",
+      "attribute": "observation"
+     },
+     "rt/harvest/tractors/tractor_2/observation": {
+      "entityType": "RosTractorTelemetry",
+      "entityId": "urn:ngsi-ld:RosTractorTelemetry:tractor_2",
+      "attribute": "observation"
+     },
+     "rt/harvest/tractors/tractor_3/observation": {
+      "entityType": "RosTractorTelemetry",
+      "entityId": "urn:ngsi-ld:RosTractorTelemetry:tractor_3",
+      "attribute": "observation"
+     },
+     "rt/harvest/tractors/tractor_1/sensors": {
+      "entityType": "RosSensorSet",
+      "entityId": "urn:ngsi-ld:RosSensorSet:tractor_1",
+      "attribute": "sensors"
+     },
+     "rt/harvest/tractors/tractor_2/sensors": {
+      "entityType": "RosSensorSet",
+      "entityId": "urn:ngsi-ld:RosSensorSet:tractor_2",
+      "attribute": "sensors"
+     },
+     "rt/harvest/tractors/tractor_3/sensors": {
+      "entityType": "RosSensorSet",
+      "entityId": "urn:ngsi-ld:RosSensorSet:tractor_3",
+      "attribute": "sensors"
+     },
+     "rt/harvest/chargers/charger_1/observation": {
+      "entityType": "RosChargerTelemetry",
+      "entityId": "urn:ngsi-ld:RosChargerTelemetry:charger_1",
+      "attribute": "observation"
+     },
+     "rt/harvest/chargers/charger_2/observation": {
+      "entityType": "RosChargerTelemetry",
+      "entityId": "urn:ngsi-ld:RosChargerTelemetry:charger_2",
+      "attribute": "observation"
+     },
+     "rt/harvest/farm/observation": {
+      "entityType": "RosFarmTelemetry",
+      "entityId": "urn:ngsi-ld:RosFarmTelemetry:main",
+      "attribute": "observation"
+     },
+     "rt/harvest/farm/run": {
+      "entityType": "RosFarmRun",
+      "entityId": "urn:ngsi-ld:RosFarmRun:main",
+      "attribute": "run"
+     },
+     "rt/harvest/farm/event": {
+      "entityType": "RosFarmEvents",
+      "entityId": "urn:ngsi-ld:RosFarmEvents:main",
+      "attribute": "event"
+     },
+     "rt/harvest/sandbox/command": {
+      "entityType": "RosSandboxCommand",
+      "entityId": "urn:ngsi-ld:RosSandboxCommand:main",
+      "attribute": "command"
+     },
+     "rt/harvest/sandbox/ack": {
+      "entityType": "RosSandboxAck",
+      "entityId": "urn:ngsi-ld:RosSandboxAck:main",
+      "attribute": "ack"
+     }
+    },
+    "publisher": {
+     "ready": true,
+     "domain": "64",
+     "rmw": "rmw_fastrtps_cpp"
+    },
+    "broker_json": {
+     "drawKw": {
+      "type": "Property",
+      "value": {
+       "data": 0.100000001
+      },
+      "instanceHandleId": {
+       "type": "Property",
+       "value": "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0"
+      },
+      "participantId": {
+       "type": "Property",
+       "value": "01.0f.3c.8f.01.00.e9.55.00.00.00.00"
+      },
+      "ddsDataType": {
+       "type": "Property",
+       "value": "std_msgs::msg::dds_::Float32_"
+      },
+      "publishedAt": {
+       "type": "Property",
+       "value": 1971136908
+      }
+     }
+    },
+    "known_values": [
+     3.5,
+     0.0,
+     7.25,
+     7.25,
+     12.0,
+     0.0,
+     0.1
+    ]
+   },
+   "took_s": 7.7,
+   "domain": 64
+  },
+  "faults": {
+   "checks": [
+    {
+     "what": "A message delivered three times is stored once",
+     "ok": true,
+     "detail": {
+      "received": 4,
+      "duplicates": 2,
+      "missing": 0
+     }
+    },
+    {
+     "what": "The publisher is stopped, the broker is up: reported as stale",
+     "ok": true,
+     "detail": "after 13 s: Messages arrived over DDS before and do not arrive now."
+    },
+    {
+     "what": "The broker still holds the last value",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "The history got nothing new from it",
+     "ok": true,
+     "detail": "4 readings"
+    },
+    {
+     "what": "A publisher in the wrong domain reaches nobody, and nothing calls it healthy",
+     "ok": true,
+     "detail": "0 matched, stale"
+    },
+    {
+     "what": "It comes back: recorded again, without a restart of anything else",
+     "ok": true,
+     "detail": "1.7 s after its first message"
+    },
+    {
+     "what": "The broker survives a message of 70 kB and stores a remark in its place",
+     "ok": true,
+     "detail": "too big string"
+    },
+    {
+     "what": "The loss is reported, with its reason",
+     "ok": true,
+     "detail": "A message was longer than the broker takes (about 65500 characters). It kept nothing of it."
+    },
+    {
+     "what": "And the next message arrives as usual",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "The broker asks for the QoS of the first publisher on a topic: a weaker one is not heard",
+     "ok": true,
+     "detail": "best effort after reliable: 0 matched"
+    },
+    {
+     "what": "HARVEST's own publisher withholds a reading that is too large, under a number of its own: nothing is missing, one is named as withheld, the others are stored",
+     "ok": true,
+     "detail": "{'received': 3, 'missing': 0, 'withheld': 1}, stored ['working', 'idle']"
+    },
+    {
+     "what": "The history says of which tractor, how large and why",
+     "ok": true,
+     "detail": "The publisher held back 20151 bytes; the broker takes 16384."
+    }
+   ],
+   "facts": {
+    "stale_after_s": 13.3
+   },
+   "took_s": 31.8,
+   "domain": 68
+  },
+  "outage": {
+   "checks": [
+    {
+     "what": "Broker away, publisher keeps enough: every message is either stored or named as lost, none twice",
+     "ok": true,
+     "detail": "120 sent, 120 stored, 0 missing, 33 redelivered, away 3.1 s"
+    },
+    {
+     "what": "Nothing was lost: Fast DDS delivered what was sent meanwhile",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "Broker away for longer than the publisher keeps: every message is either stored or named as lost, none twice",
+     "ok": true,
+     "detail": "120 sent, 81 stored, 39 missing, 1 redelivered, away 4.7 s"
+    },
+    {
+     "what": "What it no longer had is lost, and the history says which numbers",
+     "ok": true,
+     "detail": "39 messages never arrived (number 33 to 71)."
+    },
+    {
+     "what": "Collector away: every message is either stored or named as lost, none twice",
+     "ok": true,
+     "detail": "120 sent, 75 stored, 45 missing, 0 redelivered, away 4.6 s"
+    },
+    {
+     "what": "The broker keeps only the newest value for a collector that is away: reported",
+     "ok": true,
+     "detail": "45 messages never arrived (number 34 to 78)."
+    },
+    {
+     "what": "Collector hangs: every message is either stored or named as lost, none twice",
+     "ok": true,
+     "detail": "120 sent, 120 stored, 0 missing, 0 redelivered, away 8.1 s"
+    },
+    {
+     "what": "One subscriber that hangs holds up everything the broker takes in over DDS, also what nobody has subscribed to, while the broker goes on answering HTTP",
+     "ok": true,
+     "detail": "number 36, two seconds later 36; 20 were sent"
+    },
+    {
+     "what": "For eight seconds that costs nothing: it is all delivered afterwards",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "facts": {
+    "Broker away, publisher keeps enough": {
+     "what": "Broker away, publisher keeps enough",
+     "sent": 120,
+     "rate_hz": 10.0,
+     "kept_by_publisher": 120,
+     "away_s": 3.1,
+     "stored": 120,
+     "missing": 0,
+     "redelivered": 33,
+     "gaps": []
+    },
+    "Broker away for longer than the publisher keeps": {
+     "what": "Broker away for longer than the publisher keeps",
+     "sent": 120,
+     "rate_hz": 10.0,
+     "kept_by_publisher": 10,
+     "away_s": 4.7,
+     "stored": 81,
+     "missing": 39,
+     "redelivered": 1,
+     "gaps": [
+      "39 messages never arrived (number 33 to 71)."
+     ]
+    },
+    "Collector away": {
+     "what": "Collector away",
+     "sent": 120,
+     "rate_hz": 10.0,
+     "kept_by_publisher": 120,
+     "away_s": 4.6,
+     "stored": 75,
+     "missing": 45,
+     "redelivered": 0,
+     "gaps": [
+      "45 messages never arrived (number 34 to 78)."
+     ]
+    },
+    "Collector hangs": {
+     "what": "Collector hangs",
+     "sent": 120,
+     "rate_hz": 10.0,
+     "kept_by_publisher": 120,
+     "away_s": 8.1,
+     "stored": 120,
+     "missing": 0,
+     "redelivered": 0,
+     "gaps": []
+    }
+   },
+   "took_s": 55.6,
+   "domain": 72
+  },
+  "command": {
+   "checks": [
+    {
+     "what": "A node with nothing but a lamp to switch hears the broker, and is heard",
+     "ok": true,
+     "detail": "after 2.8 s"
+    },
+    {
+     "what": "Written into the broker, carried out on ROS 2, answered under its id",
+     "ok": true,
+     "detail": "executed, 6.6 ms"
+    },
+    {
+     "what": "ROS 2 received exactly one message for it",
+     "ok": true,
+     "detail": 1
+    },
+    {
+     "what": "The answer is an attribute of the broker, on an entity of its own",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "The same command delivered three times more is not carried out again",
+     "ok": true,
+     "detail": "switched 1 time"
+    },
+    {
+     "what": "Nor when it is signed anew under the same id: the id decides, not the time",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "The same id with another action is refused",
+     "ok": true,
+     "detail": "id_used_before"
+    },
+    {
+     "what": "A command without a valid signature is refused",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "An old command is refused",
+     "ok": true,
+     "detail": "expired"
+    },
+    {
+     "what": "After a restart of the broker nothing is carried out again",
+     "ok": true,
+     "detail": "0 deliveries, switched 1 time"
+    },
+    {
+     "what": "A command written while its receiver is away is not delivered to it later",
+     "ok": true,
+     "detail": "published once, never answered"
+    },
+    {
+     "what": "Its sender repeats it under the same id: refused as it was, for it is older than the receiver; carried out once when signed anew",
+     "ok": true,
+     "detail": "issued_before_start, then executed"
+    },
+    {
+     "what": "The farm's own command entity was never used",
+     "ok": true,
+     "detail": "no command"
+    }
+   ],
+   "facts": {
+    "answer": {
+     "schema": "harvest-sandbox-ack/1",
+     "command_id": "bbf59263-ec65-4491-b48a-fc3ed9b403c1",
+     "result": "executed",
+     "lamp": "on",
+     "lamp_switched": 1,
+     "answered_at": 1798732839.761,
+     "deliveries": 1,
+     "executed_at": 1798732839.761,
+     "ms": 6.6
+    },
+    "path_open_after_s": 2.8
+   },
+   "took_s": 10.9,
+   "domain": 76
+  },
+  "harvest": {
+   "checks": [
+    {
+     "what": "HARVEST's own node takes the place of the test program",
+     "ok": true,
+     "detail": "recorded 5 s after its start"
+    },
+    {
+     "what": "A farm day without the mirror is in the history, told over DDS alone",
+     "ok": true,
+     "detail": "dds"
+    },
+    {
+     "what": "The broker holds what the farm's meter says, although another program was first on that topic",
+     "ok": true,
+     "detail": "broker 5.40 kW, meter 5.40 kW"
+    },
+    {
+     "what": "Every mapped topic has exactly one publisher",
+     "ok": true,
+     "detail": "16 topics, harvest_fleet_bridge"
+    },
+    {
+     "what": "With the mirror running too, no reading of the day is taken from it",
+     "ok": true,
+     "detail": "1792 readings"
+    },
+    {
+     "what": "And none is there twice",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "No message was lost",
+     "ok": true,
+     "detail": {
+      "received": 245,
+      "duplicates": 0,
+      "missing": 0
+     }
+    },
+    {
+     "what": "The mirror's entity names the one DDS writes",
+     "ok": true,
+     "detail": "urn:ngsi-ld:RosTractorTelemetry:tractor_1"
+    }
+   ],
+   "facts": {
+    "day_that_began_with_the_mirror": {
+     "farm_start": 494.0,
+     "farm_end": 503.0,
+     "data_path": "mixed"
+    },
+    "writers": {
+     "/harvest/grid/draw_kw": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/grid/pv_kw": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/grid/price_eur_per_kwh": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/grid/tariff": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/grid/observation": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/tractors/tractor_1/soc_pct": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/tractors/tractor_2/soc_pct": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/tractors/tractor_3/soc_pct": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/tractors/tractor_1/observation": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/tractors/tractor_2/observation": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/tractors/tractor_3/observation": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/tractors/tractor_1/sensors": [],
+     "/harvest/tractors/tractor_2/sensors": [],
+     "/harvest/tractors/tractor_3/sensors": [],
+     "/harvest/chargers/charger_1/observation": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/chargers/charger_2/observation": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/farm/observation": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/farm/run": [
+      "harvest_fleet_bridge"
+     ],
+     "/harvest/farm/event": [
+      "harvest_fleet_bridge"
+     ]
+    },
+    "messages": {
+     "without_mirror": {
+      "received": 160,
+      "duplicates": 0,
+      "missing": 0
+     },
+     "with_mirror": {
+      "received": 245,
+      "duplicates": 0,
+      "missing": 0
+     }
+    },
+    "reading_to_history_ms": {
+     "n": 1792,
+     "median": 11.0,
+     "p95": 17,
+     "max": 32,
+     "clock": "from the device being read to the collector's receipt; both read the clock of this computer"
+    }
+   },
+   "took_s": 37.9,
+   "domain": 80
+  },
+  "limits": {
+   "checks": [
+    {
+     "what": "One message of 60,000 characters is stored whole and reaches the history",
+     "ok": true,
+     "detail": "60016 characters"
+    },
+    {
+     "what": "An entity of 100 kB is no problem while each subscription names single attributes, as the history's do",
+     "ok": true,
+     "detail": "101089 bytes in one entity"
+    },
+    {
+     "what": "One subscription to the WHOLE entity, and the next change of 4 bytes ends the broker",
+     "ok": true,
+     "detail": "exit code 139: a crash of Orion-LD, not of HARVEST"
+    },
+    {
+     "what": "It is started again by itself",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "One MESSAGE of 62,600 characters does the same as soon as anybody subscribes to it",
+     "ok": true,
+     "detail": "exit code 139"
+    },
+    {
+     "what": "It was stored first, and so the broker ends again as soon as it finds a publisher on that topic, even one that sends nothing",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "Without a publisher it stays up.  Once the entity is deleted, everything works again: broker, both kinds of value, history",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "HARVEST's own limit for a message is far below both",
+     "ok": true,
+     "detail": "16384 bytes; the part 'faults' shows what happens to a larger one"
+    }
+   ],
+   "facts": {
+    "limits": {
+     "harvest_message_limit_bytes": 16384,
+     "harvest_entity_limit_bytes": 56000,
+     "harvest_http_batch_limit_bytes": 40000,
+     "entity_bytes_here": 101089
+    }
+   },
+   "took_s": 7.1,
+   "domain": 88
+  },
+  "sizes": {
+   "checks": [
+    {
+     "what": "ONE MESSAGE: up to a certain length the text is stored whole, one character more and the broker puts a remark in its place.  It does not end",
+     "ok": true,
+     "detail": "65465 characters are stored, 65466 become 'too big string'"
+    },
+    {
+     "what": "ONE NOTIFICATION, written over HTTP, no DDS involved: up to a certain size it is delivered, a little more and the broker ends",
+     "ok": true,
+     "detail": "61909 bytes pass, 61910 end it"
+    },
+    {
+     "what": "ONE NOTIFICATION, written over DDS: up to a certain size it is delivered, a little more and the broker ends",
+     "ok": true,
+     "detail": "61905 bytes pass, 61906 end it"
+    },
+    {
+     "what": "The largest that passed over DDS ends the broker at its next start, if its publisher is still there",
+     "ok": true,
+     "detail": "61905 bytes had passed; then exit code 139"
+    },
+    {
+     "what": "Because the notification it then sends is longer for the same text; a short one is harmless",
+     "ok": true,
+     "detail": "68 bytes: one field more, `ddsTypeName`"
+    },
+    {
+     "what": "A single text above the first limit does not reach the second: the notification carries the remark, and the broker lives",
+     "ok": true,
+     "detail": "65466 characters over HTTP: 306 bytes notified, 14 characters stored"
+    },
+    {
+     "what": "What HARVEST puts into one entity stays below all of this",
+     "ok": true,
+     "detail": "at most 56000 bytes"
+    }
+   ],
+   "facts": {
+    "message_characters": {
+     "stored": 65465,
+     "replaced": 65466,
+     "by": "too big string"
+    },
+    "notification_bytes": {
+     "http": {
+      "passed_bytes": 61909,
+      "ended_broker_bytes": 61910,
+      "crashes": 9,
+      "exit_codes": [
+       "139"
+      ]
+     },
+     "dds": {
+      "passed_bytes": 61905,
+      "ended_broker_bytes": 61906,
+      "crashes": 7,
+      "exit_codes": [
+       "139"
+      ],
+      "longer_after_a_start_by_bytes": 68
+     }
+    }
+   },
+   "took_s": 58.9,
+   "domain": 92
+  },
+  "reach": {
+   "checks": [
+    {
+     "what": "After a restart of the broker every receiver is reached again within five seconds",
+     "ok": true,
+     "detail": "there before: 6 of 6 at once, the last after 0.2 s, started with it: 9 of 9 at once, the last after 0.1 s"
+    },
+    {
+     "what": "From the first message it hears, it misses none",
+     "ok": true,
+     "detail": "0 missing"
+    }
+   ],
+   "facts": {
+    "reached_after_s": {
+     "there_before": [
+      0.2,
+      0.2,
+      0.2,
+      0.2,
+      0.2,
+      0.2
+     ],
+     "started_with_it": [
+      0.01,
+      0.01,
+      0.02,
+      0.03,
+      0.05,
+      0.06,
+      0.07,
+      0.07,
+      0.08
+     ]
+    }
+   },
+   "took_s": 30.8,
+   "domain": 96
+  },
+  "early": {
+   "checks": [
+    {
+     "what": "Written to a mapped attribute from the first moment on and repeated: it gets through, even when the first try ended the broker",
+     "ok": true,
+     "detail": "6 starts, 6 times the broker ended (exit code 139) and came back; accepted after 2.4 s at the latest"
+    },
+    {
+     "what": "The same with an attribute that is not mapped never ends it",
+     "ok": true,
+     "detail": "6 starts, 0 crashes"
+    }
+   ],
+   "facts": {
+    "written_at_once": {
+     "mapped": {
+      "starts": 6,
+      "crashes": 6,
+      "accepted": 6,
+      "longest_s": 2.38
+     },
+     "not_mapped": {
+      "starts": 6,
+      "crashes": 0,
+      "accepted": 6,
+      "longest_s": 0.93
+     }
+    }
+   },
+   "took_s": 25.7,
+   "domain": 60
+  },
+  "latency": {
+   "checks": [
+    {
+     "what": "The measurement ran",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "ROS 2 to FIWARE, notified",
+     "ok": true,
+     "detail": "median 1.02 ms, p95 1.44 ms, max 1.57 ms, n 100"
+    },
+    {
+     "what": "ROS 2 to FIWARE, readable by GET",
+     "ok": true,
+     "detail": "median 6.3 ms, p95 7.03 ms, max 7.21 ms, n 100"
+    },
+    {
+     "what": "FIWARE to ROS 2",
+     "ok": true,
+     "detail": "median 0.62 ms, p95 0.87 ms, max 1.08 ms, n 100"
+    },
+    {
+     "what": "A numbered burst arrives complete, once and in order",
+     "ok": true,
+     "detail": "500 of 500 at 50.0/s"
+    }
+   ],
+   "facts": {
+    "latency": {
+     "schema": "harvest-dds-latency/1",
+     "clock": "time.monotonic_ns in one process: no clocks are compared",
+     "message_bytes": 1000,
+     "poll_ms": 5.0,
+     "warmup": 5,
+     "ros_to_fiware_notified": {
+      "n": 100,
+      "min_ms": 0.7,
+      "median_ms": 1.02,
+      "mean_ms": 1.07,
+      "p95_ms": 1.44,
+      "max_ms": 1.57
+     },
+     "ros_to_fiware_readable": {
+      "n": 100,
+      "min_ms": 5.95,
+      "median_ms": 6.3,
+      "mean_ms": 6.38,
+      "p95_ms": 7.03,
+      "max_ms": 7.21
+     },
+     "fiware_to_ros": {
+      "n": 100,
+      "min_ms": 0.44,
+      "median_ms": 0.62,
+      "mean_ms": 0.65,
+      "p95_ms": 0.87,
+      "max_ms": 1.08
+     },
+     "patch_answered": {
+      "n": 100,
+      "min_ms": 0.41,
+      "median_ms": 0.61,
+      "mean_ms": 0.62,
+      "p95_ms": 0.86,
+      "max_ms": 1.09
+     },
+     "there_and_back": {
+      "n": 100,
+      "min_ms": 6.48,
+      "median_ms": 6.94,
+      "mean_ms": 7.03,
+      "p95_ms": 7.82,
+      "max_ms": 8.13
+     },
+     "lost": {
+      "notification": 0,
+      "attribute": 0,
+      "command": 0
+     },
+     "burst": {
+      "sent": 500,
+      "rate_hz": 50.0,
+      "notified": 500,
+      "missing": 0,
+      "twice": 0,
+      "in_order": true
+     },
+     "environment": {
+      "rmw": "rmw_fastrtps_cpp",
+      "ros_distro": "jazzy",
+      "cpus": 24,
+      "kernel": "7.0.0-43-generic",
+      "machine": "x86_64",
+      "domain": "84",
+      "transport": "UDPv4"
+     }
+    }
+   },
+   "took_s": 14.1,
+   "domain": 84
+  }
+ }
+}

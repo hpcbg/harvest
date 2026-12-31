@@ -494,3 +494,20 @@ integrations:
     aws:
       adapter: ""          # iot-core | timestream | s3 | rest (none functional yet)
       region: ""
+
+# FIWARE Analytics (docs/analytics.md): how long the history is kept, and the
+# limits of the alert rules.  Read when the history service starts.  Everything
+# has a default, so this section may be left out.  Env overrides:
+# HARVEST_HISTORY_RAW_DAYS / _ROLLUP_DAYS / _MAX_MB / _RECONCILE_S.
+analytics:
+  retention:
+    raw_days: 14           # every single reading
+    rollup_days: 365       # 15-minute summaries, alerts and the record of each run
+    max_size_mb: 2048      # above this the oldest runs give up their readings early (0: no limit)
+  reconcile_s: 30          # how often the broker is read back for missed notifications
+  # Alert rules: every rule can be switched off, given another severity
+  # (info | warning | critical) or other limits.  The rules and their limits:
+  # docs/analytics.md, or GET /api/analytics/catalog.
+  rules: {}
+    # tractor.stalled: {stalled_s: 60}
+    # battery.constant: {enabled: false}

@@ -24,7 +24,12 @@
 
 > **Status:** the FIWARE NGSI-LD broker layer (T3.1) and a containerised ROS 2
 > interface (T3.2 northbound) are now implemented — see
-> [integrations.md](integrations.md).
+> [integrations.md](integrations.md).  ROS 2 topics reach Orion-LD directly over DDS,
+> with the architecture of HARMONY and WISEPACK
+> ([ros2-integration.md](ros2-integration.md),
+> [measurements](dds-fiware-experimental-validation.md)), and the broker's data are
+> kept and evaluated ([analytics.md](analytics.md)).  All of it has been exercised with
+> simulated farms and one replayed recording, not with a connected tractor.
 > The diagram below remains the Stage 3 target picture (FIROS2/ZETRABOT
 > hardware topics, PPO agents, BLE mesh).
 

@@ -16,7 +16,7 @@ from .manager import (CONTAINER_CONTROL_DIR, CONTROL_DIR_ENV, SOCKET_NAME,
                       default_control_dir)
 
 MAX_MESSAGE_BYTES = 65536
-OPERATIONS = ("ping", "status", "choices", "start", "stop", "camera", "onboard")
+OPERATIONS = ("ping", "status", "choices", "start", "stop", "camera", "onboard", "ros")
 
 
 class ControllerUnavailable(Exception):

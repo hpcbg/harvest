@@ -3,6 +3,7 @@ import json
 import unittest
 
 from harvest_control.sim_backend import SimulationFleetInterface
+from harvest_integrations.dds import manifest, mapping
 from harvest_integrations.fiware.entities import (
     COMMAND_ENTITY_ID,
     GRID_ENTITY_ID,
@@ -10,7 +11,9 @@ from harvest_integrations.fiware.entities import (
     parse_command_value,
     snapshot_to_entities,
 )
-from harvest_integrations.fiware.sync import ContextSync
+from harvest_integrations.fiware.client import ContextBrokerClient
+from harvest_integrations.fiware.sync import SUBSCRIPTION_ID, ContextSync, start_listener
+from tests.support.fake_orion import FakeOrion
 
 
 class TestEntityMapping(unittest.TestCase):
@@ -100,6 +103,12 @@ class _StubBroker:
     def patch_attrs(self, entity_id, attrs):
         self.patches.append((entity_id, attrs))
 
+    #: What GET /ngsi-ld/ex/v1/dds/topics answers; None: no DDS module.
+    mapped = None
+
+    def dds_topics(self):
+        return self.mapped
+
 
 class _StubHarvest:
     def __init__(self):
@@ -121,6 +130,22 @@ class TestContextSync(unittest.TestCase):
         self.harvest = _StubHarvest()
         self.broker = _StubBroker()
         self.sync = ContextSync(self.harvest, self.broker)
+
+    def test_the_mirror_points_to_the_entities_dds_writes_and_never_writes_them(self):
+        self.sync.sync_once()
+        self.assertFalse([e for e in self.broker.entities.values() if "rosTelemetry" in e],
+                         "this broker has no DDS module")
+        self.broker.mapped = mapping.topics_of(manifest.Fleet(("T1",), ()))
+        self.sync._dds_asked = None                              # noqa: SLF001
+        self.sync.sync_once()
+        related = {i: e["rosTelemetry"] for i, e in self.broker.entities.items()
+                   if "rosTelemetry" in e}
+        self.assertEqual(related["urn:ngsi-ld:ElectricTractor:T1"], {
+            "type": "Relationship", "object": "urn:ngsi-ld:RosTractorTelemetry:T1"})
+        self.assertNotIn("urn:ngsi-ld:ElectricTractor:T2", related, "not mapped here")
+        written = {t["entityId"] for t in mapping.topics_of(
+            manifest.Fleet(("T1", "T2", "T3"), ("CH1", "CH2")), sandbox=True).values()}
+        self.assertEqual(written & set(self.broker.entities), set())
 
     def test_sync_once_upserts_all_entities(self):
         n = self.sync.sync_once()
@@ -151,6 +176,53 @@ class TestContextSync(unittest.TestCase):
         self.assertEqual(self.sync.last_nonce, "resumed")
         self.assertFalse(self.sync.process_command(
             {"nonce": "resumed", "commands": []}))
+
+
+class TestCommandsFromTheBroker(unittest.TestCase):
+    """From a PATCH in the broker to HARVEST: by notification and by polling."""
+
+    def setUp(self):
+        self.orion = FakeOrion()
+        self.addCleanup(self.orion.stop)
+        self.harvest = _StubHarvest()
+        self.sync = ContextSync(self.harvest, ContextBrokerClient(self.orion.start()))
+        self.sync.ensure_command_entity()
+        listener = start_listener("127.0.0.1", 0)
+        self.addCleanup(listener.server_close)
+        self.addCleanup(listener.shutdown)
+        self.addCleanup(self.sync.drain_notifications)
+        self.sync.register_subscription(f"http://127.0.0.1:{listener.server_address[1]}/notify")
+
+    def command(self, nonce):
+        self.sync.broker.patch_attrs(COMMAND_ENTITY_ID, {"command": {
+            "type": "Property", "value": json.dumps({"nonce": nonce, "commands": [
+                {"type": "shed_load", "target_id": nonce}]})}})
+
+    def executed(self):
+        return [c["target_id"] for payload in self.harvest.submitted for c in payload["commands"]]
+
+    def test_each_command_is_executed_once_and_the_subscription_stays_active(self):
+        sent = [f"n{i}" for i in range(8)]
+        for nonce in sent:
+            self.command(nonce)
+            self.sync.drain_notifications()
+            self.sync.poll_inbound()
+        self.assertEqual(self.executed(), sent)
+        self.assertTrue(self.orion.subscriptions[SUBSCRIPTION_ID]["isActive"])
+
+    def test_two_commands_between_two_polls_keep_their_order(self):
+        """The entity only holds the second one when it is polled."""
+        self.command("off")
+        self.command("on")
+        self.sync.poll_inbound()
+        self.sync.drain_notifications()
+        self.sync.poll_inbound()
+        self.assertEqual(self.executed(), ["off", "on"])
+
+    def test_a_command_that_comes_again_after_another_is_a_repetition(self):
+        for nonce in ("a", "b", "a", "b"):
+            self.sync.process_command({"nonce": nonce, "commands": [{"target_id": nonce}]})
+        self.assertEqual(self.executed(), ["a", "b"])
 
 
 if __name__ == "__main__":

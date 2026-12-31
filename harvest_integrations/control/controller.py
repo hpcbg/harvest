@@ -75,6 +75,12 @@ def dispatch(manager: SimulatorManager, message: Any) -> Dict[str, Any]:
         return manager.stop(launch_id=args.get("launch_id"))
     if operation == "onboard":
         return manager.onboard(args)
+    if operation == "ros":
+        # HARVEST's ROS 2 node, on or off.  Which service that means and how it is
+        # started is fixed in ros.py.
+        if set(args) != {"enabled"} or not isinstance(args["enabled"], bool):
+            return {"ok": False, "reason": "bad_request"}
+        return manager.switch_ros(args["enabled"])
     return manager.camera(args)
 
 

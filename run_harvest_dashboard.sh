@@ -17,9 +17,12 @@
 #                                         compatibility (not needed day to day)
 #
 # Modes (cumulative — each adds services to the previous one):
-#   dashboard  [DEFAULT] devices + FIWARE + the host-network ROS 2 / Isaac
-#              bridges + the host controller, with the simulator left STOPPED
-#              until someone clicks Start simulation.  Published on this
+#   dashboard  [DEFAULT] devices + FIWARE + the host controller, with the
+#              simulator left STOPPED until someone clicks Start simulation.
+#              HARVEST's ROS 2 node starts with it when its image is already on
+#              this computer (HARVEST_ROS below); Orion-LD takes its topics in
+#              over DDS.  Without it FIWARE and Analytics work from the HTTP
+#              mirror.  Published on this
 #              computer only (127.0.0.1) so that "whoever can open the page" is
 #              a user of this machine; see HARVEST_BIND_ADDRESS below.
 #   lite       Run server.py directly on the host (no Docker; uses .venv if
@@ -27,10 +30,12 @@
 #   core       Dashboard/API in Docker, reference-sim fleet backend.
 #   devices    + farm-device simulator; fleet backend switches to real
 #              Modbus TCP / OPC-UA clients talking to it.
-#   fiware     + Orion-LD context broker, MongoDB and the NGSI-LD sync daemon.
+#   fiware     + Orion-LD context broker, MongoDB, the NGSI-LD sync daemon and
+#              the history collector behind the Analytics tab.
 #              (the default before the dashboard mode existed; ask for it by
 #              name where a script relied on that)
-#   full       + ROS 2 fleet bridge (ros:jazzy image, DDS stays in-container).
+#   full       + HARVEST's ROS 2 node (Vulcanexus Jazzy, on the stack's own
+#              network), which here also takes fleet commands from ROS 2.
 #   isaac      the dashboard mode's services, AND Isaac Sim started at once
 #              (through the same host controller the Start button uses), with
 #              the dashboard published on all interfaces as before — see
@@ -69,9 +74,16 @@
 #   ./run_harvest_dashboard.sh stop      Stop and remove the whole stack
 #   ./run_harvest_dashboard.sh clean     stop + delete the broker database
 #                                        (mirrored NGSI-LD entities persist
-#                                        across restarts otherwise)
+#                                        across restarts otherwise); the
+#                                        recorded Analytics history is kept
+#   ./run_harvest_dashboard.sh clean --history   delete that history as well:
+#                                        every recorded run, for good
 #   ./run_harvest_dashboard.sh status    Show service state and health
 #   ./run_harvest_dashboard.sh logs [service]
+#   ./run_harvest_dashboard.sh ros <arguments of the ros2 command>
+#                                        e.g. `ros topic list`, `ros topic echo
+#                                        /harvest/grid/draw_kw`: run where the
+#                                        topics are, on the stack's own network
 #   ./run_harvest_dashboard.sh isaac-stop     Stop only Isaac Sim (the page
 #                                        then offers Start simulation again)
 #   ./run_harvest_dashboard.sh isaac-restart  Restart only Isaac Sim — the stack
@@ -87,6 +99,19 @@
 #                it to the network: other people can then WATCH, and starting
 #                the simulation or moving the camera needs the operator token
 #                in the file this script names (it is never printed).
+#   ORION_BIND_ADDRESS (127.0.0.1)  the same for the context broker's port, in
+#                every mode this computer only: the broker takes commands for
+#                the fleet and asks nobody for a password.
+#   HARVEST_ROS (auto)  HARVEST's ROS 2 node at the start of the default and the
+#                isaac mode: auto = on if its image is already on this computer,
+#                on = download it if need be (about 1.5 GB, once), off.  The
+#                Diagnostics tab switches it at any time.  Its topics stay on the
+#                stack's own network.
+#   HARVEST_DDS_SCOPE (loopback)  who can use the topics of the Isaac Sim
+#                bridge, on the host's network: loopback = programs on this
+#                computer, lan = every machine on the network that uses the same
+#                ROS_DOMAIN_ID.  That is no password, and the bridge takes
+#                commands for the fleet.
 #   HARVEST_CONTROL_DIR  private directory for the controller's Unix socket
 #                (/tmp/harvest-control-<uid>), mounted into the dashboard
 #                container only.
@@ -229,7 +254,7 @@ isaac_stop()  { control_cli stop; }
 # ── The host controller: what the Start simulation button talks to ───────────
 # A small unprivileged daemon, run as you, listening on a Unix socket in a
 # private (0700) directory that is bind-mounted into the dashboard container
-# and nowhere else.  No TCP port, no Docker socket, no shell: it accepts four
+# and nowhere else.  No TCP port, no Docker socket, no shell: it accepts a few
 # fixed operations and launches the simulator with the arguments and
 # environment it was started with here.  Prepared BEFORE compose runs, for the
 # same reason as the preview directory: a bind-mount source Docker has to
@@ -292,6 +317,8 @@ mujoco_prepare() {
 }
 
 controller_stop() { control_cli quit >/dev/null 2>&1 || true; }
+# The ROS 2 switch belongs to one stack: a new launch decides again (HARVEST_ROS).
+ros_forget() { rm -f "$ISAAC_RUN_DIR/ros.json"; }
 
 isaac_stream_url() {
   local host="${HARVEST_ISAAC_STREAM_HOST:-127.0.0.1}"
@@ -300,7 +327,7 @@ isaac_stream_url() {
 }
 
 # All profiles, for stop/status/logs regardless of how the stack was started.
-ALL="--profile devices --profile fiware --profile ros2 --profile isaac --profile isaac-demo"
+ALL="--profile devices --profile fiware --profile ros2 --profile ros2-telemetry --profile isaac --profile isaac-demo"
 
 # ── The startup summary box ──────────────────────────────────────────────────
 # The one piece of output that must survive every successful path: the user's
@@ -322,6 +349,7 @@ print_banner() {   # $1 = headline
     row "Telemetry" "http://localhost:$HARVEST_PORT/api/telemetry  (${HARVEST_TELEMETRY_SOURCE})"
   fi
   case "$MODE" in fiware|full|dashboard|isaac|isaac-demo)
+    row "Analytics" "http://localhost:$HARVEST_PORT/#analytics"
     row "NGSI-LD"   "http://localhost:${ORION_PORT:-1026}/ngsi-ld/v1/entities" ;;
   esac
   case "$MODE" in
@@ -335,9 +363,10 @@ print_banner() {   # $1 = headline
                 else
                   row "Controller" "NOT RUNNING - see $CONTROLLER_LOG"
                 fi
-                row "MuJoCo CPU" "$(control_cli mujoco-setup --status 2>/dev/null || true)" ;;
-    full)       row "ROS 2" "/harvest/* topics (inside ros2-bridge)" ;;
-    isaac)      row "ROS 2" "/harvest/* topics (host network, domain ${ROS_DOMAIN_ID:-42})"
+                row "MuJoCo CPU" "$(control_cli mujoco-setup --status 2>/dev/null || true)"
+                row "ROS 2" "${ROS_LINE:-see the Diagnostics tab}" ;;
+    full)       row "ROS 2" "./run_harvest_dashboard.sh ros topic list" ;;
+    isaac)      row "ROS 2" "${ROS_LINE:-see the Diagnostics tab}"
                 if [ -n "$(isaac_pid)" ]; then
                   row "Isaac Sim" "running on the host, pid $(isaac_pid)"
                 else
@@ -350,7 +379,7 @@ print_banner() {   # $1 = headline
                    || [ "${HARVEST_ISAAC_VIEW_MODE:-}" = "webrtc" ]; then
                   row "Native view" "$(isaac_stream_url)  (WebRTC)"
                 fi ;;
-    isaac-demo) row "ROS 2" "/harvest/* topics (host network, domain ${ROS_DOMAIN_ID:-42})"
+    isaac-demo) row "ROS 2" "./run_harvest_dashboard.sh ros topic list"
                 row "Isaac Sim" "GPU-free stub active (isaac-demo mode)" ;;
   esac
   hline "╟" "─" "╢"
@@ -366,17 +395,38 @@ case "$MODE" in
   stop)
     isaac_stop
     controller_stop
+    ros_forget
     control_cli mujoco-setup --cancel || true
     compose $ALL down --remove-orphans
     echo "HARVEST stack stopped."
     exit 0 ;;
 
   clean)
+    case "${2:-}" in
+      ""|--history) ;;
+      *) echo "clean takes no option but --history" >&2; exit 2 ;;
+    esac
     isaac_stop
     controller_stop
+    ros_forget
     control_cli mujoco-setup --cancel || true
-    compose $ALL down --remove-orphans --volumes
+    if [ "${2:-}" = "--history" ]; then
+      compose $ALL down --remove-orphans --volumes
+      echo "HARVEST stack stopped; broker database and recorded history removed."
+      exit 0
+    fi
+    # The broker's volume only: what the Analytics tab recorded cannot be
+    # collected again, so deleting it has to be asked for by name.
+    project="$(compose $ALL config 2>/dev/null | sed -n 's/^name: *//p' | head -n 1)"
+    compose $ALL rm --stop --force --volumes >/dev/null    # with their anonymous volumes
+    compose $ALL down --remove-orphans
+    broker=""
+    [ -z "$project" ] || broker="$(docker volume ls -q \
+      --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.volume=harvest_mongo")"
+    [ -z "$broker" ] || docker volume rm "$broker" >/dev/null
     echo "HARVEST stack stopped and broker database removed."
+    echo "The recorded Analytics history was kept (delete it: $0 clean --history)."
     exit 0 ;;
 
   isaac-stop)
@@ -414,6 +464,24 @@ case "$MODE" in
     compose $ALL logs -f "$@"
     exit 0 ;;
 
+  ros)
+    # Where the topics are: inside the running node's container, which has the
+    # right domain, transport and message types.
+    shift || true
+    [ $# -gt 0 ] || { echo "usage: $0 ros <arguments of the ros2 command>" >&2; exit 2; }
+    for service in ros2-telemetry ros2-bridge; do
+      if [ -n "$(compose $ALL ps -q --status running "$service" 2>/dev/null)" ]; then
+        tty=""; { [ -t 0 ] && [ -t 1 ]; } || tty="-T"
+        # shellcheck disable=SC2016  # expanded inside the container
+        exec docker compose $ALL exec $tty "$service" bash -c \
+          'source "${VULCANEXUS_HOME:-/opt/vulcanexus/jazzy}/setup.bash"
+           [ -f /tmp/ros_install/setup.bash ] && source /tmp/ros_install/setup.bash
+           exec ros2 "$@"' ros2 "$@"
+      fi
+    done
+    echo "HARVEST's ROS 2 node is not running: Diagnostics tab, Enable ROS 2." >&2
+    exit 1 ;;
+
   lite)
     # No Docker: the original lightweight path.  HARVEST_TELEMETRY_* (set by
     # `replay`, or by you) is inherited by server.py unchanged.
@@ -446,14 +514,15 @@ case "$MODE" in
   fiware)  PROFILES="--profile devices --profile fiware";             BACKEND="devices" ;;
   full)    PROFILES="--profile devices --profile fiware --profile ros2"; BACKEND="devices" ;;
   dashboard)
-           # No ROS 2, no Isaac bridge: the CPU engines need neither.  The
-           # controller brings the Isaac bridge up only when Isaac Sim is the
-           # engine that is started.
+           # The Isaac bridge comes up only when Isaac Sim is the engine that is
+           # started, and HARVEST's ROS 2 node by the switch below: the
+           # controller does both.
            PROFILES="--profile devices --profile fiware"; BACKEND="devices" ;;
   isaac)
            PROFILES="--profile devices --profile fiware --profile isaac"; BACKEND="devices" ;;
   isaac-demo)
-           PROFILES="--profile devices --profile fiware --profile isaac --profile isaac-demo"
+           PROFILES="--profile devices --profile fiware --profile ros2-telemetry"
+           PROFILES="$PROFILES --profile isaac --profile isaac-demo"
            BACKEND="devices" ;;
 esac
 export HARVEST_FLEET_BACKEND="$BACKEND"
@@ -470,6 +539,26 @@ case "$MODE" in
   *)         export HARVEST_BIND_ADDRESS="${HARVEST_BIND_ADDRESS:-0.0.0.0}" ;;
 esac
 export HARVEST_SIMULATOR_CONTROL="$CONTROL"
+
+# ── ROS 2 on the host network: this computer only, unless asked otherwise ────
+# The Isaac Sim bridge shares the host's network and takes commands for the
+# fleet, so publishing the dashboard does not publish it too.
+export HARVEST_DDS_SCOPE="${HARVEST_DDS_SCOPE:-loopback}"
+case "$HARVEST_DDS_SCOPE" in
+  loopback|lan) ;;
+  *) echo "HARVEST_DDS_SCOPE must be loopback or lan, not '$HARVEST_DDS_SCOPE'" >&2; exit 2 ;;
+esac
+# Its programs reach the dashboard from this computer at HARVEST_LOCAL_HOST.
+case "$HARVEST_BIND_ADDRESS" in
+  ::1|"[::1]")       HARVEST_LOCAL_HOST="[::1]" ;;
+  0.0.0.0|::|"[::]") HARVEST_LOCAL_HOST=127.0.0.1 ;;
+  *)                 HARVEST_LOCAL_HOST="$HARVEST_BIND_ADDRESS" ;;
+esac
+export HARVEST_LOCAL_HOST
+case "${HARVEST_ROS:=auto}" in
+  auto|on|off) ;;
+  *) echo "HARVEST_ROS must be auto, on or off, not '$HARVEST_ROS'" >&2; exit 2 ;;
+esac
 
 # ── The farm the live stack starts with ──────────────────────────────────────
 # A profile ID from harvest_integrations/farm/profiles.py.  The canonical launch
@@ -558,6 +647,11 @@ case "$MODE" in fiware|full|dashboard|isaac|isaac-demo)
   wait_http "Orion-LD on :${ORION_PORT:-1026}" "http://127.0.0.1:${ORION_PORT:-1026}/version" ;;
 esac
 
+# ── HARVEST's ROS 2 node, once the broker listens ─────────────────────────────
+# On a thread of the controller: neither this script nor the dashboard waits for
+# it, and the farm works the same if it fails.
+[ "$CONTROL" != "1" ] || ROS_LINE="$(control_cli ros "$HARVEST_ROS" || true)"
+
 # ── Isaac Sim, started AFTER the stack is healthy ─────────────────────────────
 # In that order on purpose: the Isaac bridge derives its scene from
 # GET /api/config, so a simulator that boots first would spend its first minute
@@ -582,8 +676,8 @@ case "$MODE" in
     echo "The simulation is STOPPED: choose a simulator (Automatic picks the best one"
     echo "this computer can run) and click Start simulation when you want it."
     echo "Farm profile: $HARVEST_FARM_PROFILE.  No GPU, ROS 2 or Isaac Sim is needed for the"
-    echo "Lightweight CPU engine; the ROS 2 bridge starts only with Isaac Sim."
-    echo "Operations, ROI & Investment and Diagnostics work without it."
+    echo "Lightweight CPU engine.  ROS 2 is optional: Diagnostics switches it on and off."
+    echo "Operations, Analytics, ROI & Investment and Diagnostics work without it."
     echo "MuJoCo CPU is prepared in the background on the first launch; Live Farm shows"
     echo "when it is ready (log: $MUJOCO_LOG)."
     echo

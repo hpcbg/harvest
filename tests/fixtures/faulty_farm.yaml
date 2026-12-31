@@ -1,0 +1,40 @@
+# TEST FIXTURE. The farm of tests/support/faulty_farm.py, for demonstrations in a
+# stack of its own (docs/analytics.md, "Showing a fault"). Its name marks every run.
+farm:
+  id: test_fixture
+  name: "TEST FIXTURE · one charger fails on purpose"
+  map: {width_m: 180, height_m: 120}
+  layout:
+    yard: [68, 2, 112, 34]
+    tracks:
+      - {id: track_main, name: Main farm track, rect: [86, 34, 94, 114], surface: gravel}
+      - {id: track_cross, name: Cross track, rect: [8, 34, 172, 42], surface: gravel}
+    parcels:
+      - {id: parcel_a, name: Block A, rect: [10, 42, 84, 112]}
+grid: {max_power_kw: 10.5}
+pv: {farm_fixed_peak_kw: 0.0}
+tractors:
+  fleet:
+    - {id: tractor_1, initial_soc_percent: 80, initial_location: {x: 78, y: 26}, enabled: true, has_pv_roof: false}
+    - {id: tractor_2, initial_soc_percent: 55, initial_location: {x: 88, y: 26}, enabled: true, has_pv_roof: false}
+    - {id: tractor_3, initial_soc_percent: 30, initial_location: {x: 98, y: 26}, enabled: true, has_pv_roof: false}
+charging:
+  stations:
+    - {id: charger_1, location: {x: 84, y: 16}, max_power_kw: 6.6}
+    - {id: charger_2, location: {x: 90, y: 16}, max_power_kw: 6.6}
+integrations:
+  fleet: {enforce_grid_limit: true}
+task_generation: {mode: static}
+tasks:
+  - {id: task_001, name: Mowing · Block A, location: {x: 30.0, y: 62.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 20:00:00',
+     duration_minutes: 50, distance_km: 0.07, priority: normal, can_wait: true,
+     uses_pto: true, pto_power_kw: 10.0, implement: mower}
+  - {id: task_002, name: Pruning support · Block A, location: {x: 60.0, y: 92.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 20:10:00',
+     duration_minutes: 25, distance_km: 0.03, priority: normal, can_wait: true,
+     uses_pto: false, pto_power_kw: 0.0, implement: platform}
+  - {id: task_003, name: Canopy inspection · Block A, location: {x: 40.0, y: 102.0},
+     earliest_start: '2026-06-01 09:00:00', latest_finish: '2026-06-01 20:20:00',
+     duration_minutes: 20, distance_km: 0.03, priority: normal, can_wait: true,
+     uses_pto: false, pto_power_kw: 0.0}

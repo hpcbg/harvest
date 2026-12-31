@@ -242,13 +242,13 @@ class DashboardBrowserTest(unittest.TestCase):
         self.assertTrue(self.js("document.getElementById('lv-retry').title.length > 0"))
 
     # ── tabs ─────────────────────────────────────────────────────────────
-    def test_four_tabs_in_order_and_operations_is_the_landing_view(self):
+    def test_five_tabs_in_order_and_operations_is_the_landing_view(self):
         self.open()
         self.assertEqual(self.js("[...document.querySelectorAll('.vtab')].map(t => t.textContent.trim())"),
-                         ["Operations", "Live Farm", "ROI & Investment", "Diagnostics"])
+                         ["Operations", "Live Farm", "Analytics", "ROI & Investment", "Diagnostics"])
         self.assertEqual(self.js("currentView"), "ops")
         self.assertTrue(self.page.is_visible("text=Watch live farm"))
-        for view in ("live", "roi", "diag", "ops"):
+        for view in ("live", "analytics", "roi", "diag", "ops"):
             self.page.click(f"#vtab-{view}")
             shown = self.js("VIEWS.filter(k => document.getElementById(k + '-main').style.display !== 'none')")
             self.assertEqual(shown, [view])
@@ -701,6 +701,19 @@ class DashboardBrowserTest(unittest.TestCase):
         self.page.click("#vtab-ops")
         self.assertLessEqual(self.js("document.documentElement.scrollWidth"), 390)
         self.assertTrue(self.page.is_visible("#guide"))
+
+    def test_the_farm_view_goes_on_when_harvest_restarts_under_a_running_engine(self):
+        """The server numbers its reports and starts from one again; the engine,
+        its session and its clock go on.  An older report is still dropped."""
+        self.open()
+        seen = self.js("""(async () => {
+          const {FarmStore} = await import('./web/farmview.js'), farm = new FarmStore({url: p => p});
+          const say = (seq, t, x) => farm.ingest({session: 'launch:a', seq, sim_time_unix: t, age_s: 0,
+            entities: {tractor_1: {pose: [x, 0], heading_deg: 0}}, routes: {}});
+          say(900, 100.0, 1); say(3, 100.4, 2); say(2, 100.2, 99); say(4, 100.6, 3);
+          return farm.buffers.get('tractor_1').map(p => p.x);
+        })()""")
+        self.assertEqual(seen, [1, 2, 3])
 
     def test_state_changes_are_announced_politely_and_ages_are_not(self):
         self.start_camera()

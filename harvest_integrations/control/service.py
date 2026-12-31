@@ -176,6 +176,7 @@ class SimulatorControl:
         status = controller["status"]
         now = time.time()
 
+        ros = dict((status or {}).get("ros") or {})
         simulator: Dict[str, Any] = {
             "process": "unknown", "managed": False, "stage": None, "stage_label": None,
             "stages": [], "elapsed_s": None, "session_id": None, "launch_id": None,
@@ -231,6 +232,9 @@ class SimulatorControl:
             if process in ("running", "starting") and simulator["managed"] \
                     and simulator["launch_id"]:
                 actions.append("stop")
+            # Only where the launcher's services exist.
+            if ros.get("supported"):
+                actions.append("ros")
         choices = self.choices() if controller["reachable"] else None
         if choices:
             self._shown_automatic = (choices.get("automatic") or {}).get("engine")
@@ -266,6 +270,7 @@ class SimulatorControl:
                 "setup": choices.get("setup"),
             },
             "simulator": simulator,
+            "ros": ros or None,
             "camera": camera,
             "tasks": None if not tasks else {
                 "held": bool(tasks.get("held")),
@@ -337,6 +342,13 @@ class SimulatorControl:
 
     def camera(self, operation: Dict[str, Any]) -> Dict[str, Any]:
         reply = self._request("camera", operation, timeout=3.0)
+        self._forget()
+        return reply
+
+    def ros(self, enabled: bool) -> Dict[str, Any]:
+        """Switch HARVEST's ROS 2 node.  Answers at once; how it goes is in the
+        next status."""
+        reply = self._request("ros", {"enabled": enabled}, timeout=5.0)
         self._forget()
         return reply
 

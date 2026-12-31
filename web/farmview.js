@@ -136,7 +136,9 @@ export class FarmStore {
     }
   }
 
-  /* One state document.  Reports are numbered: an older one than we hold is dropped. */
+  /* One state document.  Reports are numbered: an older one than we hold is
+     dropped.  A lower number with a later time is a server that was restarted
+     under a running engine and counts from one again. */
   ingest(doc) {
     const now = performance.now() / 1000;
     if (doc.session !== this.session) {            // another session: nothing carries over
@@ -148,9 +150,9 @@ export class FarmStore {
     const prevSeq = this._lastSeq;
     this.state = doc;
     this.receivedAt = now;
-    if (doc.session && doc.seq != null && doc.seq !== prevSeq && (prevSeq == null || doc.seq > prevSeq)) {
+    const t = typeof doc.sim_time_unix === 'number' ? doc.sim_time_unix : now;
+    if (doc.session && doc.seq != null && doc.seq !== prevSeq && (prevSeq == null || doc.seq > prevSeq || t > this.newest)) {
       this._lastSeq = doc.seq;
-      const t = typeof doc.sim_time_unix === 'number' ? doc.sim_time_unix : now;
       // The age the server measured tells us how old this report already is.
       const age = typeof doc.age_s === 'number' ? doc.age_s : 0;
       const offset = (now - age) - t;

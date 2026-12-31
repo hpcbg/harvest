@@ -1,0 +1,588 @@
+# Phase 4A handoff: Analytics, ROS 2 and FIWARE
+
+As of 2026-12-31, branch `feature/ros2-fiware-analytics`, on top of commit `fd8a4b4`. **Nothing is
+committed.** All work is in the working tree: 50 files changed, 79 new, plus this one.
+
+This document is for whoever continues. It says what exists, why it is built that way, what was
+measured, what is still wrong, and what comes next. Details that have a manual of their own are linked:
+
+| Topic | Document |
+| --- | --- |
+| The Analytics tab, formulas, alert rules, API, storage, recovery | [analytics.md](analytics.md) |
+| ROS 2: switch, topics, frames, clocks, mapping, visibility | [ros2-integration.md](ros2-integration.md) |
+| Experiments on ROS 2 → DDS → Orion-LD: delivery, latency, limits, losses | [dds-fiware-experimental-validation.md](dds-fiware-experimental-validation.md) |
+| Case study: a tractor that never finished its day | [case-study-tractor3-stall.md](case-study-tractor3-stall.md) |
+| What was taken over from HARMONY and WISEPACK, with revisions and licence | [`harvest_integrations/dds/NOTICE.md`](../harvest_integrations/dds/NOTICE.md) |
+
+1. [Where it stands](#1-where-it-stands)
+2. [See it yourself](#2-see-it-yourself)
+3. [Architecture](#3-architecture)
+4. [Decisions and their reasons](#4-decisions-and-their-reasons)
+5. [What was asked, and what there is](#5-what-was-asked-and-what-there-is)
+6. [History database](#6-history-database)
+7. [API and data contracts](#7-api-and-data-contracts)
+8. [ROS 2 and DDS](#8-ros-2-and-dds)
+9. [Measurements](#9-measurements)
+10. [The Tractor 3 stall](#10-the-tractor-3-stall)
+11. [Tests](#11-tests)
+12. [Screenshots](#12-screenshots)
+13. [Files](#13-files)
+14. [Limits and open defects](#14-limits-and-open-defects)
+15. [Next: Phase 4B](#15-next-phase-4b)
+16. [Advice for the next agent](#16-advice-for-the-next-agent)
+
+## 1. Where it stands
+
+Phase 4A is implemented and was run end to end with all three engines, Isaac Sim 6.0.1 included.
+
+| | Result |
+| --- | --- |
+| Unit, integration and browser tests | 1,262 in 57 modules: all passed, 1 skipped (before Phase 4: 796, the same one skipped) |
+| ROS 2 → FIWARE over DDS, real broker, isolated stacks | 84 of 84 checks |
+| `validate_harvest_stack.sh`, mode `isaac-demo` with the mission replay | 29 passed, 0 failed, 0 skipped |
+| `validate_harvest_stack.sh`, normal mode with Lightweight CPU | 20 passed, 0 failed, 2 skipped (no replay, no Isaac) |
+| Full farm days through the real broker | Lightweight, MuJoCo and Isaac Sim: 6 of 6 tasks each, at least 99.8 % of the day observed |
+| ROS 2 publish → notification from Orion-LD | median 1.02 ms, 95 % within 1.44 ms |
+
+**Know this before you rely on it**
+
+- Everything ran with simulated farms and one replayed real recording. No tractor, charger or meter
+  was connected.
+- The tested broker version ends with a crash when one notification grows above about 61.9 kB. HARVEST
+  stays below that and says what it had to hold back ([section 9](#9-measurements)).
+- Everything the broker takes in over DDS stops for up to 15 s when **one** subscriber hangs, whoever it is.
+  And a write over HTTP to a mapped attribute in the first milliseconds after a start ends the broker. HARVEST
+  causes neither, a new program next to it can ([section 16](#16-advice-for-the-next-agent)).
+- When the broker is away longer than the publishers keep their messages, or when the history service
+  is down, readings are lost. The loss is counted, shown and never filled in.
+- Neither the broker nor DDS checks who writes. Both are therefore open to this computer only.
+- Camera images are not on ROS 2 yet.
+
+**From when is history available?** From the first start of this version on your computer; nothing
+earlier exists. The data-quality panel shows that moment ("History since"). The history of the test
+stack began on 2026-12-31 at 08:32:41 UTC with the first event and at 08:48:38 UTC with the first
+reading. It was deleted with that stack.
+
+## 2. See it yourself
+
+```bash
+./run_harvest_dashboard.sh
+```
+
+1. **Live Farm**: choose *Lightweight CPU* and *Pilot 6 · grid*, click **Start simulation**. A farm day
+   takes 24 minutes.
+2. **Analytics**: the running day is already selected. Click a tractor, drag to zoom, click an alert.
+3. **Diagnostics**: "ROS 2" with its switch, and "ROS 2 to FIWARE" with the state of each link.
+4. Stop HARVEST, start it again: the day is still under **Run**. **Compare** puts two days side by side.
+
+The first start builds `harvest:ros2-vulcanexus`. If the base image `eprosima/vulcanexus:jazzy-desktop`
+is not on the computer, ROS 2 stays off until somebody switches it on (about 1.5 GB to download).
+
+| Command | Shows | Takes |
+| --- | --- | --- |
+| `python3 scripts/validate_dds.py --parallel` | ROS 2 and FIWARE talk directly, with every fault and limit | 2 min |
+| `.venv/bin/python scripts/reproduce_tractor3_stall.py` | the stall, its cause and its detection | 0.5 min |
+| `.venv/bin/python -m unittest tests.test_fault_demonstration` | a charger fault, a broker outage and silent devices in one day, one alert each | seconds |
+| `./validate_harvest_stack.sh` | the running stack, end to end. Sends test commands to its simulated devices | 1 min |
+
+## 3. Architecture
+
+### Before Phase 4
+
+Nothing was DDS-native. Orion-LD ran with `-mongocOnly` alone and no mapping, the ROS 2 image was plain
+Jazzy, and every value in the broker came from the HTTP mirror `fiware-sync`. The ROS nodes existed only
+in `full` mode and with Isaac Sim. The broker kept the newest value; nothing kept a history.
+
+### Now
+
+```text
+ devices (Modbus, OPC-UA), scheduler, engine (Lightweight | MuJoCo | Isaac Sim)
+                                │
+                     HARVEST (server.py) ── keeps the run's identity and an outbox of task events
+                    │                      │
+      HARVEST's own API, read only         │ HARVEST's own API
+                    ▼                      ▼
+     ROS 2 nodes (Vulcanexus Jazzy)     fiware-sync (HTTP mirror)
+          │            │                   │  NGSI-LD upserts, entities of its own
+          │            └─ odom, tf, joints, path, battery ──► any ROS 2 program (never the broker)
+          │ Fast DDS: numbers, numbered documents
+          ▼                                ▼
+     ┌─────────────────── Orion-LD, with its own DDS module ───────────────────┐
+     └───────────────┬────────────────────────────────────────┬────────────────┘
+        notifications│                 read back every 30 s   │
+                     ▼                                        │
+              history service (one writer) ◄──────────────────┘
+                     │ SQLite (WAL), rules, summaries
+                     ▼
+        /api/analytics/* in server.py (read only) ──► Analytics tab
+```
+
+Between a published DDS message and its attribute in the broker there is no HARVEST program and no
+HTTP. Before that point there is: the ROS nodes are the producers' adapter and read HARVEST's API,
+because scheduler, devices and engines know no ROS.
+
+| Service (Compose) | Network, port | Does | May write |
+| --- | --- | --- | --- |
+| `harvest` | project; dashboard on port 8765, in the normal mode for this computer only | API, scheduler, run identity, event outbox (volume `harvest_state`), reads the history | fleet, tasks |
+| `orion` | project; 127.0.0.1:1026 | context broker, takes part in DDS | its database |
+| `mongodb` | project, no port | database of the broker | – |
+| `dds-mapping` | none | writes the broker's mapping before the broker starts, then ends | volume `harvest_orionld` |
+| `fiware-sync` | project | HTTP mirror; the way of commands from the broker (`FarmCommand`) | broker; fleet commands, as before |
+| `history` | project, port 8767 inside only | receives notifications, writes the history, judges the rules | volume `harvest_history` |
+| `ros2-telemetry` | project | nodes `harvest_fleet_bridge`, `harvest_telemetry`, `harvest_ros_probe`; with every engine; the switch in Diagnostics starts and stops it | ROS 2 topics; its state to Diagnostics |
+| `ros2-bridge-isaac` | host, loopback only | Isaac Sim's goals and poses; starts with Isaac | ROS 2 topics; fleet commands, as in earlier releases |
+| `ros2-bridge` | project | mode `full` only, in place of `ros2-telemetry`: the same nodes, and `/harvest/fleet/command` is heard | ROS 2 topics; fleet commands, as in earlier releases |
+| `farm-sim` | project | the simulated meter, chargers, tractors and loads, over Modbus and OPC-UA | its own registers |
+| `isaac-sim-stub` | host, loopback only | mode `isaac-demo` only: stands in for Isaac Sim, without a GPU | ROS 2 topics |
+
+### One writer for each value
+
+- Entities written over DDS have types of their own (`Ros…`). No HARVEST program writes them over HTTP.
+- `ros2-telemetry` (in mode `full`: `ros2-bridge`) is the only publisher of a mapped topic;
+  `ros2-bridge-isaac` publishes none of them.
+  A probe counts publishers, and a second one is reported.
+- The same meter reaches the broker on both ways, in two entities. The history takes a run's readings
+  from **one** of them: DDS from its first message on, otherwise HTTP. It records which, and why.
+- If DDS falls silent, that is a fault and is reported as one. HTTP takes over only if somebody
+  switches ROS 2 off.
+
+## 4. Decisions and their reasons
+
+| Decision | Reason |
+| --- | --- |
+| One SQLite file with one writing process | Orion-LD's temporal option needs a PostgreSQL that this deployment does not have; one workstation does not need another database server |
+| Run identity is made by HARVEST and travels with every reading | Tractor names and dates repeat. A history that infers the run from them mixes days |
+| Task events are numbered at the source and kept in a durable outbox | The mirror samples every 2 s, in which two farm minutes pass. A short task would be missed |
+| Numbered documents (`observation`) beside plain numbers on ROS 2 | A plain `Float32` says neither when it was measured, nor which day it belongs to, nor whether one is missing |
+| A message is identified by (topic, stream, seq), never by its time | Two readings can share a time stamp, one reading can arrive twice |
+| Separate entities for DDS | The broker republishes **all** mapped attributes of an entity as soon as any part of it is written over HTTP |
+| Private Docker network and UDP for ROS 2, instead of the host network of HARMONY and WISEPACK | The broker and the nodes find each other there, and nobody else does |
+| Mapped topics are reliable and transient local | The broker's reader copies the QoS of the first publisher and hears nobody who offers less |
+| A rule answers yes, no or "cannot be judged" | Missing data must open no alert and close none |
+| Silence on a shared path never counts against what lies behind it | Otherwise one broker outage alarms every tractor |
+| A comparison gives a verdict only under listed conditions | A day must not win by doing less work or by starting with full batteries. The first version did that |
+| The day is closed by the recorder, not by the scheduler | A stuck tractor must not keep the record open, and nothing may intervene on the farm |
+| New runs wait up to 5 s before their first readings are stored | Until then it is not known whether DDS or HTTP will tell the day; before this, every run was "mixed" |
+
+## 5. What was asked, and what there is
+
+| Asked | State | Where |
+| --- | --- | --- |
+| Persistent history from Orion-LD data | done | `analytics/collector.py`, `ingest.py`, `dds_intake.py`, `store.py` |
+| Time stamps, run identity, data quality | done | `runs.py`, `ingest.py`, `origins.py` |
+| Analytics API: filter, aggregate, thin out, export | done | `analytics/http.py`, `queries.py` |
+| Analytics tab: live, history, comparison, tractors, battery, energy, solar, chargers, activity, tasks, export, data quality | done | `web/analytics.js`, `dashboard.html` |
+| ROS 2 with all three engines, switch, telemetry, diagnostics in the browser | done | `control/ros.py`, `harvest_ros/`, `ros_health.py` |
+| Configurable alerts, extensible framework | done, 17 rules | `analytics/rules.py` |
+| Direct ROS 2 → DDS → Orion-LD, as in HARMONY and WISEPACK | done | `harvest_integrations/dds/`, `docker-compose.yml` |
+| The same without the HTTP mirror, and a harmless command back | shown | `scripts/validate_dds.py`, parts `native`, `command` |
+| Compact sensor description in FIWARE, large streams on ROS 2 only | done | `dds/describe.py` (`RosSensorSet`) |
+| Size limits of message and entity, oversized readings | measured, guarded, reported | [validation, section 7](dds-fiware-experimental-validation.md#7-the-two-size-limits-of-this-broker) |
+| Command deduplication by a stable id | shown, and corrected for `FarmCommand` | section 9 of the same; `fiware/sync.py` |
+| Broker restart, recovery, data loss | measured | sections 8 and 10 of the same |
+| The stall as a reproducible case study | done | [case study](case-study-tractor3-stall.md) |
+| A stuck tractor cannot keep a farm day open | done | `runs.py`; [section 10](#10-the-tractor-3-stall) |
+| Camera frames, RViz2, rosbag2, full TF validation, statistical anomalies, independent review | deferred to 4B by the assignment | [section 15](#15-next-phase-4b) |
+| Collision avoidance, deadlock recovery | not touched, as asked | – |
+
+What the brief's list of anomalies became:
+
+| Brief | Rules |
+| --- | --- |
+| Telemetry stale or frozen | `telemetry.stale`, `telemetry.frozen` |
+| Charging without delivery | `charging.no_delivery` |
+| Battery inconsistency | `battery.inconsistent`, `battery.constant` |
+| Grid or profile violation | `grid.over_cap`, `grid.offgrid_import` |
+| Tractor stalled | `tractor.stalled` |
+| Task or charger conflict | `task.missed`, `assignment.conflict`, `charger.occupancy` |
+| ROS or FIWARE degradation | `fiware.degraded`, `history.dropped`, `events.lost`, `dds.interrupted`, `dds.messages`, `ros.degraded` |
+
+Limits, exclusions and settings of each: [rule catalogue](analytics.md#rule-catalogue).
+
+## 6. History database
+
+`/var/lib/harvest-history/history.sqlite3` in the volume `harvest_history`. WAL mode, one writing
+process (the collector); `server.py` reads through connections that cannot write. The definition is in
+[`store.py`](../harvest_integrations/analytics/store.py), `MIGRATIONS`.
+
+| Table | One row is | Key |
+| --- | --- | --- |
+| `meta` | a setting of this installation: schema version, `history_started_ms`, heartbeat, the key notifications must carry | `key` |
+| `runs` | a farm day of a session, or a recording: source, farm, engine, configuration, begin, end, outcome, `closed_reason`, `continues`, `unfinished` | `run_pk`, `run_id` unique |
+| `series` | one metric of one asset in one run | `series_id`; (run, metric, asset) unique |
+| `samples` | one reading: observation time in ms, farm minute, value, quality, delay | (`series_id`, `ms`, `source`, `seq`) |
+| `labels` | a word that a state metric can take; `samples.value` holds its number | `label_id` |
+| `sources` | a ROS 2 publisher on a topic: first and last number, received, duplicates, missing, withheld | (`topic`, `stream`) unique |
+| `origins` | from when a group of readings is taken from DDS or HTTP, and why | (run, asset, family, since) |
+| `events` | a task or run event, once, whichever way it came first | `event_id` |
+| `streams` | an event outbox: what was delivered, what is lost | `stream_id` |
+| `gaps` | a stretch without data, with scope, asset and reason | `gap_id` |
+| `alerts` | an episode: rule and version, asset, begin, last, `detected_ms`, evidence, limits, state | `alert_id` |
+| `summaries`, `segments` | the figures of a closed run, and of the parts of a running one | run (and begin) |
+| `rollups` | 15 farm minutes of a series: count, lowest, highest, first, last, integral, observed time | (`series_id`, `bucket`) |
+
+- `quality` is a sum: 1 arrived late, 2 read back from the broker, 4 from the closing record.
+  0 is an ordinary reading. `source` 0 means HTTP.
+- **Migrations** run at the start of the collector, each in one transaction: 1 runs, series, samples,
+  events, gaps; 2 alerts, summaries, segments, rollups; 3 sources, origins, unfinished days, time of
+  detection, and `samples` with a key per message. Number 3 was tried on a copy of a real test history:
+  251,833 readings before and after, the same sum, 0.11 s. A file from a newer version is refused, not
+  touched.
+- **A new migration** is appended to `MIGRATIONS`. Never change one that exists.
+- **Summaries** are recomputed when `SUMMARY_VERSION` (5) in `summary.py` rises, as long as the single
+  readings are still there.
+- About 35 bytes per reading, rollups included: 5 MB for a farm day over DDS, 3 MB over HTTP.
+  Retention: readings 14 days, summaries 365 days, at most 2 GB
+  ([settings, backup, deletion](analytics.md#storage-retention-backup-deletion)).
+
+## 7. API and data contracts
+
+`GET /api/analytics/{runs,summary,series,events,alerts,compare,catalog,health,export}`, schema
+`harvest-analytics/1`, same origin, read only. Parameters: [analytics.md](analytics.md#api).
+Errors: 400 `bad_query`, 404 for an unknown run, 413 for an export that is too large, 503 without a
+history.
+
+**Changed since `fd8a4b4`. All HTTP and NGSI-LD changes are additions unless noted.**
+
+| Contract | Change |
+| --- | --- |
+| `GET /api/runs/live` (`harvest-run/1`) | new: the running day, the last closed one, motion, events not yet delivered |
+| `GET /api/fleet/snapshot` | additional `observed` (when each device was read, whether it answered) and `run` |
+| `GET /api/diagnostics`, `/api/integrations/status`, `/api/simulator/status` | additional `ros`; the first also `dds` |
+| `POST /api/simulator/ros` `{"enabled": true}` | new; same rules as starting a simulator: operator, same origin, CSRF token |
+| Controller socket | additional operation `ros` |
+| Existing entities | additional `runId`, `reachable`, `rosTelemetry`; `FarmSimulation` exists for every engine, before only for Isaac Sim |
+| `observedAt` in existing entities | **changed meaning**: when the device was read. Before, when the mirror ran |
+| New entities over HTTP | `FarmRun`, `FarmEvent`, `FarmEventStream`, `TractorMotion`, `IntegrationHealth` |
+| New entities over DDS | `RosGridTelemetry`, `RosTractorTelemetry`, `RosChargerTelemetry`, `RosFarmTelemetry`, `RosFarmRun`, `RosFarmEvents`, `RosSensorSet` |
+| `FarmCommand` | **stricter**: a nonce is carried out once, the last 256 are remembered. Before, only an immediate repetition was recognised |
+| `Float32` topics | **changed QoS**: reliable, transient local instead of best effort, volatile. Every earlier subscriber still matches |
+| Port of Orion-LD | **changed**: 127.0.0.1 in every mode. `ORION_BIND_ADDRESS=0.0.0.0` restores the earlier behaviour |
+| ROS 2 channel of Isaac Sim | **changed**: loopback in every mode. `HARVEST_DDS_SCOPE=lan` restores it |
+| ROS image | `harvest:ros2` → `harvest:ros2-vulcanexus`. The old image is no longer used |
+| Launcher | additional `HARVEST_ROS=auto\|on\|off`, `ros <ros2 arguments>`, `clean --history`. `clean` keeps the history |
+| `config.yaml` | additional section `analytics`; may be left out |
+
+## 8. ROS 2 and DDS
+
+Topics, types, rates, stamps, frames, signs and QoS: [ros2-integration.md](ros2-integration.md#topics).
+In short:
+
+- `/harvest/fleet/…`, `/harvest/grid/…` and `/harvest/tractors/<id>/soc_pct` keep names and types.
+- New per tractor: `odom`, `battery_state`, `joint_states`, `path`, `diagnostics`, `sensors`,
+  `observation`, and `/tf`. All stamps are real time; there is no `/clock`.
+- 19 topics are mapped into the broker for three tractors and two chargers. The list is
+  [`dds/manifest.py`](../harvest_integrations/dds/manifest.py); nodes, mapping, history and tests use it.
+  `python3 -m harvest_integrations.dds show` prints it.
+- The mapping is generated for the active farm and the stack's own `ROS_DOMAIN_ID` (42 unless set).
+  Tests used 60 to 99.
+- `python3 -m harvest_integrations.dds health` tells which link works: broker, mapping, types,
+  samples, history. Each has evidence of its own.
+
+| Image | Digest |
+| --- | --- |
+| `fiware/orion-ld:1.13.0-PRE-1835`, options `-wip dds -mongocOnly -logLevel ERR -disableFileLog` | `sha256:947f2ed731910ed46e52de9d85fd767b20cc60de8cfe5818a5e69f14423119ab` |
+| `eprosima/vulcanexus:jazzy-desktop` (Vulcanexus 4.4.1, Fast DDS 3.4.2) | `sha256:f81742b65a07217f2e6dd70963fcae4f82f3526585ec3b89969a4d8640ee63d9` |
+| `mongo:7.0` | `sha256:8ecb514b00bdcc0bde67ef4e6c330385377a9dc68e24ee94e28c07c891647348` |
+
+What the broker holds during a day with Isaac Sim, read directly from it (shortened):
+
+```json
+{"id": "urn:ngsi-ld:RosTractorTelemetry:tractor_3", "type": "RosTractorTelemetry",
+ "observation": {"type": "Property", "value": {"data":
+   "{\"schema\":\"harvest-observation/1\",\"stream\":\"646ce3ab…\",\"seq\":941,\"sent_at\":1798722834.777,
+     \"run_id\":\"3b3c2438-…\",\"farm_min\":608.0,\"readings\":[{\"asset\":\"tractor_3\",
+     \"observed_at\":1798722834.774,\"metrics\":{\"tractor.soc_pct\":30.0,\"tractor.energy_kwh\":13.2,…}}]}"},
+   "ddsDataType": {"type": "Property", "value": "std_msgs::msg::dds_::String_"}}}
+```
+
+## 9. Measurements
+
+One workstation (24 cores, 62 GB, RTX 4090), everything on it. Method, tables and limits of the DDS part:
+[dds-fiware-experimental-validation.md](dds-fiware-experimental-validation.md); its raw evidence is in
+[`evidence/dds-fiware-validation.json`](evidence/dds-fiware-validation.json).
+
+### ROS 2 ↔ FIWARE
+
+| | |
+| --- | --- |
+| ROS 2 → notification from Orion-LD, n = 100, one monotonic clock | median 1.02 ms, 95 % 1.44 ms, longest 1.57 ms |
+| ROS 2 → readable by `GET` (asked every 5 ms), n = 100 | 6.30, 7.03, 7.21 ms |
+| `PATCH` in Orion-LD → ROS 2 subscriber, n = 100 | 0.62, 0.87, 1.08 ms |
+| 500 messages at 50 per second | 500 arrived, once each, in order |
+| HARVEST's own node, device read → history, n = 1,792 | median 11 ms, 95 % 17 ms, longest 32 ms |
+| The same node's messages | 245 received, 0 missing, 0 stored twice; one publisher on each topic |
+| Broker away 3.1 s, publisher keeps 120 | 120 of 120 stored, 33 delivered again, none stored twice |
+| Broker away 4.7 s, publisher keeps 10 | 81 stored, 39 lost and named |
+| History service away 4.6 s | 75 stored, 45 lost and named |
+| History service hangs for 8 s / 20 s | nothing lost / 197 of 340 lost and named |
+| One text | 65,465 characters pass, one more and it is replaced by `too big string` |
+| One notification | 61,905 bytes pass, one more ends the broker (exit code 139). Written over HTTP, without any DDS: 61,909. To survive the broker's next start as well: 61,840 |
+| Harmless command: written into the broker, carried out on ROS 2, answered | 6.6 ms; carried out once, however often it was repeated |
+| A receiver that starts together with the broker hears it | within 0.5 s in 298 of 324 cases, otherwise after 1.8 to 2.8 s. What was written before is lost for it |
+
+### Farm days (`pilot6_grid`)
+
+| Engine | Way | Tasks | Observed | Import, peak | Warnings |
+| --- | --- | --- | --- | --- | --- |
+| Lightweight | HTTP | 6 of 6 | 99.8 % | 116.9 kWh, 10.5 kW | none |
+| Lightweight | DDS | 6 of 6 | 99.9 % | 116.8 kWh, 10.5 kW | none |
+| MuJoCo | DDS | 6 of 6 | 99.8 % | 116.8 kWh, 10.5 kW | none |
+| Isaac Sim 6.0.1, headless | DDS | 6 of 6 | 99.9 % | 63.5 kWh, 5.4 kW (nobody was sent to charge) | none |
+
+The first two days had the same plan; one was told over HTTP, the other over DDS: 19.48 and 19.47 kWh per
+task. Notes, which are no warnings: every day says that the battery level stands still during work, because
+the simulated device has no consumption. The days with Lightweight over DDS and with MuJoCo also note twice
+that a charger still reported a tractor that had driven away (`charger.occupancy`).
+
+With Isaac Sim, for three tractors together: `odom` 13.8, `/tf` 14, `joint_states` 4.6 and
+`battery_state` 2.8 messages per second. The node missed 389 of 10,125 engine reports, because it asks
+ten times a second instead of being told.
+
+### Cost
+
+| | With history and ROS 2 | Without |
+| --- | --- | --- |
+| CPU of all services, MuJoCo day, 2 × 120 s each | 23.7 and 25.6 % of one core | 15.3 and 15.5 % |
+| Memory of all services | 671 MiB (history 42, ROS 2 209) | 424 MiB |
+| Engine reports per second; speed of the simulation | 4.98; 0.9995 to 1.0005 of real time | the same |
+
+| API request, 27 runs stored (47 MB), n = 40 | Median | 95 % |
+| --- | --- | --- |
+| Figures of a finished day / of the running one | 1.2 / 5.8 ms | 2.3 / 9.3 ms |
+| Power chart of a whole day | 7.7 ms | 10.0 ms |
+| Three batteries, whole day | 8.1 ms | 16.3 ms |
+| Comparison of two days | 1.4 ms | 2.9 ms |
+
+From notification to stored reading: median 9 ms, longest 28 ms. Motion is 2 to 100 ms old when a ROS 2
+subscriber gets it (median 41 ms).
+
+### Recovery
+
+| Event | Afterwards |
+| --- | --- |
+| One ROS 2 node killed / all three | delivering all the time / again after 6.4 s; at most 3.3 s without a reading |
+| ROS 2 switched off and on during a day | "disabled" after 1.1 s, delivering after 6.1 s; same session, same run |
+| Engine changed with ROS 2 on | new run in the history 16 s after the click, no reading lost, still one publisher per topic |
+| HARVEST, history and mirror restarted under a running Isaac Sim | all recover; the day so far is closed as `service_stopped`, the rest is a run of its own |
+| Any number of restarts | exactly three history subscriptions and one for commands |
+
+## 10. The Tractor 3 stall
+
+Found by the monitoring during an ordinary test day; nothing was injected. Tractor 3 stood at a charger,
+was given a task with a trailer and could not couple it there, because the trailer would have overlapped
+the charger's cabinet by up to 0.8 m. Nothing makes a tractor drive away first, so it stood until the
+end.
+
+| | |
+| --- | --- |
+| Noticed after | 45.2 to 46.5 s in six live repeats (median 46.3 s), limit 45 s |
+| Why 45 s | on 24 simulated days a tractor that was fine never stood longer than 16 s, a stuck one stood 42 s or more |
+| Work | 5 of 6 tasks. The sixth is neither done nor missed |
+| The end of the day before | never: the scheduler waited for the last task |
+| Now | at midnight if the work in hand has stood still for 60 farm minutes, otherwise as soon as it has, at the latest 360 minutes after midnight: the day is closed as `work_unfinished`, outcome partial. The open tasks are listed with their progress. The next run says which one it continues |
+
+The farm itself is not touched: the tractor still stands there, and the scheduler still waits for it.
+The cause was left as it is, on request. Evidence:
+[`evidence/tractor3-stall.json`](evidence/tractor3-stall.json),
+[`evidence/standstills.json`](evidence/standstills.json); test: `tests/test_case_tractor3_stall.py`.
+
+## 11. Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests              # everything; the browser tests need Playwright
+python3 scripts/validate_dds.py --parallel                  # needs Docker and the two images
+./validate_harvest_stack.sh                                 # a running stack
+```
+
+1,262 tests: 813 in the 39 modules that existed (796 before) and 449 in 18 new ones. The one that is
+skipped, `test_canopy_clearance`, wants MuJoCo in the same Python. The complete run was repeated after
+the last change of code.
+
+**Real integration, on running stacks of their own:** Orion-LD, MongoDB, Vulcanexus, the device
+simulator over Modbus and OPC-UA, all three engines, Chromium. One reading was followed from the meter
+through the broker's answer and the history row to the API: 5.4 kW, observed at 08:32:57.203 UTC,
+identical at each step.
+
+**Fixtures, marked as such:** `tests/support/history.py` and `dds.py` (invented farm days for rules,
+arithmetic and pages), `fake_orion.py` (behaviour measured on the real broker), `faulty_farm.py` and
+`tests/fixtures/faulty_farm.yaml` (a charger that fails; farm name "TEST FIXTURE"),
+`virtual_farm.py` (the real parts with a clock of its own).
+
+**Not tested:** real tractors, chargers or meters; more than one computer; more than three tractors and
+two chargers with the real broker; uninterrupted operation for more than a few hours; Windows and macOS.
+
+## 12. Screenshots
+
+| Picture | Shows |
+| --- | --- |
+| [`images/analytics-farm-day.png`](../images/analytics-farm-day.png) | the Analytics tab with a finished day (also in the README) |
+| [`media/analytics/tractor3-stall-closed-day.jpg`](media/analytics/tractor3-stall-closed-day.jpg) | the stalled day as it was closed |
+| [`media/analytics/compare-two-days.jpg`](media/analytics/compare-two-days.jpg) | a comparison without a verdict, with the reasons |
+| [`media/analytics/test-fixture-charger-fault.jpg`](media/analytics/test-fixture-charger-fault.jpg) | **simulated fault**: the charger of the test fixture |
+
+## 13. Files
+
+### New
+
+| Files | Purpose |
+| --- | --- |
+| `harvest_integrations/analytics/` | `catalog` which attributes are kept, `collector` the service, `ingest` and `dds_intake` from entities to rows, `origins` one way per reading, `store` database, `kpis` arithmetic, `summary` figures of a run, `rules` alerts, `queries` and `http` the API, `settings` |
+| `harvest_integrations/dds/` | `manifest` topic ↔ attribute, `mapping` generator, `farm` what the node says, `observations` message format and identity, `values` reading what the broker holds, `health` the five links, `describe` sensors, `sandbox` harmless command, `NOTICE.md` |
+| `harvest_integrations/{runs,motion,ros_health}.py`, `control/ros.py` | run identity and outbox; odometer and activity; the ROS 2 verdict; the switch |
+| `ros2_ws/src/harvest_ros/harvest_ros/{telemetry,telemetry_core,probe,sandbox,repo}.py` | nodes, and their decisions without ROS |
+| `web/analytics.js` | the tab |
+| `scripts/{validate_dds,measure_dds_latency,reproduce_tractor3_stall,measure_standstills}.py` | proof, latency, case study, calibration |
+| `docker/fastdds/`, `docker/ros2-entry.sh`, `examples/ros2_subscriber.py` | who sees Isaac's topics; container start; a program of your own |
+| `docs/` | the documents above, `evidence/`, `media/analytics/` |
+| `tests/` | 18 modules, 6 helpers, 2 fixtures |
+
+### Changed
+
+| Files | Change |
+| --- | --- |
+| `server.py` | `/api/runs/live`, `/api/analytics/*`, `/api/simulator/ros`, `ros` and `dds` in Diagnostics |
+| `dashboard.html`, `web/farmview.js` | Analytics tab, ROS 2 and DDS in Diagnostics, links; the farm map goes on after a restart of the server |
+| `harvest_integrations/tasks.py`, `runtime.py`, `codec.py`, `harvest_control/interface.py` | tell the recorder about days and tasks; what kind of source a farm is; `observed` |
+| `harvest_integrations/fiware/{client,entities,sync}.py` | new entities, bounded batches, delivery of events, commands executed once |
+| `harvest_integrations/devices/{fleet_backend,opcua_io}.py` | a silent device server delays nobody; a refused connection leaks nothing |
+| `harvest_integrations/control/*`, `diagnostics.py` | the ROS 2 switch; a stopped Isaac Sim is inactive, not failed |
+| `harvest_integrations/telemetry/service.py`, `simulators/{mujoco_backend,runner}.py`, `simulators/isaac/{stub.py,README.md}` | a replay is a run of its own; what a tractor touches is reported |
+| `ros2_ws/…/{bridge,isaac_bridge,topics,qos}.py`, `bridge.launch.py`, `package.xml`, `setup.py` | documents for the broker, a read-only form, new topics |
+| `docker-compose.yml`, `docker/Dockerfile.ros2`, `run_harvest_dashboard.sh`, `scripts/run_isaac_sim.sh` | services, volumes, Vulcanexus, visibility, launcher commands |
+| `scripts/validate_stack.py`, `config.yaml`, `.gitignore`, other tests and documents | four more stack checks, settings, database files are ignored |
+
+## 14. Limits and open defects
+
+**Limits by design** are listed in the manuals: [Analytics](analytics.md#limits),
+[ROS 2](ros2-integration.md#what-is-not-published), [validation](dds-fiware-experimental-validation.md#13-limits-of-this-validation).
+The ones that decide most:
+
+- Between two readings (1 s over DDS, 2 s over HTTP) up to two farm minutes pass. Task events are exact.
+- The simulated batteries do not discharge by driving. Energy per hectare or per task of a tractor cannot
+  be given.
+- ROS 2 topics of HARVEST are on the project's Docker network, Isaac Sim's on the host's loopback. A
+  program sees the one or the other.
+- The broker keeps only the newest value of an attribute. A broker with a stored text above its limit ends
+  again as soon as it finds a publisher on that topic. HARVEST's nodes send nothing that large; a foreign
+  program in the same network can. Repair: "Disable ROS 2" in Diagnostics, delete the entity, enable it again.
+
+**Defects found in existing code and fixed**
+
+- `/api/fleet/snapshot` waited more than 60 s when a device server hung, and with it scheduler and page.
+- The OPC-UA client left a thread and sockets behind at every refused connection.
+- The mirror answered notifications in a way that Orion-LD counts as failed; the subscription for
+  `FarmCommand` was paused after three commands, and only polling was left.
+- A farm day with one stuck tractor never ended.
+- Diagnostics called an Isaac Sim that somebody had stopped "failed".
+- The farm map stood still after a restart of the server under a running engine.
+- The broker wrote 73 MB of log in 28 minutes into its container.
+
+**Known and left alone**
+
+| Defect | Effect |
+| --- | --- |
+| Trailers are coupled where the tractor stands | the stall of [section 10](#10-the-tractor-3-stall) |
+| The engine starts a few seconds before the simulated devices are reset | the first seconds of a day show yesterday's values; a charging request sent then is lost |
+| The tasks of `pilot6_*` have fixed dates (2026-06-01) | on every later day all tasks are overdue at once |
+| A server restarted under a running engine starts at 2026-06-01 again | the rest of the day is a run of its own with that label |
+| "Run another farm day" directly after a start | leaves a run of zero length |
+| The answer to `restart-day` shows `engine_error` for a moment | cosmetic (`control/manager.py`) |
+| A `FarmCommand` without a nonce | is carried out again every 2 s while it stands in the broker |
+| Isaac Sim's ROS 2 channel stays after Isaac has stopped | until another engine starts or HARVEST stops. It accepts fleet commands from this computer |
+| On the `default` farm, tractors in MuJoCo block each other or stand at a charger's cabinet | tasks stay undone; the monitoring reports it |
+
+## 15. Next: Phase 4B
+
+In the order I would take them.
+
+1. **Camera images on ROS 2.** Isaac Sim already renders real frames without a browser:
+   `simulators/isaac/onboard.py`, `request()` and `frames()`, used by the data-set recorder. What is missing
+   is a publisher for `camera/{front,rear}/image_raw` and `camera_info`. Render only while somebody
+   subscribes; stamp with the physics step; take the calibration from `farm/sensors.py`. First decide on
+   which network: Isaac's ROS 2 is on the host's loopback, all other topics are on the project's network.
+   The CPU engines have no renderer; their cameras stay "not published". Then change the state in
+   `dds/describe.py`. Images must never be mapped into the broker.
+2. **TF and calibration.** `map → <id>/odom → base_link, trailer_link` exists; signs of a left turn and of
+   the hitch are tested without ROS. Missing: camera and optical frames, and a check against Isaac Sim's own
+   poses at the same step.
+3. **RViz2 and rosbag2.** Both are in the image already. Record `odom`, `/tf`, `/tf_static`, `joint_states`,
+   `battery_state` and `path`. **Play a recording only in another domain**: in the stack's own domain the
+   broker would take in its mapped topics as if they were live.
+4. **Statistical deviations.** Subclass `Rule` with `method = "statistical"`; the page shows such alerts
+   apart. Compare equal with equal: engine, `config_hash`, source and activity. Median and median absolute
+   deviation need a least number of readings, a rule for zero deviation, and no readings beside gaps.
+   Good first candidates: power of a delivering charger, travel time per metre, time from assignment to
+   start, delay of messages. Not the battery: it is constant in simulation.
+5. **Commands through the broker**, only if they are wanted: `dds/sandbox.py` has the pattern (signature, id,
+   answer). The sender must repeat a command under the same id until it is answered, because the broker keeps
+   none for a receiver it has not found. Today's `FarmCommand` goes another way and is not concerned.
+6. **Independent review.** Worth a second pair of eyes: two ways into the broker side by side
+   (`origins.py`, `dds_intake.py`), the size of `rules.py` and `server.py`, polling of the engine's state by
+   the ROS node, everything on `FarmCommand`.
+7. **Before anything but this computer is involved:** DDS security, a login in front of the broker, and
+   alert limits from a real tractor.
+
+For the project to decide: whether to report the two crashes to the developers of Orion-LD and its DDS
+Enabler. `python3 scripts/validate_dds.py sizes early` reproduces both; the places from the kernel log are in the
+[validation document](dds-fiware-experimental-validation.md#12-more-about-this-broker-version).
+
+Phase 5, as agreed: general README, animated pictures, promotional material, release.
+
+## 16. Advice for the next agent
+
+**Work beside the user's stack, never in it.** Set all of these before any launcher or Compose command.
+`clean` and `stop` act on whatever project the environment names, and without these on the user's own.
+
+```bash
+export COMPOSE_PROJECT_NAME=harvest-mine HARVEST_PORT=28765 ORION_PORT=21026 ROS_DOMAIN_ID=77
+export HARVEST_APP_IMAGE=harvest-mine:app HARVEST_ROS_IMAGE=harvest-mine:ros2
+export HARVEST_CONTROL_DIR=/tmp/mine/control HARVEST_ISAAC_RUN_DIR=/tmp/mine/run
+export HARVEST_ISAAC_PREVIEW_DIR=/tmp/mine/preview HARVEST_MUJOCO_AUTOSETUP=0 HARVEST_NO_BROWSER=1
+export HARVEST_ISAAC_SIGNAL_PORT=49177 HARVEST_ISAAC_STREAM_PORT=47977 PYTHONDONTWRITEBYTECODE=1
+```
+
+**What applies a change**
+
+- The repository is mounted into the containers. `docker restart <project>-<service>-1` is enough for
+  code; a change of `docker-compose.yml` needs `docker compose … up -d <service>`; one of `control/` needs
+  the launcher's `stop` and a new start. Restarting `harvest` ends the running day.
+- A farm day is 24 minutes. `tests/support/virtual_farm.py` plays one in seconds, with the real parts.
+
+**Orion-LD, this version**
+
+- Answer notifications with 204. A 200 without `Content-Length` counts as failed, and three failures pause
+  the subscription.
+- A `GET` with a `Content-Type` is answered 400. `-logLevel` takes `ERR`, not `ERROR`. A database name has at
+  most ten characters. An attribute named `status` is never filled over DDS.
+- The first publisher on a topic decides which QoS the broker asks for, until the broker restarts.
+- One subscriber that hangs stops the whole intake over DDS: 5 s per notification, up to three times. Answer a
+  notification first and work afterwards. `/version` answers all the while and proves nothing.
+- Do not write mapped attributes over HTTP right after a start. Wait a second, and repeat what got no answer.
+- A receiver that everybody sees may still be unheard for three seconds after a start.
+- `publishedAt` is usable in notifications only. In a `GET`, and in the first notification after a start of the
+  broker, it is cut to 32 bits.
+- Mapped attributes exist with the value `"uninitialized"` before anything was published.
+- To see what it really loaded: `GET /ngsi-ld/ex/v1/dds/topics`.
+
+**Docker and DDS**
+
+- `docker events --since` remembers 256 events of **all** containers: 28 s with two idle stacks. To count
+  crashes, watch live. Afterwards the kernel log still knows them, with the place: `journalctl -k | grep segfault`.
+- Topics are listed but no data arrives: shared memory between different users. Everything here is pinned
+  to UDP; keep it so.
+- A process or a list of topics proves nothing. Only a received sample does.
+
+**Tests and Git**
+
+- `.agent-status/` holds the status log of this phase: `progress.md` as it ended, `events.jsonl` with its times.
+  It is excluded in `.git/info/exclude`, so it exists only in this working copy.
+- `.gitignore` swallows `*config.py`, `runs/`, `models/`, `outputs/`, `*.csv`, `*.png` and `*.sqlite3`.
+  Pictures belong in `images/*.png` or `docs/media/**/*.jpg`. Check new files with
+  `git status --ignored`.
+- `.venv` has no Playwright. Without it the browser tests are skipped, not failed: look at the number of
+  skipped tests.
+- `config.local.yaml` belongs to the user and overrides `config.yaml`, also in tests.
+- When a check passes at once, ask what it saw. "HARVEST's own node is heard" once passed on the messages of
+  the test before it. When a check fails once in many runs, look for the cause and do not just repeat it:
+  that is how the receivers came to light that the broker reaches three seconds late.

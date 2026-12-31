@@ -76,10 +76,15 @@ class LiveTaskService:
     def __init__(self, raw_cfg: Dict[str, Any], runtime: Any,
                  *, tick_period_s: float = 1.0,
                  require_simulator: bool = False,
-                 simulator_ready: Optional[Callable[[], Optional[str]]] = None):
+                 simulator_ready: Optional[Callable[[], Optional[str]]] = None,
+                 recorder: Any = None):
         import main                                            # noqa: PLC0415
 
         self._runtime = runtime
+        #: Told when a farm day starts, pauses and ends, and shown every task's
+        #: state twice per tick (harvest_integrations/runs.py).  An observer:
+        #: it decides nothing and never blocks on storage or a network.
+        self._recorder = recorder
         #: THE MISSION WAITS FOR THE SIMULATOR (set by the dashboard launch that
         #: offers "Start simulation").  While no simulator is reporting, the
         #: farm day does not advance at all: no task is assigned, progressed,
@@ -164,8 +169,9 @@ class LiveTaskService:
         return self._day + timedelta(minutes=self._now_min)
 
     # ------------------------------------------------------------- day roll --
-    def _maybe_roll_day(self) -> None:
-        """Give the farm a new day's work when the old day is over.
+    def _maybe_roll_day(self) -> bool:
+        """Give the farm a new day's work when the old day is over.  Returns
+        True when it did.
 
         The live farm clock is a TIME OF DAY that wraps at midnight and runs at
         60x, so a stack left up for an afternoon will run through several farm
@@ -193,7 +199,7 @@ class LiveTaskService:
         # fresh schedule when the clock comes round.
         if not (previous is not None and self._now_min + 30.0 < previous):
             if not self._pending_roll:
-                return
+                return False
         # FINISH WHAT IS IN HAND FIRST.  A tractor half way to a task, or part
         # way through the work, is not something a calendar should cancel: the
         # roll waits until nothing is in transit or executing.  (Measured the
@@ -206,8 +212,9 @@ class LiveTaskService:
             # Roll on a later tick.  `_pending_roll` remembers that the clock
             # has already wrapped, because the wrap itself happens only once.
             self._pending_roll = True
-            return
+            return False
         self._roll_day()
+        return True
 
     def _roll_day(self) -> None:
         self._day = self._day + timedelta(days=1)
@@ -226,6 +233,8 @@ class LiveTaskService:
         the day then waits, clock stopped, for the new simulator to report.
         """
         with self._lock:
+            if self._recorder is not None:
+                self._recorder.end("new_day")
             self._load_day()
             self._day_serial += 1
             self._physical, self._physical_ts, self._physical_kind = {}, 0.0, ""
@@ -287,12 +296,74 @@ class LiveTaskService:
 
     def stop(self) -> None:
         self._stop.set()
+        if self._recorder is not None:
+            self._recorder.end("service_stopped")
+
+    # ------------------------------------------------------- the run record --
+    def _record_rows(self) -> List[Dict[str, Any]]:
+        """Every task's state, as the run recorder compares it."""
+        rows = []
+        for task in self._tasks.values():
+            rows.append({
+                "id": task.task_id, "name": task.name,
+                "state": task_state_from_phase(task.phase, self._missed(task)),
+                "tractor": task.assigned_tractor_id,
+                "deadline_min": round((task.effective_deadline() - self._day)
+                                      .total_seconds() / 60.0, 1),
+                "earliest_min": round((task.earliest_start - self._day)
+                                      .total_seconds() / 60.0, 1),
+                "duration_min": float(task.duration_minutes),
+                "completed_by": self._completed_by.get(task.task_id),
+                "interruptions": int(getattr(task, "interruption_count", 0)),
+                # Only compared with itself: does the work in hand move on?
+                "progress": round(float(task.transit_progress_pct)
+                                  + float(task.progress_pct), 1),
+            })
+        return rows
+
+    @staticmethod
+    def _record_final(snapshot: FleetSnapshot, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """The state of the farm at this tick, kept for the end of the run."""
+        counts: Dict[str, int] = {state: 0 for state in TASK_STATES}
+        for row in rows:
+            counts[row["state"]] = counts.get(row["state"], 0) + 1
+        grid = snapshot.grid
+        return {
+            "grid": {"grid_draw_kw": grid.grid_draw_kw, "grid_cap_kw": grid.grid_cap_kw,
+                     "pv_kw": grid.pv_kw, "price_eur_per_kwh": grid.price_eur_per_kwh,
+                     "tariff": grid.tariff, "energy": grid.energy},
+            "tractors": {t.id: {"soc_pct": t.soc_pct, "energy_kwh": t.energy_kwh,
+                                "charging": t.charging} for t in snapshot.tractors},
+            "chargers": {c.id: {"power_kw": c.power_kw, "occupied_by": c.occupied_by}
+                         for c in snapshot.chargers},
+            "counts": counts,
+        }
+
+    def _record_hold(self, session_ended: bool) -> None:
+        if self._recorder is not None:
+            self._recorder.hold(session_ended=session_ended)
+
+    def _record_begin(self, reason: str) -> None:
+        from harvest_integrations import runs                  # noqa: PLC0415
+        self._recorder.begin(
+            reason, day=self._day.date().isoformat(), day_serial=self._day_serial,
+            segment=self._days_rolled, clock_min=self._now_min,
+            config=runs.run_config(self._raw, self._tasks.values()))
+
+    def _record_observe(self, snapshot: Optional[FleetSnapshot] = None) -> None:
+        rows = self._record_rows()
+        self._recorder.observe(
+            clock_min=self._now_min, tasks=rows, settled=snapshot is not None,
+            final=self._record_final(snapshot, rows) if snapshot is not None else None,
+            day_complete=bool(rows) and all(
+                row["state"] in ("completed", "missed") for row in rows))
 
     def tick(self) -> None:
         """One scheduling cycle: observe, advance, decide, actuate."""
         snapshot = self._runtime.snapshot()
         with self._lock:
             self._ticks += 1
+            started = None
             if self.require_simulator:
                 token = self._gate_token()
                 if not (self._fresh_physical() and token):
@@ -300,6 +371,7 @@ class LiveTaskService:
                     self._held = True
                     self._prev_clock_min = None
                     self._sync_from_fleet(snapshot)
+                    self._record_hold(token is None or token != self._day_token)
                     return
                 if token != self._day_token:
                     # A new launch.  Its farm clock has just been restarted, and
@@ -323,20 +395,31 @@ class LiveTaskService:
                         self._held = True
                         self._prev_clock_min = None
                         self._sync_from_fleet(snapshot)
+                        self._record_hold(True)
                         return
                     self._day_token = token
                     self._settle_token, self._settle = None, []
                     self._load_day()
                     self._day_serial += 1
                     self._prev_clock_min = None
+                    started = "launch"
             self._held = False
             self._now_min = float(snapshot.grid.clock_min)
-            self._maybe_roll_day()
+            if self._maybe_roll_day():
+                started = "midnight"
             now = self._now()
+            if self._recorder is not None and (started or self._recorder.current() is None):
+                self._record_begin(started or ("new_day" if self.require_simulator else "clock"))
             self._sync_from_fleet(snapshot)
             self._advance_phases(now)
+            if self._recorder is not None:
+                # Before AND after the scheduler: it may take a task away in the
+                # very tick its tractor arrived, and both happened.
+                self._record_observe()
             # HARVEST'S OWN SCHEDULER decides everything about assignment.
             self.scheduler.assign_tasks(now)
+            if self._recorder is not None:
+                self._record_observe(snapshot)
             commands = self._assignment_commands()
         if commands:
             # Outside the lock: submitting goes to the device layer over the

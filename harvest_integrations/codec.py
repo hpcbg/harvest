@@ -35,6 +35,7 @@ SCHEMA_VERSION = "harvest-fleet/1.0"
 #  Snapshot -> dict -> snapshot
 # --------------------------------------------------------------------------- #
 def snapshot_to_dict(snap: FleetSnapshot) -> Dict[str, Any]:
+    observed = getattr(snap, "observed", None)
     return {
         "schema": SCHEMA_VERSION,
         "grid": {
@@ -73,6 +74,8 @@ def snapshot_to_dict(snap: FleetSnapshot) -> Dict[str, Any]:
             {"id": l.id, "name": l.name, "shed": l.shed, "power_kw": round(l.power_kw, 3)}
             for l in snap.loads
         ],
+        # Additive: when each device was really read (see FleetSnapshot).
+        **({"observed": observed} if observed else {}),
     }
 
 
@@ -119,7 +122,9 @@ def snapshot_from_dict(raw: Dict[str, Any]) -> FleetSnapshot:
         )
         for l in raw.get("loads", [])
     ]
-    return FleetSnapshot(grid=grid, tractors=tractors, chargers=chargers, loads=loads)
+    observed = raw.get("observed")
+    return FleetSnapshot(grid=grid, tractors=tractors, chargers=chargers, loads=loads,
+                         observed=observed if isinstance(observed, dict) else None)
 
 
 # --------------------------------------------------------------------------- #
