@@ -263,6 +263,7 @@ export class FarmStore {
       blockedReason: row.blocked ? (row.blocked_reason || null) : null,
       activity: row.blocked ? 'blocked' : (row.activity || (p.source === 'preview' ? 'parked' : 'idle')),
       speed: row.speed_mps, soc: fleet ? fleet.soc_pct : null, charging: !!(fleet && fleet.charging) || !!row.charging,
+      energy: fleet ? fleet.energy_kwh : null, use: (fleet && fleet.energy_use) || null,
       task: task || null, distance: row.distance_to_task_m};
   }
 }

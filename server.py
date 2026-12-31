@@ -68,6 +68,8 @@ except ImportError:
 # drove.  Read by the FIWARE sync (GET /api/runs/live), which delivers them to
 # the context broker.  Standard library only.
 try:
+    from harvest_integrations import activity as fleet_activity
+    from harvest_integrations.simulators import battery as fleet_battery
     from harvest_integrations import motion as fleet_motion
     from harvest_integrations import runs as fleet_runs
     _RUNS_AVAILABLE = _FLEET_AVAILABLE
@@ -275,12 +277,17 @@ def _read_fleet_digest() -> Optional[Dict[str, Any]]:
     return {
         "grid": snap.get("grid"),
         "tractors": {t["id"]: {"soc_pct": t.get("soc_pct"), "charging": t.get("charging"),
+                               "energy_kwh": t.get("energy_kwh"),
+                               "energy_use": t.get("energy_use"),
                                "position": t.get("position"),
                                "current_task": t.get("current_task")}
                      for t in snap.get("tractors", [])},
         "chargers": {c["id"]: {"power_kw": c.get("power_kw"),
                                "occupied_by": c.get("occupied_by")}
                      for c in snap.get("chargers", [])},
+        # Where a simulated tractor stops for want of charge, and goes on again.
+        "battery": {"empty_pct": fleet_battery.EMPTY_PCT,
+                    "usable_pct": fleet_battery.USABLE_PCT},
     }
 
 
@@ -310,6 +317,8 @@ _WEB = {
     "/web/farmview.js": ("web/farmview.js", "application/javascript; charset=utf-8"),
     "/web/farm3d.js": ("web/farm3d.js", "application/javascript; charset=utf-8"),
     "/web/analytics.js": ("web/analytics.js", "application/javascript; charset=utf-8"),
+    "/web/diagnostics.js": ("web/diagnostics.js", "application/javascript; charset=utf-8"),
+    "/web/stored.js": ("web/stored.js", "application/javascript; charset=utf-8"),
     "/web/vendor/three.module.min.js": ("web/vendor/three.module.min.js",
                                         "application/javascript; charset=utf-8"),
     "/web/vendor/three.core.min.js": ("web/vendor/three.core.min.js",
@@ -571,14 +580,21 @@ def _get_task_service():
                 cfg = _profile_config()
                 control = _get_control()
                 recorder = _get_run_recorder(cfg, runtime)
+                activity = None
+                if recorder is not None:
+                    # What the tractors really do, for their simulated batteries.
+                    activity = fleet_activity.ActivityLedger(_MOTION)
+                    runtime.follow_activity(activity)
                 if control is not None and control.configured:
                     # This launch offers "Start simulation": the farm day waits
                     # for the simulator instead of running on the clock.
                     _TASK_SERVICE = LiveTaskService(
                         cfg, runtime, require_simulator=True,
-                        simulator_ready=control.day_ready, recorder=recorder)
+                        simulator_ready=control.day_ready, recorder=recorder,
+                        activity=activity)
                 else:
-                    _TASK_SERVICE = LiveTaskService(cfg, runtime, recorder=recorder)
+                    _TASK_SERVICE = LiveTaskService(cfg, runtime, recorder=recorder,
+                                                    activity=activity)
             except Exception as exc:                       # noqa: BLE001
                 _TASK_SERVICE_ERROR = f"{type(exc).__name__}: {exc}"
                 _TASK_SERVICE = None

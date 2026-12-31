@@ -28,21 +28,27 @@ TICK_S = 1.0
 
 
 def load_state(config_path: str | None) -> FarmState:
+    """The farm as the HARVEST API reads it: the simulated devices and the decision
+    layer must describe one farm (main.load_yaml_with_local, then the profiles)."""
     if not config_path:
         return FarmState.from_config(None)
     import yaml
+    base_dir = os.path.dirname(os.path.abspath(config_path))
     with open(config_path, "r", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh) or {}
+    local = os.path.join(base_dir, "config.local.yaml")
+    if os.path.exists(local):
+        from harvest_integrations.farm import profiles      # noqa: PLC0415
+        with open(local, "r", encoding="utf-8") as fh:
+            cfg = profiles.merge(cfg, yaml.safe_load(fh) or {})
     if os.environ.get("HARVEST_CONFIG_PROFILE", "").strip():
-        # The same optional profile the HARVEST API applies, so the simulated
-        # devices and the decision layer describe one farm.  Imported only when
-        # a profile is named: without one this process never loads main.py.
+        # Imported only when such a profile is named: without one this process
+        # never loads main.py.
         from main import apply_config_profile                # noqa: PLC0415
-        cfg = apply_config_profile(cfg, os.path.dirname(os.path.abspath(config_path)))
+        cfg = apply_config_profile(cfg, base_dir)
     farm_profile = os.environ.get("HARVEST_FARM_PROFILE", "").strip()
     if farm_profile and farm_profile != "default":
-        # The farm profile chosen on the Live Farm tab: the same overlay the
-        # HARVEST API applies, so the devices and the decision layer agree.
+        # The farm profile chosen on the Live Farm tab.
         from harvest_integrations.farm import profiles      # noqa: PLC0415
         if profiles.known(farm_profile):
             cfg = profiles.apply(cfg, farm_profile)

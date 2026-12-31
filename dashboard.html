@@ -408,7 +408,7 @@
     .lv-danger{border-color:var(--red)!important;color:var(--red)!important}
     .lv-why{font-size:12px;color:var(--text2);line-height:1.5;margin:0 0 8px}
     .lv-why strong{color:var(--text)}
-    .lv-why .w-bad{color:var(--red)}
+    .lv-why .w-bad,.lv-sel .w-bad,.lv-list .w-bad{color:var(--red)}
     .lv-confirm{border:1px solid var(--amber-dk);background:var(--amber-lt);border-radius:6px;padding:9px 11px;font-size:12px;color:var(--text);margin:0 0 8px}
     .fv-host{position:absolute;inset:0;display:none;touch-action:none;overscroll-behavior:contain}
     .lv-stage.farm .fv-host{display:block}
@@ -524,6 +524,18 @@
     /* ── Analytics ── */
     :root{--an-idle:#d5d2c8;--an-wait:#a9a59a}
     [data-theme="dark"]{--an-idle:#3a3b32;--an-wait:#6f6d61}
+    .diag-sect{font-size:14px;font-weight:600;color:var(--text);margin:10px 0 -6px}
+    .diag-sect:first-of-type{margin-top:0}
+    .diag-sect span{display:block;font-size:12px;font-weight:400;color:var(--text2);line-height:1.5;margin-top:2px}
+    .dg-body{display:flex;flex-direction:column;gap:14px}
+    #diag-run{display:flex;flex-direction:column;gap:14px;scroll-margin-top:12px}
+    #diag-run .diag-note,#diag-store .diag-note{color:var(--text2)}
+    #diag-run .diag-panel{min-width:0}
+    #diag-run>div:empty,.dg-body>div:empty{display:none}
+    #diag-run .an-sevs{margin-top:10px}
+    .an-two.dg-two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+    .an-incomplete{font-size:12px;align-self:center}
+    .an-more-events:not(:empty){margin-top:8px}
     .an-top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
     .an-top .grow,.an-bar2 .grow{flex:1}
     .an-top .lv-lab{font-size:12px;color:var(--text2)}
@@ -635,7 +647,7 @@
     .an-rules{display:flex;flex-direction:column;gap:5px}
     .an-rules ul{margin:6px 0 6px 16px}
     @media(max-width:900px){
-      .an-two,.an-two.tight{grid-template-columns:minmax(0,1fr)}
+      .an-two,.an-two.tight,.an-two.dg-two{grid-template-columns:minmax(0,1fr)}
       .an-rank div{grid-template-columns:110px 1fr 66px}
       .an-pop{right:auto;left:0}
       .shell.view-analytics .main{order:2}
@@ -927,6 +939,13 @@
         (OPC-UA in devices mode), observes the effect on the grid meter
         (Modbus) and, when FIWARE is up, the same state mirrored as NGSI-LD.
       </div>
+      <hr>
+      <div>
+        <div class="slabel">What is watched here</div>
+        <div style="font-size:11px;color:var(--text3);line-height:1.55">Rules about the services and the readings.
+          The rules about the farm are listed in Analytics.</div>
+      </div>
+      <div class="an-rules" id="diag-rules"></div>
     </div><!-- /diag-controls -->
   </aside>
 
@@ -1126,12 +1145,10 @@
 
     <div id="diag-main" style="display:none;flex-direction:column;gap:16px;flex:1">
       <div class="errbanner" id="diag-errbanner"></div>
+      <h2 class="diag-sect">Right now<span>Are the services connected? This is their live state, whichever stored run is chosen below.</span></h2>
       <div class="diag-panel">
         <div class="diag-title">Service health
           <span class="diag-note" id="diag-updated">waiting for first refresh…</span></div>
-        <p class="diag-note" style="margin-bottom:10px">This page answers “are the services connected?”.
-          For “what happened on this farm day?” open
-          <button type="button" class="link-btn" onclick="switchView('analytics')">Analytics</button>.</p>
         <div class="diag-grid" id="diag-services"></div>
       </div>
       <div class="diag-panel" id="ros-panel">
@@ -1177,6 +1194,11 @@
           </details>
         </section>
       </div>
+      <div class="diag-panel" id="diag-store"></div>
+      <h2 class="diag-sect" id="diag-run-title">In a stored run<span>What went wrong between the services, and can the readings be trusted? For what happened on the farm, open
+        <button type="button" class="link-btn" onclick="switchView('analytics')">Analytics</button>.</span></h2>
+      <div id="diag-run"></div>
+      <h2 class="diag-sect">Devices, recorded telemetry and demonstration</h2>
       <div class="diag-panel" id="mk-panel">
         <div class="diag-title">Real ZETRABOT mission — KPIs &amp; model validation
           <span class="diag-note" id="mk-note">loading…</span></div>
@@ -1629,7 +1651,7 @@ function switchView(v,fromLink,params){
   document.querySelector('.shell').classList.toggle('view-analytics',v==='analytics');
   if(v==='roi' && !roiBuilt){buildRoiPanels();roiBuilt=true;}
   if(v==='roi')updateRoiGate();
-  if(v==='diag')startDiag();else stopDiag();
+  if(v==='diag'){startDiag();openStoredDiag(params);}else{stopDiag();closeStoredDiag();}
   if(v==='analytics')openAnalytics(params);else closeAnalytics();
   // Idempotent both ways: clicking the tab you are on starts nothing twice.
   if(v==='live')startLiveFarm();else stopLiveFarm();
@@ -1642,10 +1664,10 @@ function switchView(v,fromLink,params){
 const AN={view:null,loading:null};
 /* What follows "#analytics?" (or "#live?") in the address. */
 function viewParams(){return Object.fromEntries(new URLSearchParams((location.hash.split('?')[1])||''));}
-function analyticsHash(params){
-  if(currentView!=='analytics'||!SERVED)return;
+function viewHash(view,params){
+  if(currentView!==view||!SERVED)return;
   const text=new URLSearchParams(params).toString();
-  try{history.replaceState(null,'','#analytics'+(text?'?'+text:''));}catch(_){ }
+  try{history.replaceState(null,'','#'+view+(text?'?'+text:''));}catch(_){ }
 }
 async function openAnalytics(params){
   const main=document.getElementById('analytics-main');
@@ -1655,12 +1677,28 @@ async function openAnalytics(params){
     if(!AN.view){
       AN.loading=AN.loading||import(liveUrl('web/analytics.js'));
       const mod=await AN.loading;
-      if(!AN.view)AN.view=mod.createAnalytics(main,document.getElementById('an-rules'),{url:liveUrl,hash:analyticsHash,view:v=>switchView(v),live:liveTractor});
+      if(!AN.view)AN.view=mod.createAnalytics(main,document.getElementById('an-rules'),{url:liveUrl,hash:p=>viewHash('analytics',p),view:(v,p)=>switchView(v,false,p),live:liveTractor});
     }
   }catch(e){AN.loading=null;main.textContent='The Analytics view could not be loaded: '+e.message;return;}
   if(currentView==='analytics')AN.view.open(params);
 }
 function closeAnalytics(){if(AN.view)AN.view.close();}
+/* The stored side of Diagnostics (web/diagnostics.js): the history service as it is
+   now, and what a recorded run says about its own data.  Needs no visit to Analytics. */
+const DG={view:null,loading:null};
+async function openStoredDiag(params){
+  const at=id=>document.getElementById(id),places={now:at('diag-store'),run:at('diag-run'),rules:at('diag-rules')};
+  if(!SERVED){places.run.textContent='Stored runs need the HARVEST server. Open the dashboard at '+SRV_FALLBACK+'.';return;}
+  try{
+    if(!DG.view){
+      DG.loading=DG.loading||import(liveUrl('web/diagnostics.js'));
+      const mod=await DG.loading;
+      if(!DG.view)DG.view=mod.createDiagnostics(places,{url:liveUrl,hash:p=>viewHash('diag',p),view:(v,p)=>switchView(v,false,p),live:()=>liveTractor(null)});
+    }
+  }catch(e){DG.loading=null;places.run.textContent='The stored runs could not be loaded: '+e.message;return;}
+  if(currentView==='diag')DG.view.open(params);
+}
+function closeStoredDiag(){if(DG.view)DG.view.close();}
 /* From a stored event to the running farm.  This selects a tractor in the
    browser's own view; nothing is sent to the farm. */
 function liveTractor(id){switchView('live');if(id)fvSelect('tractor',id,true);}
@@ -3808,6 +3846,23 @@ function fvRefresh(force){
   fvRenderList(force);
   fvRenderCamSelect();
 }
+/* The battery of the selected tractor: how much is left, where the day's energy went,
+   and what a low one means.  Nothing here charges a tractor by itself, so it says so. */
+const FV_LOW_PCT=10;
+function fvBatteryRows(d,limits){
+  if(d.soc==null)return '<dt>Battery</dt><dd id="lv-sel-battery">not reported</dd>';
+  const n=(v,k)=>(+v||0).toFixed(k),u=d.use,L=limits||{empty_pct:2,usable_pct:3};
+  let html=`<dt>Battery</dt><dd id="lv-sel-battery">${n(d.soc,2)} %${d.energy!=null?' · '+n(d.energy,2)+' kWh left':''} <span class="lv-hint">(${u?'simulation estimate, not a measurement':'as its device reports it'})</span></dd>`;
+  if(!u)return html;
+  const flows=[`driving ${n(u.driving_kwh,2)} kWh (${n(u.distance_m,0)} m)`,`PTO work ${n(u.pto_kwh,2)}`,`standby ${n(u.standby_kwh,2)}`];
+  if(u.v2l_kwh>0)flows.push(`given to the farm ${n(u.v2l_kwh,2)}`);
+  html+=`<dt>Used this farm day</dt><dd id="lv-sel-energy">${flows.join(' · ')}${u.charged_kwh>0?` · charged +${n(u.charged_kwh,2)}`:''}</dd>`;
+  if(!u.exhausted&&d.soc>=FV_LOW_PCT)return html;
+  const how='Nothing charges a tractor by itself here: ask for a charge through the API, ROS 2 or FIWARE. A new start gives every tractor its configured charge.';
+  return html+`<dt>${u.exhausted?'Empty':'Low'}</dt><dd id="lv-sel-low" class="w-bad">${u.exhausted
+    ?`It has stopped at ${L.empty_pct} % and keeps its task. It goes on from ${L.usable_pct} %.`
+    :`At ${L.empty_pct} % it stops. It gets a new task only if the battery covers the way, the work and a reserve.`} ${d.charging?'It is being charged.':how}</dd>`;
+}
 function fvRenderSel(){
   const box=lvEl('lv-sel'),st=FV.store,sel=FV.sel;
   if(!sel||!st){box.classList.remove('show');box.dataset.h='';box.innerHTML='';return;}
@@ -3827,7 +3882,7 @@ function fvRenderSel(){
       ${d.trailer?`<dt>Trailer</dt><dd id="lv-sel-trailer">${d.trailer.attached?'Bin trailer coupled · hitch angle '+(+d.trailer.angle).toFixed(0)+'°'+(d.trailer.atLimit?' · AT THE HITCH LIMIT':'')+(d.trailer.source==='physics'?' · from physics':d.trailer.source==='constrained_model'?' · constrained model':''):(d.trailer.attachment==='aligning'?'Turning to face the route before coupling the bin trailer':'Bin trailer not coupled')}</dd>`:''}
       ${d.blockedReason?`<dt>Blocked</dt><dd id="lv-sel-blocked" class="w-bad">${lvEsc(FV_BLOCKED[d.blockedReason]||d.blockedReason)} The task is not counted as done.</dd>`:''}
       <dt>Deadline</dt><dd>${t?hm(t.deadline):'—'}</dd>
-      <dt>Battery</dt><dd>${d.soc!=null?(+d.soc).toFixed(0)+'% <span style="opacity:.7;font-size:.85em" title="The device simulation changes a tractor\'s charge only while it charges or supplies power; driving and field work draw nothing from it. Not a measurement of this drive.">(device simulation: charging only; driving is not drawn from it)</span>':'not reported'}</dd>
+      ${fvBatteryRows(d,((st.state&&st.state.fleet)||{}).battery)}
       <dt>Charging</dt><dd>${d.charging?'Yes':'No'}</dd>
       <dt>Position</dt><dd>${d.x!=null?d.x.toFixed(1)+', '+d.y.toFixed(1)+' m · ':''}${where}</dd></dl>`;
   }else{
@@ -3854,7 +3909,7 @@ function fvRenderList(force){
   const on=(type,id)=>FV.sel&&FV.sel.type===type&&FV.sel.id===id?' class="on"':'';
   let html='<table class="lv-list"><caption class="sr-only">Tractors</caption><thead><tr><th>Tractor</th><th>Activity</th><th>Battery</th><th>Task</th><th>Position</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>';
   for(const id of st.tractorIds()){const d=st.describeTractor(id);
-    html+=`<tr${on('tractor',id)}><td><span class="lv-sw" style="background:${st.fleetColor(id)}"></span> ${lvEsc(id)}</td><td>${lvEsc(d.activity)}</td><td>${d.soc!=null?(+d.soc).toFixed(0)+'%':'—'}${d.charging?' ⚡':''}</td><td>${d.task?lvEsc(d.task.id):'—'}</td><td>${d.x!=null?d.x.toFixed(0)+', '+d.y.toFixed(0)+' m'+(d.source==='preview'?' (home)':d.source==='held'?' (stale)':''):'—'}</td>
+    html+=`<tr${on('tractor',id)}><td><span class="lv-sw" style="background:${st.fleetColor(id)}"></span> ${lvEsc(id)}</td><td>${lvEsc(d.activity)}</td><td>${d.soc!=null?(+d.soc).toFixed(1)+' %':'—'}${d.charging?' ⚡':''}${d.use&&d.use.exhausted?' <span class="w-bad">empty</span>':''}</td><td>${d.task?lvEsc(d.task.id):'—'}</td><td>${d.x!=null?d.x.toFixed(0)+', '+d.y.toFixed(0)+' m'+(d.source==='preview'?' (home)':d.source==='held'?' (stale)':''):'—'}</td>
       <td><button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(id)}')">Select</button> <button class="lv-btn" type="button" onclick="fvSelect('tractor','${lvEsc(id)}',true)">Follow</button> <button class="lv-btn" type="button" onclick="fvOnboard('${lvEsc(id)}')">Onboard</button></td></tr>`;}
   html+='</tbody></table><table class="lv-list"><caption class="sr-only">Tasks</caption><thead><tr><th>Task</th><th>State</th><th>Tractor</th><th>Location</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>';
   for(const t of st.tasks()){const k=LIVE_TASK_KEY.find(x=>x.state===t.state)||LIVE_TASK_KEY[0],r=t.row||{};
@@ -4211,6 +4266,10 @@ function liveRenderTasks(){
     else if(waiting)note='The farm is idle right now: '+waiting+' task(s) are waiting for a tractor to become available or charged.';
     else note='Nothing is assigned: today\'s tasks are finished ('+(counts.completed||0)+' completed, '+(counts.missed||0)+' missed). A still picture is expected.';
   }
+  const empty=[...tractors].sort().filter(id=>fleetById[id]&&(fleetById[id].energy_use||{}).exhausted);
+  if(empty.length&&d.execution!=='held')note=(empty.length===1
+    ?empty[0]+' stands still because its battery is empty. It goes on after a charge. Select it for details.'
+    :empty.join(', ')+' stand still because their batteries are empty. They go on after a charge. Select one for details.')+(note?' '+note:'');
   idle.textContent=note;idle.style.display=note?'block':'none';
   liveTaskAge();
 }

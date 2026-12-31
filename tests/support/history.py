@@ -19,6 +19,12 @@ from harvest_integrations.fiware import entities as mapper
 #: 2026-06-01T06:00:00Z
 START_MS = 1_780_293_600_000
 
+#: What a run records whose batteries react to driving and work (FakeFarm(energy_model=...)).
+#: T1 is mowing, everything else is work without the PTO.
+ENERGY_MODEL = {"version": 1, "soc_step_pct": 0.01, "capacity_kwh": 40.0,
+                "driving_kwh_per_km": 0.5, "idle_kwh_per_h": 0.3, "charging_efficiency": 0.95,
+                "pto_kw": {"T1": 10.0}}
+
 
 class FakeFarm:
     """Two tractors, two 6 kW chargers, one load; 60 times real time."""
@@ -131,6 +137,15 @@ class FakeFarm:
             if tractor and tractor["charging"] and not tractor.get("fixed"):
                 tractor["soc"] += 95.0 * row["kw"] * minutes / 60.0 \
                     / self.config["battery_capacity_kwh"]
+        model = self.config.get("energy_model")
+        for name, row in self.motion.items() if model else ():
+            driven, pto = row["speed_mps"] * seconds, model["pto_kw"].get(row["task_id"], 0.0) \
+                if row["activity"] == "working" else 0.0
+            used = driven / 1000.0 * model["driving_kwh_per_km"] + minutes / 60.0 * (
+                pto or (0.0 if driven else model["idle_kwh_per_h"]))
+            if not self.tractors[name].get("fixed"):
+                self.tractors[name]["soc"] = max(0.0, self.tractors[name]["soc"] - 100.0 * used
+                                                 / self.config["battery_capacity_kwh"])
         for row in self.motion.values():
             row["seq"] += 1
             row["distance_m"] += row["speed_mps"] * seconds
@@ -198,4 +213,4 @@ class History:
         self.store.close()
 
 
-__all__ = ["FakeFarm", "History", "START_MS"]
+__all__ = ["ENERGY_MODEL", "FakeFarm", "History", "START_MS"]

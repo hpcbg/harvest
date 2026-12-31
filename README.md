@@ -644,10 +644,12 @@ and stored; a day is still there after a restart.
    time axis.
 2. Choose a tractor, drag across a chart to zoom, and read every chart at one moment.
 3. Click an alert to see the measured value, the limit, how long it lasted and what to check.
+   Analytics shows what happened on the farm. Lost messages, silent services and doubtful readings
+   are in Diagnostics; if they matter for the day you look at, a link says so.
 4. **Compare** two days. The page says which conditions differ, also that a day began with fuller
    batteries, and calls no day better when the figures do not allow it. **Export** gives CSV or JSON.
 
-[![Analytics tab with a completed farm day: five figures, grid import that stays within the 10.5 kW cap, three battery levels, what each tractor did with its tasks, both chargers, and the data-quality panel](./images/analytics-farm-day.png)](./images/analytics-farm-day.png)
+[![Analytics tab with a completed farm day: five figures, grid import that stays within the 10.5 kW cap, battery levels that fall with driving, work and standby and rise with a charge, what each tractor did with its tasks, both chargers, and the events of the farm](./images/analytics-farm-day.png)](./images/analytics-farm-day.png)
 
 *A completed simulated farm day in Analytics.*
 
@@ -677,6 +679,9 @@ charts compare annual cost, grid energy, tasks and PV use per scenario.
   Orion-LD, MongoDB, FIWARE sync, ROS 2 bridge, Isaac Sim, farm tasks and real
   telemetry. Each is healthy, simulated, inactive, failed or unknown; an inactive
   service shows the command that starts it.
+- **In a stored run**: for any recorded farm day, what went wrong between the services
+  (*Communication*) and which readings to doubt (*Data quality and sources*). This is
+  history, and it is labelled apart from the live state above it.
 - **DeviceIO devices** with protocol, endpoint, reachability, latest values and age.
 - **Real ZETRABOT mission KPIs & real-vs-model validation** (provenance badges,
   comparison table, rule-based findings, calibration proposals, limitations, JSON / CSV
@@ -969,14 +974,18 @@ numbers above are what the currently committed configuration reproduces.
   unless you put TLS in front of the dashboard. Full-rate viewing remains NVIDIA's
   native WebRTC client.
 - **Onboard cameras and datasets** are simulation only: estimated calibration, flat
-  ground, no reversing, and no battery drain from driving (the state of charge is
-  therefore exported as missing, not as a label). In Isaac Sim the time offset between a
-  recorded state and its image is not measured.
+  ground, no reversing, and no battery level in the recordings (it is exported as missing,
+  not as a label). In Isaac Sim the time offset between a recorded state and its image is
+  not measured.
+- **Tractor batteries on Live Farm** are an estimate from configured values per kilometre,
+  hour and task, the same with every engine. Slopes, soil, a towed load, temperature and
+  ageing are not modelled, and nothing charges a tractor by itself
+  ([details](docs/live-farm-simulation.md#tractor-batteries)).
 - **Towing**: a few sequences of trailer tasks leave the pair where it cannot turn; the
   tractor then stops and says why, and the task stays open.
-- **Analytics** covers simulated days and one replayed recording. The simulated tractor
-  battery does not discharge by driving, so energy per task or hectare cannot be measured, and
-  the page says so. Alerts use fixed limits; a real tractor needs its own.
+- **Analytics** covers simulated days and one replayed recording. The energy a simulated
+  tractor uses is an estimate, good for comparing days of one farm and not for the
+  consumption of a real tractor. Alerts use fixed limits; a real tractor needs its own.
 - **ROS 2 over DDS**: Orion-LD keeps only the newest message of a topic, so what it could not pass
   on in time is lost, and counted. The tested version crashes when a single notification exceeds
   about 61.9 kB; HARVEST stays below that. Camera images are not published yet.

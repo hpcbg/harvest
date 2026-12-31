@@ -116,6 +116,12 @@ so the controller stops and pivots at corners sharper than 30°. A tractor that
 is told to move and makes neither 0.25 m nor 8° of progress in 5 s is reported
 `blocked`, and a blocked tractor cannot report arrival.
 
+**A charging bay right after a bend can be missed.** In a bend the vehicle runs about
+0.6 m/s faster than told and rolls past. On the Pilot 6 farm, tractor 3 sent to charge
+after its last task ends up behind the charger every time. Its battery is charged all
+the same, but it cannot drive away; Live Farm shows it as blocked, and Analytics reports
+it when it has work. Lightweight CPU and Isaac Sim did not show this.
+
 ### When tractors meet
 
 There is **no traffic coordination**: no right of way, no route reservation, no
@@ -138,6 +144,15 @@ detect a standstill later without changing how the vehicles drive.
 Separately, HARVEST's scheduler sometimes moves a task back and forth between two
 tractors from one second to the next. Each then turns for its new goal. This is older
 than the physical engines and is not corrected here.
+
+**Why the default farm is so crowded.** It has no farm tracks. The strips between its blocks
+look like tracks from above, but they are 4 m from row end to row end, and the anchors of the
+rows leave 1.2 m of that: no tractor fits, and the planner rightly closes them. From one lane to
+another the way leads round the far end, up to 700 m away, and the tractors share it. The ways
+from the depot to its 20 tasks add up to 23.1 km; with one real cross track (8 m wide, configured
+under `farm.layout.tracks`) it would be 11.4 km.
+The Pilot 6 profiles have two such tracks. Both are free from end to end and at their crossing,
+also for the trailer (`tests/test_farm_model.py`, `CrossTrackTests`).
 
 ### Isaac Sim
 
@@ -191,9 +206,73 @@ camera.
 native Isaac capture; the towed bin trailer articulates in every engine and view. See
 [onboard-cameras-and-datasets.md](onboard-cameras-and-datasets.md).
 
-The **battery** percentage comes from the farm's device simulation, which changes it
-only while a tractor charges or supplies power. Driving and field work draw nothing
-from it, so a constant value during a drive is expected, and is not a measurement.
+The **battery** level is a simulation estimate. It falls while a tractor drives, works
+with its PTO or stands by, and rises while it charges: [tractor batteries](#tractor-batteries).
+
+## Tractor batteries
+
+Every engine drives the same simulated batteries. They are kept in one place, the device
+simulator ([`simulators/battery.py`](../harvest_integrations/simulators/battery.py)), and that is
+what OPC UA, Live Farm, ROS 2, FIWARE and Analytics read. The level is an **estimate from
+configured values**, not a measurement.
+
+| Flow | Counted from | Value |
+|---|---|---|
+| Driving | metres that the odometer accepted from the engine's reports. Never a planned distance, never a commanded speed | `driving_kwh_per_km`, 0.5 |
+| PTO work | farm minutes in which the engine reports work on a task that uses the PTO | the task's own `pto_power_kw` |
+| Standby | every other farm minute without driving: waiting, blocked, charging, work without a PTO, the night | `idle_kwh_per_h`, 0.3 |
+| Charging | power the charger delivered × `charging_efficiency`, 0.95 | up to 100 % |
+| Vehicle-to-load | power given back to the farm | down to 5 % |
+
+The parameters are those of `tractors.model` in `config.yaml`, with your `config.local.yaml` and the
+farm profile applied. Operations uses the same ones. The devices read them at every **Start
+simulation**; Diagnostics shows the values in use, and every run records them.
+
+Driving and PTO work add up. Standby runs only when neither does. Charging and vehicle-to-load go on
+whatever the tractor does. Solar panels on a tractor, slopes, soil, a towed load, temperature and
+ageing are **not** modelled, and standby also runs at night, when a real tractor is switched off.
+
+**What to expect** on a Pilot 6 farm: 100 m of driving cost 0.05 kWh, about 0.11 %, and look flat in
+whole percent; that is why the page shows two decimals. Twelve minutes of mowing at 10 kW cost
+2 kWh, 4.5 %. Standby takes 7.2 kWh in 24 farm hours, 16 %.
+
+**How good the estimate is.** Applied to the only recorded mission of a real ZETRABOT, the same
+formula gives 37 % more energy than was measured: too much for PTO work (+48 %), too little for
+driving (−65 %, from 1 km) and for standing with the power on (−21 %)
+([real mission against the model](telemetry.md#real-vs-harvest-model)). One mission is not enough to
+change the configured values.
+
+**When a battery runs low.** At 2 % it counts as empty: the tractor stops where it is, keeps its
+task, and Live Farm and Analytics say so. From 3 % it goes on. **Nothing in Live Farm charges a
+tractor by itself**: a charge is asked for over the API, ROS 2 or FIWARE
+(`request_charge`, [integrations.md](integrations.md)). Left alone, tractor 3 of the pilot farm,
+which begins with 30 %, is empty on its second farm day, 35 to 40 real minutes after the start.
+Each start gives every tractor its configured level again.
+
+**What a charge does.** The tractor drives to the first free charger and is charged to 100 %, before
+its task if it has one. Power flows from the moment of the request, also while it is still on its way.
+As long as it has nothing to do it stays there and is topped up from 98 %. When it is given a task
+the charge is over, and as soon as it has driven off, its charger is free for the next one. It is
+charged again only if somebody asks again.
+
+**What is not billed.** While the farm day is paused, nothing flows in or out. A minute that no
+report of the engine covers is counted as unobserved and costs nothing; nothing is guessed. Jumps of
+the odometer cost nothing either, nor does a blocked tractor that only rocks on the spot. After a break in the connection the missing part is caught up
+once. What happened while HARVEST itself was down is not billed. Without an engine (the farm run by
+the clock) nobody drives, so nothing is billed.
+
+**How it gets there.** The HARVEST server sees the engine's reports; the device simulator keeps the
+batteries. The server therefore counts accepted metres, PTO energy and standby minutes as **running
+totals** per tractor and writes them to the device over the OPC UA connection that is there anyway
+([`activity.py`](../harvest_integrations/activity.py)). Every document has its source, a rising
+number, the run, the totals at the start of that run, and whether the tractor has a task. One that is
+lost, late or delivered twice changes nothing, and neither do the simulation speed, a page that is
+open or closed, Analytics, or the change from HTTP to DDS. The balance is in every fleet snapshot
+(`energy_use`), and Diagnostics checks it for each tractor ("Simulated batteries"): start + charged −
+used must give the level.
+
+Operations plans with its own projected distances as before. Replays and real telemetry are never
+touched by this model.
 
 ## Farm profiles
 
@@ -341,6 +420,7 @@ replay, the Snapshot button and dataset export are unrelated and unchanged.
 | Automatic chose Lightweight CPU | The line under the selector says why (no GPU, Isaac Sim not found, MuJoCo not installed). |
 | MuJoCo is "unavailable here" | The page gives the reason and the repair; `mujoco_setup.log` has the detail. After repairing it, run `./run_harvest_dashboard.sh` again (a running stack is left as it is). |
 | MuJoCo has to be checked or repaired by hand | `./scripts/setup_mujoco.sh --check` diagnoses and installs nothing; without an option it does what the launcher does; `--recreate` rebuilds an environment it made. `python3 -m harvest_integrations.control mujoco-check` lists every interpreter tried. |
+| A tractor stands still and its battery says *empty* | It stopped at 2 % and keeps its task. Ask for a charge (`request_charge`); from 3 % it goes on. A new start also gives every tractor its configured charge. |
 | A tractor with the trailer stops | The selection card gives the reason, for example no clearance or a turn too tight for the pair. The task stays open. |
 | Start is disabled | The chosen engine cannot run here; choose another or Automatic. |
 | No engine can start | Choose Lightweight CPU (it needs no GPU, Isaac Sim or MuJoCo). If that fails too, the card gives the actual cause and Diagnostics has the detail; no recording is shown in its place. |

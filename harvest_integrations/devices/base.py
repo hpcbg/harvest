@@ -32,12 +32,14 @@ class PointSpec:
     ``address`` is protocol-specific: an ``int`` holding-register number for
     Modbus, a string node name (resolved under the device object) for OPC-UA.
     ``scale`` converts the raw wire value into engineering units
-    (``value = raw * scale``); writes apply the inverse.
+    (``value = raw * scale``); writes apply the inverse.  A device without an
+    ``optional`` point is complete: its readings just do not contain it.
     """
     name: str
     address: Any
     scale: float = 1.0
     writable: bool = False
+    optional: bool = False
 
 
 @dataclass

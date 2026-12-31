@@ -21,7 +21,8 @@ import json
 import sqlite3
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from . import catalog, kpis
+from . import catalog, kpis, rules
+from .energy import Flows, Model, model_of
 from .kpis import COVERAGE_GOOD, COVERAGE_MINIMUM, Sample, Timeline
 from .store import labels_of, load_samples
 
@@ -29,7 +30,9 @@ from .store import labels_of, load_samples
 #: 3: what a closed run left undone; recordings of plain ROS 2 values.
 #: 4: a stop shorter than half a farm hour is not named as the reason for work left undone;
 #:    gaps of single assets.
-SUMMARY_VERSION = 5
+#: 6: batteries that react to driving and work: what a level that stands still means, and
+#:    what each tractor received from the chargers.
+SUMMARY_VERSION = 6
 
 #: Length of a stretch.  A simulated farm day (24 minutes) is one of them; a
 #: real day is 24.
@@ -283,6 +286,13 @@ def _measure_tractor(data: RunData, name: str) -> Dict[str, Any]:
     minutes = {ACTIVITIES[int(k)]: v for k, v in kpis.state_minutes(activity, lane).items()}
     odometer, clock = (data.samples(m, name) for m in ("motion.distance_m", "motion.moving_s"))
     energy = data.samples("tractor.energy_kwh", name)
+    model, flows = model_of(data.config), Flows()
+    if model is not None:
+        task = {s[0]: data.label(s[2]) for s in data.samples("motion.task", name)}
+        working = float(ACTIVITIES.index("working"))
+        for one in model.pto_kw:
+            flows.work(model, one, kpis.minutes_where(
+                activity, lane, lambda s: s[2] == working and task.get(s[0]) == one))
     change: Dict[str, float] = {}
     position = 0
     for a, b, _ in data.timeline(energy).intervals(energy) if activity else ():
@@ -296,7 +306,8 @@ def _measure_tractor(data: RunData, name: str) -> Dict[str, Any]:
         "covered_ms": kpis.integrate(soc, data.timeline(soc)).covered_ms,
         "activity_min": minutes, "activity_ms": kpis.integrate(activity, lane).covered_ms,
         "distance_m": kpis.counter_delta(odometer)[0], "moving_s": kpis.counter_delta(clock)[0],
-        "motion_samples": len(data.own("motion.distance_m", name)), "change_kwh": change}
+        "motion_samples": len(data.own("motion.distance_m", name)), "change_kwh": change,
+        "pto_min": flows.pto_min, "pto_kwh": flows.pto_kwh}
 
 
 def _measure_recorded(data: RunData, name: str) -> Dict[str, Any]:
@@ -325,6 +336,12 @@ def _measure_charger(data: RunData, name: str) -> Dict[str, Any]:
     timeline = data.timeline(power)
     delivered = kpis.integrate(power, timeline, kpis.mean_positive)
     occupant = data.samples("charger.occupied_by", name)
+    # Whose battery the energy went into, or came from.
+    by, received = {s[0]: data.label(s[2]) for s in occupant}, {}
+    for a, b, minutes in timeline.intervals(power):
+        tractor = by.get(a[0], by.get(b[0], "none"))
+        if tractor != "none" and (a[2] or b[2]):
+            received[tractor] = received.get(tractor, 0.0) + (a[2] + b[2]) / 2.0 * minutes / 60.0
     peak = kpis.extreme(data.own("charger.power_kw", name))
     early = away = 0.0
     if data.farm_clock:
@@ -346,6 +363,7 @@ def _measure_charger(data: RunData, name: str) -> Dict[str, Any]:
     return {
         "covered_ms": delivered.covered_ms, "covered_min": delivered.covered_min,
         "early_min": early, "away_min": away, "delivered_kwh": delivered.value_hours,
+        "received_kwh": received,
         "returned_kwh": kpis.integrate(power, timeline, kpis.mean_negative).value_hours,
         "occupied_min": kpis.minutes_where(occupant, data.timeline(occupant),
                                            lambda s: data.label(s[2]) != "none"),
@@ -430,11 +448,16 @@ def present(data: RunData, total: Dict[str, Any]) -> Dict[str, Any]:
     events = data.events() if data.farm_clock else []
     history = kpis.task_history(events)
     tasks = _tasks(data, events, history) if data.farm_clock else None
+    model, received = model_of(data.config), {}
+    for row in (total.get("chargers") or {}).values():
+        for name, kwh in row["received_kwh"].items():
+            received[name] = received.get(name, 0.0) + kwh
     body: Dict[str, Any] = {
         "version": SUMMARY_VERSION, "clock": run["time_base"],
         "coverage": _coverage(data, total.get("reference") or {}, start, end, span, paused),
         "grid": _grid(data, total["grid"], share) if total.get("grid") else None,
-        "tractors": [(_tractor if data.farm_clock else _recorded)(name, row, share, history)
+        "tractors": [_tractor(name, row, share, history, model, received.get(name, 0.0))
+                     if data.farm_clock else _recorded(name, row, share)
                      for name, row in sorted((total.get("tractors") or {}).items())],
         "chargers": [_charger(name, row, share, (data.config.get("chargers") or {}).get(name))
                      for name, row in sorted((total.get("chargers") or {}).items())],
@@ -448,7 +471,7 @@ def present(data: RunData, total: Dict[str, Any]) -> Dict[str, Any]:
         "values": [_received(name, row) for name, row in sorted((total.get("values") or {}).items())
                    if row]}
     body["headline"] = _headline(body)
-    body["data_quality"] = _quality(body, run)
+    body["data_quality"] = _quality(body, run, model)
     return body
 
 
@@ -557,13 +580,42 @@ def _soc(row: Dict[str, Any]) -> Optional[Dict[str, float]]:
             for k in ("first", "last", "min", "max")} if level else None
 
 
-def _tractor(name: str, row: Dict[str, Any], share, history: Sequence[Dict[str, Any]]
-             ) -> Dict[str, Any]:
+def _battery_signal(row: Dict[str, Any], busy_min: float, model: Optional[Model],
+                    received_kwh: float) -> Optional[str]:
+    """``varies``, or what a level that never moved in the whole run means:
+
+    ``constant``              it should have moved: the reading says nothing
+    ``constant_while_idle``   nothing happened that would have moved it
+    ``constant_unjudged``     too little happened to be sure, or use and charge
+                              were about equal
+    """
+    level = row["soc"]
+    if not level:
+        return None
+    if level["samples"] < 10 or level["max"] - level["min"] > 1e-6:
+        return "varies"
+    if model is None:
+        # A device model without consumption, as in every run recorded before that
+        # was modelled, or a placeholder; not a healthy battery.
+        return "constant" if busy_min > 5.0 else "constant_while_idle"
+    flows = Flows(pto_kwh=row["pto_kwh"], charged_kwh=model.at_battery(received_kwh))
+    flows.drive(model, row["distance_m"])
+    flows.stand(model, sum(row["activity_min"].values()) - busy_min)
+    due = flows.certain_pct(model)
+    limit = level["last"] <= model.soc_step_pct if due < 0 \
+        else level["last"] >= 100.0 - model.soc_step_pct
+    if abs(due) >= model.visible_pct() and not limit:
+        return "constant"
+    return "constant_unjudged" if flows.metres or flows.pto_kwh or flows.charged_kwh \
+        else "constant_while_idle"
+
+
+def _tractor(name: str, row: Dict[str, Any], share, history: Sequence[Dict[str, Any]],
+             model: Optional[Model], received_kwh: float) -> Dict[str, Any]:
     minutes, observed = row["activity_min"], sum(row["activity_min"].values())
     busy = minutes.get("working", 0.0) + minutes.get("travelling", 0.0)
     seen, driven, energy = share(row["covered_ms"]), row["motion_samples"] > 1, row["energy"]
     level = row["soc"]
-    static = bool(level) and level["samples"] >= 10 and level["max"] - level["min"] <= 1e-6
     return {
         "asset_id": name, "samples": level["samples"] if level else 0, "soc": _soc(row),
         "coverage_pct": None if seen is None else round(100.0 * min(1.0, seen), 1),
@@ -581,15 +633,17 @@ def _tractor(name: str, row: Dict[str, Any], share, history: Sequence[Dict[str, 
             "last - first battery energy", None, 3),
         "battery_change_by_activity_kwh": {k: round(v, 3) for k, v in row["change_kwh"].items()
                                            if abs(v) >= 0.0005},
-        # A level that never moves while the tractor works is a device model
-        # without consumption, not a healthy battery.
-        "battery_signal": (None if not level else "varies" if not static
-                           else "constant" if busy > 5.0 else "constant_while_idle"),
+        "battery_signal": _battery_signal(row, busy, model, received_kwh),
+        "charge_received_kwh": figure(received_kwh, "kWh", "delivered power of the chargers that "
+                                      "reported this tractor", seen, 2),
+        "pto_work_min": None if model is None else figure(
+            row["pto_min"], "min", "observed work on tasks that use the PTO",
+            share(row["activity_ms"]), 1),
         "tasks_completed": sum(1 for t in history if t["tractor"] == name
                                and t["completed_min"] is not None)}
 
 
-def _recorded(name: str, row: Dict[str, Any], share, _history: Any) -> Dict[str, Any]:
+def _recorded(name: str, row: Dict[str, Any], share) -> Dict[str, Any]:
     seen = share(row["covered_ms"])
     flags = row["flags"]
     return {
@@ -747,7 +801,8 @@ def _headline(body: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _quality(body: Dict[str, Any], run: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _quality(body: Dict[str, Any], run: Dict[str, Any], model: Optional[Model]
+             ) -> List[Dict[str, Any]]:
     """What a reader must know before trusting the figures."""
     out: List[Dict[str, Any]] = []
 
@@ -764,11 +819,21 @@ def _quality(body: Dict[str, Any], run: Dict[str, Any]) -> List[Dict[str, Any]]:
         add("held", "info", f"The farm day was paused for {coverage['held_ms'] / 1000:.0f} s while "
                             "no simulator was reporting. Paused time is not counted.")
     constant = [t["asset_id"] for t in body["tractors"] if t.get("battery_signal") == "constant"]
-    if constant:
+    if constant and model is not None:
+        add("battery_constant", "warning",
+            "Battery level did not change (" + ", ".join(constant) + "), although the distance "
+            "driven, the PTO work or the charge received should have changed it. The reading is "
+            "stuck, so it says nothing about the battery.", assets=constant)
+    elif constant:
+        # Every run recorded before the devices modelled consumption, and devices
+        # that still do not.
         add("battery_constant", "info",
             "Battery level did not change while driving and working ("
-            + ", ".join(constant) + "). The simulated devices model no consumption for either, "
-            "so this says nothing about battery health.", assets=constant)
+            + ", ".join(constant) + "). " + (
+                "The simulated devices model no consumption for either, so this"
+                if run["source_kind"] == "simulation" else
+                "The reading may be a fixed setting, so it")
+            + " says nothing about battery health.", assets=constant)
     early = sum(c["delivering_before_arrival_min"] for c in body["chargers"])
     if early > 2.0:
         add("charge_before_arrival", "info",
@@ -804,6 +869,18 @@ def _quality(body: Dict[str, Any], run: Dict[str, Any]) -> List[Dict[str, Any]]:
     if run["source_kind"] == "unknown":
         add("run_unknown", "warning", "The description of this run has not arrived.")
     return out
+
+
+#: Notes about the work that was done, not about the data: Analytics tells them.
+_NOTES_ON_WORK = ("work_unfinished", "continues")
+#: Notes that say about the whole run what these rules say about one moment.
+_NOTE_RULES = {"battery_constant": "battery.constant", "events_lost": "events.lost"}
+
+
+def placed(notes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The notes with the place where each is shown (see ``rules.destination``)."""
+    return [{**note, "destination": rules.ANALYTICS if note["code"] in _NOTES_ON_WORK
+             else rules.DATA_QUALITY, "rule": _NOTE_RULES.get(note["code"])} for note in notes]
 
 
 #: Farm minutes without progress that are worth a word; less is ordinary.

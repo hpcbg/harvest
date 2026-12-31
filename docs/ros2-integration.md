@@ -252,7 +252,9 @@ docker run --rm --network harvest_default -e ROS_DOMAIN_ID=42 \
 ```
 
 ```text
-tractor_1: 31 messages, 5.2 per second; now at x 140.3 m, y 18.0 m, heading 0 deg, 0.0 m/s, battery 80 %; 9 ms old on arrival (median)
+tractor_1: 40 messages, 4.0 per second; now at x 25.4 m, y 23.1 m, heading 0 deg, 0.0 m/s, battery 56 %; 63 ms old on arrival (median)
+tractor_2: 39 messages, 3.9 per second; now at x 139.8 m, y 18.0 m, heading 0 deg, 0.0 m/s, battery 41 %; 63 ms old on arrival (median)
+tractor_3: 39 messages, 3.9 per second; now at x 84.1 m, y 16.7 m, heading 264 deg, 0.0 m/s, battery 99 %; 63 ms old on arrival (median)
 ```
 
 The network is `<project>_default`; the project is the folder's name unless `COMPOSE_PROJECT_NAME`

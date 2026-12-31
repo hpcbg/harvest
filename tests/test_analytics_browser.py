@@ -14,6 +14,7 @@ import csv
 import io
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -125,6 +126,10 @@ class AnalyticsCase(unittest.TestCase):
     def open(self, fragment="#analytics", page=None):
         page = page or self.page
         page.goto(self.base + "/" + fragment)
+        run = re.search(r"[?&]run=([^&]+)", fragment)
+        if run:                                            # not the day shown before it
+            page.wait_for_function("id => document.getElementById('an-run')?.value === id",
+                                   arg=run.group(1))
         page.wait_for_selector("#an-lane-power canvas", state="visible")
         page.wait_for_function("document.querySelectorAll('#an-lane-power .an-read b').length > 0")
         page.wait_for_function("document.querySelectorAll('#analytics-main .kpi-card').length === 5")
@@ -169,6 +174,12 @@ class AnalyticsCase(unittest.TestCase):
     def text(self, selector):
         return self.page.inner_text(selector)
 
+    def lane(self, name):
+        """The words of a chart once its readings are in: they come after the figures."""
+        self.page.wait_for_function(
+            "id => document.querySelector(`#an-lane-${id} .an-legend`)?.innerText.trim()", arg=name)
+        return self.text(f"#an-lane-{name}")
+
     def tiles(self):
         return {card[0]: card[1:] for card in self.page.evaluate(
             "[...document.querySelectorAll('#analytics-main .kpi-card')].map(c => "
@@ -179,6 +190,13 @@ class AnalyticsCase(unittest.TestCase):
 
     def analytics_calls(self):
         return [url for _, url in self.requests if "/api/analytics/" in url]
+
+    def quality(self, farm, page=None):
+        """What Diagnostics says about the data of a stored run."""
+        page = page or self.page
+        page.goto(self.base + "/#diag?run=" + farm.run_id)
+        page.wait_for_function("document.getElementById('dg-quality')?.innerText.includes('Came by')")
+        return page.inner_text("#dg-quality") + page.inner_text("#dg-communication")
 
     def show(self, farm, **more):
         query = "&".join(f"{k}={v}" for k, v in {"run": farm.run_id, **more}.items())
@@ -198,7 +216,7 @@ class TestFirstScreen(AnalyticsCase):
             self.assertIn(words, identity)
         self.assertEqual(set(self.tiles()), {"Tasks done", "Energy imported", "Peak demand",
                                              "Charging time", "Open alerts"})
-        self.page.wait_for_selector("#an-lane-chargers canvas")
+        self.lane("chargers")
         for lane in ("power", "battery", "activity", "chargers", "alerts"):
             box = self.page.locator(f"#an-lane-{lane} canvas").bounding_box()
             self.assertGreater(box["width"], 500, lane)
@@ -256,8 +274,11 @@ class TestHistory(AnalyticsCase):
         self.assertEqual(tiles["Tasks done"][0].split(), ["2", "of", "2"])
         self.assertTrue(tiles["Peak demand"][0].startswith("9.7"), "a single reading is never lost")
         self.assertIn("ended", self.text(".an-identity"))
-        self.assertIn("no data", json.dumps(self.page.evaluate(
-            "[...document.querySelectorAll('.an-gaps li')].map(e => e.innerText)")))
+        # The charts keep the hole; what it means for the figures is one link away.
+        self.page.locator("#an-lane-power").get_by_role("button", name="Table").click()
+        link = self.page.get_by_role("button", name="Incomplete data · View diagnostics")
+        self.assertIn("1 gap in the readings", link.get_attribute("title"))
+        self.assertEqual(self.page.locator("#analytics-main .an-health").count(), 0)
         self.assertEqual(self.page.locator("#an-run").input_value(), self.good.run_id)
 
     def test_the_address_brings_the_view_back(self):
@@ -268,9 +289,8 @@ class TestHistory(AnalyticsCase):
         self.page.wait_for_function("location.hash.includes('tractor=tractor_1')")
         self.page.reload()
         self.page.wait_for_selector("#an-lane-speed canvas", state="visible")
-        self.assertEqual((self.page.locator("#an-tractor").input_value(),
-                          self.page.locator("#an-run").input_value()),
-                         ("tractor_1", self.bad.run_id))
+        self.page.wait_for_function("document.getElementById('an-tractor').value === 'tractor_1'")
+        self.assertEqual(self.page.locator("#an-run").input_value(), self.bad.run_id)
 
     def test_the_same_moment_on_both_clocks(self):
         self.show(self.good, range="60")
@@ -367,7 +387,7 @@ class TestHistory(AnalyticsCase):
         self.assertIn("the day was over, with work unfinished", self.text(".an-identity"))
         self.assertEqual(self.tiles()["Tasks done"][0].split(), ["0", "of", "2"])
         # Sent to travel is not travelling: the chart tells the two apart.
-        lane = self.text("#an-lane-activity")
+        lane = self.lane("activity")
         self.assertIn("Tractor 1 blocked, T1", " ".join(lane.split()))
         self.assertIn("Travelling", lane)
         self.page.locator("#an-lane-activity").get_by_role("button", name="Table").click()
@@ -380,7 +400,7 @@ class TestWays(AnalyticsCase):
     def test_the_http_mirror(self):
         self.show(self.good)
         self.assertIn("Into Orion-LD by HTTP mirror", self.text(".an-identity"))
-        self.assertIn("Came by HTTP mirror", self.text("#analytics-main .an-two"))
+        self.assertIn("Came by HTTP mirror", self.quality(self.good))
 
     def test_ros_2_over_dds_and_what_was_lost_on_the_way(self):
         farm = FakeFarm(start_ms=int(time.time() * 1000) - 4 * DAY_MS, period_s=1.0)
@@ -395,7 +415,7 @@ class TestWays(AnalyticsCase):
                           farm.ms)
         self.show(farm)
         self.assertIn("Into Orion-LD by ROS 2 over DDS", self.text(".an-identity"))
-        quality = self.text("#analytics-main .an-two")
+        quality = self.quality(farm)
         self.assertIn("messages lost", quality)
         self.assertRegex(quality, r"Came by ROS 2 over DDS\s+.*grid")
 
@@ -417,12 +437,14 @@ class TestWays(AnalyticsCase):
         self.assertEqual(self.tiles()["Values received"][0].strip(), "6")
         self.assertEqual(self.tiles()["Highest grid draw"][0].split(), ["7.25", "kW"])
         self.assertIn("ROS 2 values without a farm day", self.text(".an-identity"))
-        self.assertIn("without a farm day, a reading time or a number", self.text("#analytics-main .an-two"))
         self.page.wait_for_function("document.querySelector('#an-lane-power .an-legend').innerText.includes('7.25')")
         self.page.click(".an-more > summary")
         cells = self.page.evaluate("[...document.querySelectorAll('.an-details tbody tr')].map("
                                    "r => [...r.cells].map(c => c.innerText))")
         self.assertIn(["Grid", "3", "3.5 kW", "7.25 kW", "0 kW", "7.25 kW"], [c[1:] for c in cells])
+        self.page.goto(f"{self.base}/#diag?run={run_id}")
+        self.page.wait_for_function("document.getElementById('dg-quality')?.innerText.includes("
+                                    "'without a farm day, a reading time or a number')")
 
 
 class TestExplore(AnalyticsCase):
@@ -532,7 +554,8 @@ class TestAlerts(AnalyticsCase):
     def test_filters(self):
         self.show(self.bad)
         self.page.locator(".an-sevs button", has_text="Warning").click()
-        self.assertIn("No alerts of this severity", self.text(".an-alerts"))
+        self.page.wait_for_function(
+            "document.querySelector('.an-alerts').innerText.includes('No alerts of this severity')")
         self.page.locator(".an-sevs button", has_text="Warning").click()
         self.page.locator("#an-tractor").select_option("tractor_1")
         self.page.wait_for_function("!document.querySelector('.an-alerts').innerText.includes('delivers')")
@@ -616,8 +639,9 @@ class TestHonesty(AnalyticsCase):
                 **self.collector.status(), "broker": {"reachable": False, "since_ms": 1_798_700_000_000}}):
             self.collector.heartbeat()
         self.show(self.good)
-        self.assertIn("context broker has not answered since", self.text(".an-banner"))
         self.assertEqual(self.tiles()["Tasks done"][0].split()[0], "2")
+        # The day was over long before: its data lack nothing because of it.
+        self.assertNotIn("broker", self.page.locator(".an-incomplete").get_attribute("title"))
 
     def test_a_rule_that_failed_is_named(self):
         """It watches nothing: no alert from it would otherwise look like good news."""
@@ -625,8 +649,9 @@ class TestHonesty(AnalyticsCase):
                                       "ms": 1_798_700_000_000}}
         with mock.patch.dict(self.collector.engine.failures, failed):
             self.collector.heartbeat()
-            self.show(self.good)
-            row = self.page.locator("#analytics-main .an-health > div", has_text="Rules")
+            self.page.goto(self.base + "/#diag")
+            row = self.page.locator("#diag-store .an-health > div", has_text="Rules")
+            row.wait_for()
             self.assertIn('"Tractor makes no progress" stopped with an error and watches nothing',
                           row.text_content())
             self.assertEqual(row.locator(".ds-failed").count(), 1)
@@ -635,8 +660,10 @@ class TestHonesty(AnalyticsCase):
     def test_a_silent_collector_is_said_to_be_silent(self):
         with self.history.store.transaction():
             self.history.store.set_meta("collector_heartbeat_ms", int(time.time() * 1000) - 300_000)
-        self.show(self.good)
-        self.assertIn("nothing new is being recorded", self.text(".an-banner"))
+        self.page.goto(self.base + "/#diag")
+        row = self.page.locator("#diag-store .an-health > div", has_text="History service")
+        row.filter(has_text="Nothing new is being recorded").wait_for()
+        self.assertEqual(row.locator(".ds-failed").count(), 1)
 
 
 class TestLayout(AnalyticsCase):
@@ -653,7 +680,7 @@ class TestLayout(AnalyticsCase):
                         "[...document.querySelectorAll('#analytics-main .an-lane canvas')].filter("
                         "c => c.offsetParent && c.getBoundingClientRect().width < 200).length")
                     self.assertEqual(small, 0)
-                    order = page.evaluate("['#an-lane-power', '.an-alerts', '.an-health'].map(s => "
+                    order = page.evaluate("['#an-lane-power', '.an-alerts', '.an-more'].map(s => "
                                           "document.querySelector(s).getBoundingClientRect().top)")
                     self.assertEqual(order, sorted(order))
                     page.context.close()
@@ -666,15 +693,6 @@ class TestLayout(AnalyticsCase):
         self.page.evaluate("document.documentElement.dataset.theme = 'dark'")
         self.page.wait_for_timeout(300)
         self.assertNotEqual(self.page.evaluate(pixel), before)
-
-
-class TestLinks(AnalyticsCase):
-    def test_diagnostics_and_analytics_lead_to_each_other(self):
-        self.page.goto(self.base + "/#diag")
-        self.page.locator("#diag-main .link-btn", has_text="Analytics").click()
-        self.page.wait_for_selector("#an-lane-power canvas", state="visible")
-        self.page.locator("#analytics-main .link-btn", has_text="Service health").click()
-        self.assertEqual(self.page.evaluate("currentView"), "diag")
 
 
 if __name__ == "__main__":

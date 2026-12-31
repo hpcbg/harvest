@@ -12,8 +12,10 @@ command: the module's only input is the history file, opened read-only.
                ``end``, ``clock``, ``max_points``)
 ``events``     task and run transitions (``run_id``, ``kind``, ``subject``,
                ``asset_id``, ``limit``, ``cursor``)
-``alerts``     rule findings (``run_id``, ``state``, ``severity``,
-               ``category``, ``asset_id``, ``limit``, ``cursor``)
+``alerts``     rule findings (``run_id``, ``destination``: analytics,
+               communication, data_quality; ``state``, ``severity``,
+               ``category``, ``asset_id``, ``tractor``, ``alert_id``,
+               ``order``, ``limit``, ``cursor``)
 ``compare``    two runs side by side (``run_id``, ``with``)
 ``catalog``    metrics (units, meaning, FIWARE origin) and rules
 ``health``     collector, broker, gaps, storage, retention
@@ -43,7 +45,8 @@ _PARAMETERS = {
     "summary": ("run_id",),
     "series": ("run_id", "metric", "asset_id", "start", "end", "clock", "max_points"),
     "events": ("run_id", "kind", "subject", "asset_id", "limit", "cursor"),
-    "alerts": ("run_id", "state", "severity", "category", "asset_id", "limit", "cursor"),
+    "alerts": ("run_id", "destination", "state", "severity", "category", "asset_id", "tractor",
+               "alert_id", "order", "limit", "cursor"),
     "compare": ("run_id", "with"),
     "catalog": (), "health": (),
     "export": ("run_id", "what", "format", "metric", "asset_id", "start", "end", "clock"),

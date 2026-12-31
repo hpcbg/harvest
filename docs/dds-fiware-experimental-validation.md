@@ -276,7 +276,7 @@ It is not cut, and it does not disappear without a word (part `faults`):
    Tested with a reading of 20,151 bytes: three messages received, none missing, one named as
    withheld, the two others stored.
 2. The history keeps a gap with the reason `too_large`, the tractor and the sizes ("The publisher
-   held back 20151 bytes; the broker takes 16384."). The data-quality panel shows it, and the alert
+   held back 20151 bytes; the broker takes 16384."). Diagnostics shows it for the stored run, and the alert
    rule for lost DDS messages counts it.
 3. If a foreign program sends 70 kB, the broker's remark `too big string` is recognised, stored as
    a gap and not as a value, and the next message arrives as usual.

@@ -58,6 +58,8 @@ def snapshot_to_dict(snap: FleetSnapshot) -> Dict[str, Any]:
                 "position": list(t.position) if t.position else None,
                 "discharging": t.discharging,
                 "discharge_kw": round(t.discharge_kw, 3),
+                # Additive: the balance of a simulated battery (see TractorState).
+                **({"energy_use": t.energy_use} if t.energy_use else {}),
             }
             for t in snap.tractors
         ],
@@ -101,6 +103,7 @@ def snapshot_from_dict(raw: Dict[str, Any]) -> FleetSnapshot:
             position=tuple(t["position"]) if t.get("position") else None,
             discharging=bool(t.get("discharging", False)),
             discharge_kw=float(t.get("discharge_kw", 0.0)),
+            energy_use=t["energy_use"] if isinstance(t.get("energy_use"), dict) else None,
         )
         for t in raw.get("tractors", [])
     ]

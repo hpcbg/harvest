@@ -42,6 +42,7 @@ class TickingFleet:
         self._t0, self._clock0, self._rate = time.monotonic(), clock_min, minutes_per_s
         self.submitted = []
         self.charging: Dict[str, str] = {}           # tractor -> charger
+        self.energy_use: Dict[str, Dict[str, Any]] = {}      # of simulated batteries, if any
         self.tractors = {str(t["id"]): (float(t.get("initial_soc_percent", 70)),
                                         (float(t["initial_location"]["x"]),
                                          float(t["initial_location"]["y"])))
@@ -58,7 +59,8 @@ class TickingFleet:
         return FleetSnapshot(
             grid=GridState(clock, 2.0, self.grid_cap, 0.0, "llano", 0.17),
             tractors=[TractorState(tid, soc, 30.0, True, tid in self.charging, None, pos,
-                                   False, 0.0) for tid, (soc, pos) in self.tractors.items()],
+                                   False, 0.0, self.energy_use.get(tid))
+                      for tid, (soc, pos) in self.tractors.items()],
             chargers=[ChargerState(cid, ChargerLevel("full" if cid in occupied else "off"),
                                    6.6 if cid in occupied else 0.0, occupied.get(cid))
                       for cid in self.chargers],

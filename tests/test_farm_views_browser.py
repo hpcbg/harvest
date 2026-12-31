@@ -143,6 +143,44 @@ class FarmViewsBrowserTest(unittest.TestCase):
         self.assertFalse(self.js("document.getElementById('lv-engine').disabled"))   # may choose again
 
     # ── what is on screen is said beside the picture, never on it ────────────
+    def test_a_battery_says_what_it_used_and_a_low_one_is_explained(self):
+        use = {"model": 1, "exhausted": False, "seq": 1, "elapsed_min": 60.0, "start_kwh": 35.84,
+               "driving_kwh": 0.5, "pto_kwh": 1.0, "standby_kwh": 0.3, "charged_kwh": 0.0,
+               "v2l_kwh": 0.0, "short_kwh": 0.0, "distance_m": 1000.0}
+        self.open("?webgl=off")
+        self.start()
+        fleet = self.stack.fleet
+        text = lambda: self.page.inner_text("#lv-sel")                          # noqa: E731
+
+        def card(tractor, soc, **changed):
+            home = fleet.tractors[tractor][1]
+            fleet.tractors[tractor] = (soc, home)
+            if changed:
+                fleet.energy_use[tractor] = {**use, **changed}
+            self.js(f"fvSelect('tractor', '{tractor}')")
+            self.wait("document.getElementById('lv-sel-battery')?.textContent"
+                      f".startsWith('{soc:.2f} %')")
+            return text()
+        # A tractor whose device says nothing about its use: nothing is said either.
+        plain = card("tractor_1", 78.88)
+        self.assertIn("78.88 % · 30.00 kWh left (as its device reports it)", plain)
+        self.assertNotIn("Used this farm day", plain)
+        # A simulated one: how much, on what, and that this is an estimate.
+        shown = card("tractor_1", 78.77, seq=2)
+        self.assertIn("simulation estimate", shown)
+        self.assertIn("driving 0.50 kWh (1000 m) · PTO work 1.00 · standby 0.30", shown)
+        self.assertFalse(self.js("!!document.getElementById('lv-sel-low')"))
+        # Low, then empty, then on a charger.
+        self.assertIn("At 2 % it stops.", card("tractor_2", 8.5, seq=2))
+        empty = card("tractor_3", 1.95, exhausted=True)
+        self.assertIn("It has stopped at 2 % and keeps its task. It goes on from 3 %.", empty)
+        self.assertIn("Nothing charges a tractor by itself here", empty)
+        self.js("lvEl('lv-fleetlist').open = true")
+        self.wait("document.getElementById('lv-fleetlist-body').textContent.includes('2.0 % empty')"
+                  " || document.getElementById('lv-fleetlist-body').textContent.includes('1.9 % empty')")
+        fleet.charging["tractor_3"] = fleet.chargers[0]
+        self.wait("document.getElementById('lv-sel-low').textContent.includes('It is being charged.')")
+
     def test_the_description_never_covers_the_picture(self):
         self.open()
         boxes = """(() => {const r = id => {const b = document.getElementById(id).getBoundingClientRect();

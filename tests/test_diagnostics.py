@@ -6,7 +6,9 @@ on whether a broker happens to be running on this machine.
 import os
 import time
 import unittest
+from types import SimpleNamespace
 
+from harvest_control.interface import TractorState
 from harvest_integrations import diagnostics as diag
 from harvest_integrations.runtime import FleetRuntime
 
@@ -192,7 +194,66 @@ class TestDeviceBackendRows(unittest.TestCase):
         self.assertEqual(rows["load_a"]["protocol"], "diagtest")
 
 
+class TestSimulatedBatteries(unittest.TestCase):
+    """Do the simulated tractors learn what they did, and does it add up?"""
+
+    USE = {"model": 1, "exhausted": False, "seq": 7, "elapsed_min": 60.0, "start_kwh": 35.84,
+           "driving_kwh": 0.5, "pto_kwh": 1.0, "standby_kwh": 0.3, "charged_kwh": 0.95,
+           "v2l_kwh": 0.2, "short_kwh": 0.0, "distance_m": 1000.0,
+           "parameters": {"capacity_kwh": 44.8, "driving_kwh_per_km": 0.5, "idle_kwh_per_h": 0.3,
+                          "charging_efficiency": 0.95}}
+
+    def row(self, use=USE, energy=34.79, **told):
+        told = {"accepted": True, "written": 9, "failed": 0, "last_error": None, "state": "active",
+                "run": "r", "tractors": {"tractor_1": {"distance_m": 1000.0}}, **told}
+        snapshot = SimpleNamespace(tractors=[TractorState(
+            id="tractor_1", soc_pct=energy / 0.448, energy_kwh=energy, available=True,
+            charging=False, current_task=None, energy_use=use)])
+        return diag._battery_row({"activity": told}, snapshot)
+
+    def test_a_real_tractor_reports_its_own_battery(self):
+        self.assertIsNone(diag._battery_row({}, SimpleNamespace(tractors=[])))
+        self.assertNotIn("Simulated batteries", [s["name"] for s in diag.collect(
+            None, diag.ClientRegistry())["services"]])
+
+    def test_the_balance_is_shown_and_checked(self):
+        name, state, detail, extra = self.row()
+        self.assertEqual((name, state), ("Simulated batteries", diag.SIMULATED))
+        self.assertIn("Estimate", detail)
+        self.assertIn("0.50 kWh driving, 1.00 PTO work, 0.30 standby, 0.95 charged", detail)
+        one = extra["batteries"]["tractors"]["tractor_1"]
+        self.assertEqual((one["unexplained_kwh"], one["odometer_m"], one["distance_m"]),
+                         (0.0, 1000.0, 1000.0))
+        self.assertIn("35.84 + 0.95 - 2.00 = 34.79 kWh", extra["facts"][0])
+        self.assertNotIn("UNEXPLAINED", extra["facts"][0])
+        self.assertEqual(extra["facts"][1], "the devices reckon with 0.5 kWh per km, 0.3 kWh per "
+                                            "hour of standing, and 95% of what a charger delivers")
+        wrong = self.row(energy=34.0)[3]
+        self.assertEqual(wrong["batteries"]["tractors"]["tractor_1"]["unexplained_kwh"], -0.79)
+        self.assertIn("-0.790 UNEXPLAINED", wrong["facts"][0])
+
+    def test_what_is_wrong_is_said(self):
+        for name, state, words, told in (
+                ("no farm day", diag.INACTIVE, "No farm day", {"state": "none"}),
+                ("paused", diag.SIMULATED, "paused", {"state": "held"}),
+                ("an old simulator", diag.FAILED, "start it again", {"accepted": False}),
+                ("not delivered", diag.FAILED, "Nothing is lost", {"last_error": "timeout"})):
+            with self.subTest(name):
+                row = self.row(**told)
+                self.assertEqual(row[1], state)
+                self.assertIn(words, row[2])
+        self.assertEqual(self.row(use=None)[1], diag.FAILED, "devices without the model")
+
+
 class TestCrossProtocolDemo(_EnvGuard):
+    def test_during_a_pause_it_says_why_nothing_happens(self):
+        demo, paused = diag.CrossProtocolDemo(), self.runtime.status()
+        self.runtime.status = lambda: {**paused, "activity": {"state": "held"}}
+        demo._run(self.runtime)
+        self.assertEqual(demo.status()["state"], "failed")
+        self.assertIn("paused", demo.status()["summary"])
+        self.assertEqual(demo.status()["steps"], [], "no command was given")
+
     def test_demo_passes_on_sim_backend(self):
         demo = diag.CrossProtocolDemo()
         self.assertTrue(demo.start(self.runtime))

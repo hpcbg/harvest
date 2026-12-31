@@ -1,7 +1,11 @@
-# Phase 4A handoff: Analytics, ROS 2 and FIWARE
+# Phase 4 handoff: Analytics, ROS 2 and FIWARE
 
-As of 2026-12-31, branch `feature/ros2-fiware-analytics`, on top of commit `fd8a4b4`. **Nothing is
-committed.** All work is in the working tree: 50 files changed, 79 new, plus this one.
+As of 2026-12-31, branch `feature/ros2-fiware-analytics`.
+
+- **Sections 1 to 16** are the record of Phase 4A, committed as `705bb04`. Where a later change made a
+  statement wrong, a note says so.
+- **[Section 17](#17-phase-4a1-batteries-that-react-farm-events-apart-from-technical-ones)** is
+  Phase 4A.1, the follow-up on top of that commit. It is in the working tree and **not committed**.
 
 This document is for whoever continues. It says what exists, why it is built that way, what was
 measured, what is still wrong, and what comes next. Details that have a manual of their own are linked:
@@ -30,6 +34,7 @@ measured, what is still wrong, and what comes next. Details that have a manual o
 14. [Limits and open defects](#14-limits-and-open-defects)
 15. [Next: Phase 4B](#15-next-phase-4b)
 16. [Advice for the next agent](#16-advice-for-the-next-agent)
+17. [Phase 4A.1: batteries that react, farm events apart from technical ones](#17-phase-4a1-batteries-that-react-farm-events-apart-from-technical-ones)
 
 ## 1. Where it stands
 
@@ -59,7 +64,7 @@ Phase 4A is implemented and was run end to end with all three engines, Isaac Sim
 - Camera images are not on ROS 2 yet.
 
 **From when is history available?** From the first start of this version on your computer; nothing
-earlier exists. The data-quality panel shows that moment ("History since"). The history of the test
+earlier exists. Diagnostics shows that moment ("History since"). The history of the test
 stack began on 2026-12-31 at 08:32:41 UTC with the first event and at 08:48:38 UTC with the first
 reading. It was deleted with that stack.
 
@@ -171,9 +176,9 @@ because scheduler, devices and engines know no ROS.
 | Persistent history from Orion-LD data | done | `analytics/collector.py`, `ingest.py`, `dds_intake.py`, `store.py` |
 | Time stamps, run identity, data quality | done | `runs.py`, `ingest.py`, `origins.py` |
 | Analytics API: filter, aggregate, thin out, export | done | `analytics/http.py`, `queries.py` |
-| Analytics tab: live, history, comparison, tractors, battery, energy, solar, chargers, activity, tasks, export, data quality | done | `web/analytics.js`, `dashboard.html` |
+| Analytics tab: live, history, comparison, tractors, battery, energy, solar, chargers, activity, tasks, export, data quality (since 4A.1 in Diagnostics) | done | `web/analytics.js`, `dashboard.html` |
 | ROS 2 with all three engines, switch, telemetry, diagnostics in the browser | done | `control/ros.py`, `harvest_ros/`, `ros_health.py` |
-| Configurable alerts, extensible framework | done, 17 rules | `analytics/rules.py` |
+| Configurable alerts, extensible framework | done, 17 rules (18 since 4A.1) | `analytics/rules.py` |
 | Direct ROS 2 → DDS → Orion-LD, as in HARMONY and WISEPACK | done | `harvest_integrations/dds/`, `docker-compose.yml` |
 | The same without the HTTP mirror, and a harmless command back | shown | `scripts/validate_dds.py`, parts `native`, `command` |
 | Compact sensor description in FIWARE, large streams on ROS 2 only | done | `dds/describe.py` (`RosSensorSet`) |
@@ -331,9 +336,10 @@ One workstation (24 cores, 62 GB, RTX 4090), everything on it. Method, tables an
 | Isaac Sim 6.0.1, headless | DDS | 6 of 6 | 99.9 % | 63.5 kWh, 5.4 kW (nobody was sent to charge) | none |
 
 The first two days had the same plan; one was told over HTTP, the other over DDS: 19.48 and 19.47 kWh per
-task. Notes, which are no warnings: every day says that the battery level stands still during work, because
-the simulated device has no consumption. The days with Lightweight over DDS and with MuJoCo also note twice
-that a charger still reported a tractor that had driven away (`charger.occupancy`).
+task. Notes, which are no warnings: every one of these days says that the battery level stands still during
+work, because the simulated devices had no consumption before Phase 4A.1. The days with Lightweight over DDS
+and with MuJoCo also note twice that a charger still reported a tractor that had driven away
+(`charger.occupancy`).
 
 With Isaac Sim, for three tractors together: `odom` 13.8, `/tf` 14, `joint_states` 4.6 and
 `battery_state` 2.8 messages per second. The node missed 389 of 10,125 engine reports, because it asks
@@ -416,10 +422,13 @@ two chargers with the real broker; uninterrupted operation for more than a few h
 
 | Picture | Shows |
 | --- | --- |
-| [`images/analytics-farm-day.png`](../images/analytics-farm-day.png) | the Analytics tab with a finished day (also in the README) |
+| [`images/analytics-farm-day.png`](../images/analytics-farm-day.png) | the Analytics tab with a finished day (also in the README; renewed in 4A.1) |
 | [`media/analytics/tractor3-stall-closed-day.jpg`](media/analytics/tractor3-stall-closed-day.jpg) | the stalled day as it was closed |
 | [`media/analytics/compare-two-days.jpg`](media/analytics/compare-two-days.jpg) | a comparison without a verdict, with the reasons |
 | [`media/analytics/test-fixture-charger-fault.jpg`](media/analytics/test-fixture-charger-fault.jpg) | **simulated fault**: the charger of the test fixture |
+
+The three pictures in `media/analytics/` show the page as it was in Phase 4A, with farm events and technical
+ones in one list. Pictures of both states: [section 17](#before-and-after).
 
 ## 13. Files
 
@@ -459,8 +468,9 @@ two chargers with the real broker; uninterrupted operation for more than a few h
 The ones that decide most:
 
 - Between two readings (1 s over DDS, 2 s over HTTP) up to two farm minutes pass. Task events are exact.
-- The simulated batteries do not discharge by driving. Energy per hectare or per task of a tractor cannot
-  be given.
+- **Batteries.** In Phase 4A driving and work drew nothing from a simulated battery. Since 4A.1 they do, as
+  an estimate from configured values ([section 17](#limits-of-this-phase)). Energy per hectare or per task is
+  still not given: no engine models soil, implement or load.
 - ROS 2 topics of HARVEST are on the project's Docker network, Isaac Sim's on the host's loopback. A
   program sees the one or the other.
 - The broker keeps only the newest value of an attribute. A broker with a stored text above its limit ends
@@ -513,7 +523,8 @@ In the order I would take them.
    apart. Compare equal with equal: engine, `config_hash`, source and activity. Median and median absolute
    deviation need a least number of readings, a rule for zero deviation, and no readings beside gaps.
    Good first candidates: power of a delivering charger, travel time per metre, time from assignment to
-   start, delay of messages. Not the battery: it is constant in simulation.
+   start, delay of messages. The battery only with real tractors: a simulated one follows a formula, so a
+   deviation would show an error in the formula, not in a battery.
 5. **Commands through the broker**, only if they are wanted: `dds/sandbox.py` has the pattern (signature, id,
    answer). The sender must repeat a command under the same id until it is answered, because the broker keeps
    none for a receiver it has not found. Today's `FarmCommand` goes another way and is not concerned.
@@ -586,3 +597,196 @@ export HARVEST_ISAAC_SIGNAL_PORT=49177 HARVEST_ISAAC_STREAM_PORT=47977 PYTHONDON
 - When a check passes at once, ask what it saw. "HARVEST's own node is heard" once passed on the messages of
   the test before it. When a check fails once in many runs, look for the cause and do not just repeat it:
   that is how the receivers came to light that the broker reaches three seconds late.
+
+## 17. Phase 4A.1: batteries that react, farm events apart from technical ones
+
+Two things were reported after Phase 4A: three battery lines that stayed at 80, 55 and 30 % through hours of
+driving and work, and an Analytics tab in which technical alerts hid what happened on the farm. A third,
+minor question was whether tractors can drive on every track the map draws.
+
+| | Phase 4A | Now |
+| --- | --- | --- |
+| Battery of a simulated tractor | changed by charging and V2L only | also pays for accepted metres, PTO work and standby. One balance for every engine |
+| An empty battery | had no effect | at 2 % the tractor stops and keeps its task, from 3 % it goes on. Live Farm and the new alert `battery.empty` say so |
+| Analytics | farm events and technical ones in one list | farm events only, and one small link when data is incomplete |
+| Diagnostics | the live state of the services | that, and for every stored run *Communication* and *Data quality and sources* |
+| `battery.constant` | noted on every day that the level stands still | speaks only if distance, PTO work and charge must have moved the level. Older days keep their old explanation |
+
+The manuals say how it works: [batteries](live-farm-simulation.md#tractor-batteries),
+[alerts and their places](analytics.md#alerts), [Diagnostics](integrations.md#diagnostics-view).
+
+**To use it**, stop HARVEST and start it again. A farm that is already running keeps the old device
+simulator, and Diagnostics then says so. Stored days stay as they are.
+
+### Before and after
+
+| | Phase 4A | Now |
+| --- | --- | --- |
+| Battery in Analytics, one Lightweight day | 80, 55 and 30 % until somebody charges | falls with driving, work and standby ([both in one picture](media/analytics/battery-before-after.jpg)) |
+| Battery in Live Farm | "driving is not drawn from it" | level, energy left and where the day's energy went ([both](media/analytics/live-farm-battery-before-after.jpg)) |
+| Analytics, a day with two technical faults | [9 events, one of them from the farm](media/analytics/analytics-phase4a.jpg) | [1 event: tractor 3 makes no progress](media/analytics/analytics-phase4a1.jpg) |
+| Diagnostics, the same day | [live state only](media/analytics/diagnostics-phase4a.jpg) | [also the stored run, with the other two events once each](media/analytics/diagnostics-phase4a1.jpg) |
+
+The two technical faults were injected into isolated test stacks: the broker away for 40 s, and all
+devices silent for 40 s. Tractor 3 stood for the known reason of [section 10](#10-the-tractor-3-stall).
+
+### One farm day on each engine
+
+Farm `pilot6_grid`, 08:04 to midnight, on isolated container stacks. Tractor 3 was asked to charge at
+13:00, the others not at all. Every engine finished 6 of 6 tasks.
+
+| Engine, tractor | Battery | Driven | Driving, kWh | PTO work, kWh | Standby, kWh | Time at work | Received, kWh | Unexplained, kWh |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Lightweight, 1 | 80.00 → 65.12 % | 169.9 m | 0.085 | 1.968 | 4.488 | 21 min | – | −0.0001 |
+| Lightweight, 2 | 55.00 → 44.46 % | 168.0 m | 0.084 | – | 4.549 | 20 min | – | 0.0000 |
+| Lightweight, 3 | 30.00 → 98.91 % | 265.4 m | 0.133 | – | 4.228 | 19 min | 34.686 | 0.0000 |
+| MuJoCo, 1 | 80.00 → 65.54 % | 174.0 m | 0.087 | 2.000 | 4.276 | 20 min | – | +0.0001 |
+| MuJoCo, 2 | 55.00 → 44.91 % | 172.9 m | 0.086 | – | 4.352 | 19 min | – | −0.0005 |
+| MuJoCo, 3 | 30.00 → 98.90 % | 269.8 m | 0.135 | – | 3.948 | 19 min | 34.398 | +0.0001 |
+| Isaac Sim, 1 | 80.00 → 65.11 % | 170.6 m | 0.085 | 1.994 | 4.469 | 21 min | – | +0.0004 |
+| Isaac Sim, 2 | 55.00 → 44.51 % | 174.1 m | 0.087 | – | 4.523 | 18 min | – | +0.0002 |
+| Isaac Sim, 3 | 30.00 → 98.93 % | 259.7 m | 0.130 | – | 4.265 | 19 min | 34.729 | 0.0000 |
+
+- *Unexplained* is the last level minus what start, charge and use add up to. The readings are rounded to
+  0.001 kWh, and there are six of them.
+- The charge was checked against another device. The chargers delivered 36.47, 36.17 and 36.51 kWh; times
+  0.95 that is 34.65, 34.36 and 34.68 kWh. The batteries took 0.1 % more, because the chargers report their
+  power cut to 0.1 kW.
+- Driving costs little here: 170 m are 0.085 kWh. Most of a day goes into standby and, for tractor 1, twelve
+  minutes of mowing at 10 kW.
+- On MuJoCo tractor 3 got stuck behind its charger (see the findings below). From then until the end of the
+  day, ten farm hours, its odometer stayed at 269.77 m. On the next day its stall was one open alert.
+
+**One reading at every station.** Level and energy were read at the same time from the device simulator, Live
+Farm's API, ROS 2, Orion-LD and the stored history: 110 s on Lightweight, 75 s on MuJoCo, 120 s on Isaac
+Sim, three tractors each. Between 219 and 577 readings per station were compared. The largest difference
+was 0.
+
+**An empty battery on the road** (MuJoCo, driving at 150 instead of 0.5 kWh/km, on the test stack only):
+tractor 2 drove 2.8 m/s when its level fell below 2 %. It stood still 1.4 s and 2.8 m later, kept its task,
+could be used again at 3 % after a charge was asked for, and drove on.
+
+### Why it is built this way
+
+| Decision | Reason | Not chosen |
+| --- | --- | --- |
+| The balance is kept in the device simulator | Every battery reading comes from there: OPC UA, Live Farm, ROS 2, FIWARE and Analytics read one battery | A second battery in the server, or one per engine |
+| The server tells it running totals, over the OPC UA connection that is there anyway | The engine's reports end at the server. A total that is lost, late or repeated changes nothing | Increments; a new port |
+| Farm minutes come from a counter of the device simulator that only rises | The clock is a time of day. After a restart it can look like hours of work | Differences of the clock |
+| What no report covers costs nothing | No invented discharge curve | Going on with the last speed |
+| The device states its own energy values, and the run records those | It reads its settings at every start of an engine, the server only when it starts itself | The server's configuration |
+| A level is judged against distance, work and charge | Not against itself. Standing still proves nothing, and use that a charge makes up for cancels out | Counting busy minutes, as version 1 did |
+| One function decides where an alert is shown, inside the database query | Lists, counts, filters and pages agree, also beyond 200 alerts. Unknown rules stay visible | Sorting in the browser |
+
+### Defects found on the way, and fixed
+
+Caused by the new consumption, and found on the running stacks:
+
+- A tractor that had been charged once stayed connected while it worked, was topped up from a distance and
+  called back from its task. Now the charge is over when a full tractor is given work.
+
+Older than this phase:
+
+- After a broker outage, "charging without delivery" was raised by mistake: missed readings come in device by
+  device, and a rule compared two of different moments.
+- When all devices came back after a joint outage, each that answered a second later raised an alert of its
+  own.
+- A service failure that went on into the next farm day was shown for the first day only.
+- The simulated devices passed over `config.local.yaml`, which HARVEST applies.
+- The odometer counted a blocked tractor that only rocked on the spot: about 6 m in 10 farm hours against
+  a charger cabinet on MuJoCo. That is little energy, but it closed the stall alert again and again while the
+  tractor was still stuck. Now only what takes it away from there counts.
+
+### Tracks on the map
+
+On the pilot farms both drawn tracks can be driven along their whole length, in both directions and with a
+trailer; at the crossing at least 4.6 m are free. Of the 36 possible ways between the three parking places
+and the six tasks, 21 use the main track, and without it they get up to 234 m longer. The planner knows no
+list of lanes: it searches all free ground, so a drawn track cannot be missing from it.
+
+Driven paths follow the drawn routes. Distance between the two on the farm day above, five positions per
+second, 08:04 to 13:34:
+
+| | Tractors 1 and 2, 99 % of the way | Tractor 3 with and without its trailer |
+| --- | --- | --- |
+| Lightweight | 0.01 m | within 0.02 m |
+| MuJoCo | 1.6 m, in bends | middle 0.23 m; up to 3.8 m at the charging bay, see the findings below |
+| Isaac Sim | 1.0 m, while turning | middle 0.04 m; up to 5.4 m for two seconds, until the path for the trailer replaces the drawn one |
+
+Something fixed was touched twice: a trellis by tractor 2 on Isaac Sim, which turned on the spot in its lane,
+and the charger by tractor 3 on MuJoCo.
+
+The large `default` farm has no cross track. Between its blocks the row anchors leave 1.2 m, and the tractor
+is 1.36 m wide, so tractors go around. The way from the depot to its 20 tasks adds up to 23.1 km; one cross
+track of 8 m would make it 11.4 km. A small test farm shows this
+(`tests/test_farm_model.py`, `CrossTrackTests`). No farm was changed.
+
+### What was exercised, and what was not
+
+| | Really run | Only in tests with fixtures |
+| --- | --- | --- |
+| Engines | Lightweight, MuJoCo and Isaac Sim 6.0.1, each in containers with Orion-LD, ROS 2 over DDS and the history | – |
+| Consumption | driving, standby, PTO work, charging, an empty battery (MuJoCo) | V2L and its limit of 5 %, restarts of each process, a counter that was reset, late and repeated documents |
+| Farm profile | `pilot6_grid` | the other profiles, their settings only |
+| Technical alerts | broker outage, silent devices | a frozen signal, lost DDS messages, more than 200 alerts |
+
+Tests: the complete suite, 60 modules with 1,403 tests, has no failure; one is skipped as before
+(`test_canopy_clearance`). A browser went through all five tabs on each of the three stacks, light and dark,
+1440 and 390 px wide, and through a stored day from Analytics to Diagnostics and back: 30 of 30 checks each.
+The stack check of the project (`./validate_harvest_stack.sh`) passes on each as well. The browser tests of
+both tabs also pass when every answer of the history takes a random time of up to 0.9 s.
+
+### Limits of this phase
+
+- **An estimate, not a measurement.** 0.5 kWh/km and 0.3 kWh/h are configured values, the PTO power is the
+  task's own. Slopes, soil, a towed load, temperature, ageing and solar panels on a tractor are not modelled.
+  Against the only recorded real mission the same formula gives 37 % too much energy in all: +48 % for PTO
+  work, −65 % for driving (from 1 km of data), −21 % for standing
+  ([telemetry.md](telemetry.md#real-vs-harvest-model)).
+- Standby runs at night too, 7.2 kWh in 24 farm hours. A real tractor is switched off.
+- **Nothing charges a tractor by itself.** Without a request, tractor 3 (30 % at the start) is empty on its
+  second farm day. The page says so.
+- A charge begins with the request, not when the tractor arrives: the simulated charger connects at once.
+- What tractors do while HARVEST itself is down is not billed. A minute without reports costs nothing.
+- Replays, real telemetry and the calculations of Operations are untouched, so Operations and Live Farm can
+  differ: one plans distances, the other counts them.
+- A day's closing record grows with the number of tractors. Over DDS it fits for up to 39; for more, its
+  details reach the broker over HTTP only.
+
+### Findings outside this change
+
+Not fixed here, each for a decision or a phase of its own.
+
+| Finding | Where it shows |
+| --- | --- |
+| No traffic coordination: tractors block each other, most often with MuJoCo on the `default` farm | `tractor.stalled` reports it; the stall is kept as evidence |
+| Live Farm never sends a tractor to charge | an empty battery on the second farm day |
+| On MuJoCo a tractor can roll past its charging bay and get stuck behind the charger. In a bend the vehicle is about 0.6 m/s faster than told, then slides up to 2.4 m while it turns to face the charger | on all three farm days on which tractor 3 was sent to charge after its last task. It is charged all the same, but cannot leave: `tractor.stalled` |
+| The `default` farm lacks a cross track | trips of twice the length |
+| The six tasks of the pilot farms have fixed dates | from the second farm day on, work begins at midnight |
+| The scheduler sometimes moves a task back and forth between two tractors | both turn for a new goal ([manual](live-farm-simulation.md#when-tractors-meet)) |
+| Two crashes of Orion-LD, known since Phase 4A | not reported to its developers yet |
+
+### Files of this phase
+
+| New | Purpose |
+| --- | --- |
+| `harvest_integrations/activity.py` | what each tractor did, as running totals; the writer that delivers them |
+| `harvest_integrations/simulators/battery.py` | the energy balance and its limits |
+| `harvest_integrations/analytics/energy.py` | what stored readings say a battery should have done |
+| `web/diagnostics.js`, `web/stored.js` | stored runs in Diagnostics; the event list both tabs share |
+| `tests/test_live_energy.py`, `test_live_energy_days.py`, `test_diagnostics_browser.py`, `support/mixed_day.py` | reference cases and wire tests; farm days in virtual time; the split of the tabs in a browser |
+
+| Changed | What |
+| --- | --- |
+| `simulators/{farm_state,opcua_server,farm_sim}.py` | uses the balance, publishes it, reads the same settings as HARVEST |
+| `motion.py`, `tasks.py`, `runtime.py`, `runs.py`, `server.py` | time by activity, PTO given, delivery to the devices, energy model in the run |
+| `devices/{base,opcua_io,fleet_backend}.py`, `harvest_control/interface.py`, `codec.py` | optional points, one request per device, `energy_use` in the snapshot |
+| `simulators/isaac/contract.py` | an empty tractor gets no goal; used by all three engines |
+| `analytics/{rules,queries,summary,http}.py` | places of alerts, whole-run counts, reworked battery rules |
+| `diagnostics.py`, `dashboard.html`, `web/analytics.js`, `web/farmview.js` | battery card, stored runs in Diagnostics, battery rows in Live Farm |
+| `farm/profiles.py`, `dataset/recorder.py` | a helper made public; a text about batteries |
+| `README.md`, `docs/`, other tests | manuals, this section, adapted and added cases |
+
+`harvest_integrations/` is left out where a path begins with `simulators/`, `devices/`, `analytics/` or a file
+name of that folder.

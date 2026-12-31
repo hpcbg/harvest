@@ -45,6 +45,7 @@ ALERT_STATES = ("open", "resolved")
 _RUN_ID = re.compile(r"[A-Za-z0-9\-]{8,64}")
 _ASSET = re.compile(r"[A-Za-z0-9_.\-]{1,120}")
 _CURSOR = re.compile(r"-?\d{1,16}:[A-Za-z0-9_.\-]{1,160}")
+_ALERT_ID = re.compile(r"[A-Za-z0-9_.\-]{1,160}")
 
 
 class BadQuery(ValueError):
@@ -112,13 +113,22 @@ def moment(value: Optional[str], clock: str, name: str) -> Optional[float]:
     return number * 1000.0 if clock == "utc" else number
 
 
-def page_cursor(value: Optional[str]) -> Optional[Tuple[int, str]]:
+def ids_of(value: Optional[str]) -> List[str]:
+    items = [v.strip() for v in (value or "").split(",") if v.strip()]
+    if len(items) > MAX_PAGE or any(not _ALERT_ID.fullmatch(v) for v in items):
+        raise BadQuery("alert_id is not valid")
+    return list(dict.fromkeys(items))
+
+
+def page_cursor(value: Optional[str], grouped: bool = False) -> Optional[Tuple[Any, ...]]:
+    """Where a page ends: a time and an id, after ``0`` or ``1`` if it is grouped."""
     if value in (None, ""):
         return None
-    if not _CURSOR.fullmatch(str(value)):
+    group, text = (str(value)[:1], str(value)[2:]) if grouped else ("", str(value))
+    if not _CURSOR.fullmatch(text) or (grouped and str(value)[:2] not in ("0:", "1:")):
         raise BadQuery("cursor is not valid")
-    first, _, second = str(value).partition(":")
-    return int(first), second
+    first, _, second = text.partition(":")
+    return (int(group), int(first), second) if grouped else (int(first), second)
 
 
 # --------------------------------------------------------------------------- #
@@ -130,6 +140,10 @@ class History:
     def __init__(self, path: Path, now=time.time, max_steps: int = MAX_STEPS):
         self._now = now
         self.db = connect_reader(Path(path), max_steps=max_steps)
+        # Where an alert is shown is decided in one place, and here inside the
+        # query: what is filtered and counted is the whole run, not one page.
+        self.db.create_function("shown_in", 2, rules.destination, deterministic=True)
+        self.db.create_function("of_a_service", 1, rules.of_a_service, deterministic=True)
 
     def __enter__(self) -> "History":
         return self
@@ -221,26 +235,94 @@ class History:
                 body = json.loads(stored["body"])
                 item["headline"] = body["headline"]
                 item["coverage"] = {k: body["coverage"][k] for k in ("pct", "status")}
-            item["alerts"] = self._alert_counts(run["run_id"])
+            item["alerts"] = self._alert_counts(*self._alerts_of(run))
             out.append(item)
         more = len(rows) > count
         last = rows[count - 1] if more else None
         return {"runs": out, "next_cursor": (
             f"{last['started_ms'] or last['first_seen_ms']}:{last['run_id']}" if last else None)}
 
-    def _alert_counts(self, run_id: str) -> Dict[str, Any]:
+    @staticmethod
+    def _alerts_of(run: Dict[str, Any]) -> Tuple[str, List[Any]]:
+        """The alerts that matter to a run: its own, and the failures of services
+        that overlap it.  Those belong to no run; one that began in the run
+        before and went on into this one is stored under that run."""
+        start, end = summary.run_bounds(run)
+        return ("(run_id = ? OR (first_ms <= ? AND last_ms >= ? "
+                "AND (run_id IS NULL OR of_a_service(rule))))",
+                [run["run_id"], end if run["state"] == "closed" and end else 2 ** 62, start or 0])
+
+    def _alert_counts(self, where: str, args: Sequence[Any]) -> Dict[str, Any]:
         """``open`` and ``resolved`` count everything; a note ("info") is no
-        alarm, so the same alerts are also counted by severity."""
-        out: Dict[str, Any] = {"open": 0, "resolved": 0,
-                               "open_by_severity": {name: 0 for name in SEVERITIES},
-                               "by_severity": {name: 0 for name in SEVERITIES}}
-        for state, severity, count in self.db.execute(
-                "SELECT state, severity, COUNT(*) FROM alerts WHERE run_id = ? "
-                "GROUP BY state, severity", (run_id,)):
-            out[state] += count
-            out["by_severity"][severity] += count
-            if state == "open":
-                out["open_by_severity"][severity] = count
+        alarm, so the same alerts are also counted by severity.  Once for all of
+        them and once for each place where alerts are shown."""
+        def empty() -> Dict[str, Any]:
+            return {"open": 0, "resolved": 0,
+                    "open_by_severity": {name: 0 for name in SEVERITIES},
+                    "by_severity": {name: 0 for name in SEVERITIES}}
+        out = empty()
+        out["by_destination"] = {name: empty() for name in rules.DESTINATIONS}
+        out["by_rule"] = {}
+        for place, rule, state, severity, count in self.db.execute(
+                "SELECT shown_in(rule, category), rule, state, severity, COUNT(*) FROM alerts "
+                f"WHERE {where} GROUP BY 1, 2, 3, 4", tuple(args)):
+            out["by_rule"][rule] = out["by_rule"].get(rule, 0) + count
+            for part in (out, out["by_destination"][place]):
+                part[state] += count
+                for name in ("by_severity", *(["open_by_severity"] if state == "open" else [])):
+                    part[name][severity] = part[name].get(severity, 0) + count
+        return out
+
+    def _reliability(self, run: Dict[str, Any], body: Dict[str, Any],
+                     notes: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Whether the figures and charts of a run can be read as they stand, and
+        if not, why.  The details are for the Diagnostics tab."""
+        told = [note for note in notes
+                if note["level"] == "warning" and note["destination"] != rules.ANALYTICS]
+        why = [note["text"] for note in told]
+        gaps = [g for g in body["coverage"].get("gaps") or [] if g["reason"] != "held"]
+        if gaps:
+            why.append(f"{len(gaps)} gap{'s' if len(gaps) > 1 else ''} in the readings.")
+        where, args = self._alerts_of(run)
+        for rule, category in self.db.execute(
+                f"SELECT DISTINCT rule, category FROM alerts WHERE {where} AND severity != 'info' "
+                "ORDER BY rule", tuple(args)):
+            if rules.casts_doubt(rule, category) and rule not in {note["rule"] for note in told}:
+                known = rules.BY_ID.get(rule)
+                why.append(f"{known.title if known else rule}.")
+        if run["state"] != "closed":
+            why.extend(self._service_doubts())
+        return {"complete": not why, "reasons": why[:8]}
+
+    def _losses(self, run: Dict[str, Any]) -> Dict[str, Any]:
+        """What was written down about missing readings while the run went on:
+        whose, when, and which numbers of messages never came."""
+        start, end = summary.run_bounds(run)
+        until = end if run["state"] == "closed" and end else 2 ** 62
+        where = ("reason != 'held' AND (run_id = ? OR (run_id IS NULL AND start_ms <= ? "
+                 "AND (end_ms IS NULL OR end_ms >= ?)))")
+        args = (run["run_id"], until, start or 0)
+        rows = [{**dict(r), "destination": rules.DATA_QUALITY if r["scope"] == "device"
+                 else rules.COMMUNICATION} for r in self.db.execute(
+            "SELECT scope, asset_id, reason, start_ms, end_ms, farm_start, farm_end, detail "
+            f"FROM gaps WHERE {where} ORDER BY start_ms DESC, gap_id DESC LIMIT 60", args)]
+        return {"count": self.db.execute(f"SELECT COUNT(*) FROM gaps WHERE {where}",
+                                         args).fetchone()[0], "newest": rows}
+
+    def _service_doubts(self) -> List[str]:
+        """What keeps new readings, or a verdict on them, from a day that is running."""
+        status = read_meta(self.db, "collector_status") or {}
+        beat = read_meta(self.db, "collector_heartbeat_ms")
+        if beat is None or self._now() * 1000 - beat >= COLLECTOR_FRESH_S * 1000:
+            return ["The history service does not report, so nothing new is being recorded."]
+        out = []
+        if (status.get("broker") or {}).get("reachable") is False:
+            out.append("The context broker does not answer, so nothing new arrives.")
+        failed = [f.get("title") or rule for rule, f in
+                  ((status.get("rules") or {}).get("failures") or {}).items()
+                  if rules.destination(rule) == rules.ANALYTICS]
+        out.extend(f'The rule "{title}" stopped with an error and watches nothing.'
+                   for title in failed)
         return out
 
     # ---------------------------------------------------------------- summary --
@@ -252,9 +334,12 @@ class History:
             body, computed = json.loads(stored["body"]), stored["computed_ms"]
         else:
             body, computed = summary.summarise(self.db, run), int(self._now() * 1000)
+        notes = summary.placed(body["data_quality"])
         return {"run": self.describe_run(run, config=True), "computed_ms": computed,
-                "final": bool(run["finalized"]), "alerts": self._alert_counts(run["run_id"]),
-                "provenance": self._provenance(run), **body}
+                "final": bool(run["finalized"]),
+                "alerts": self._alert_counts(*self._alerts_of(run)),
+                "reliability": self._reliability(run, body, notes), "losses": self._losses(run),
+                "provenance": self._provenance(run), **body, "data_quality": notes}
 
     def compare(self, first: Optional[str], second: Optional[str]) -> Dict[str, Any]:
         if not first or not second or first == second:
@@ -399,38 +484,53 @@ class History:
 
     def alerts(self, run_id: Optional[str] = None, *, state: Optional[str] = None,
                severity: Optional[str] = None, category: Optional[str] = None,
-               asset_id: Optional[str] = None, limit: Optional[str] = None,
+               destination: Optional[str] = None, asset_id: Optional[str] = None,
+               tractor: Optional[str] = None, alert_id: Optional[str] = None,
+               order: Optional[str] = None, limit: Optional[str] = None,
                cursor: Optional[str] = None) -> Dict[str, Any]:
         """Alerts of one run, or -- without a run -- of the services themselves
-        and every run, newest first."""
+        and every run, newest first; with ``order=open_first`` those still open
+        before all others.
+
+        ``counts`` is about everything the run, the place and the equipment
+        select, whatever the state, the severity and the page."""
         count = whole(limit, "limit", 100, 1, MAX_PAGE)
+        open_first = one_of(order, ("newest", "open_first"), "order") == "open_first"
         where, args = ["1 = 1"], []
-        run = None
-        if run_id:
-            run = self._run_row(run_id)
-            start, end = summary.run_bounds(run)
-            # Service failures belong to no run; those that overlap this one matter to it.
-            where.append("(run_id = ? OR (run_id IS NULL AND last_ms >= ? AND first_ms <= ?))")
-            args.extend((run["run_id"], start or 0,
-                         end if run["state"] == "closed" and end else 2 ** 62))
-        for column, value in (("state", one_of(state, ALERT_STATES, "state")),
-                              ("severity", one_of(severity, SEVERITIES, "severity")),
-                              ("category", one_of(category, CATEGORIES, "category"))):
-            if value:
-                where.append(f"{column} = ?")
-                args.append(value)
+
+        def only(column: str, values: Sequence[str]) -> None:
+            if values:
+                where.append(f"{column} IN ({','.join('?' * len(values))})")
+                args.extend(values)
+
+        run = self._run_row(run_id) if run_id else None
+        if run:
+            mine, bound = self._alerts_of(run)
+            where.append(mine)
+            args.extend(bound)
+        only("category", many_of(category, CATEGORIES, "category"))
+        only("shown_in(rule, category)", many_of(destination, rules.DESTINATIONS, "destination"))
+        about = "(SELECT value FROM json_each(COALESCE(related, json_array(asset_id))))"
         assets = assets_of(asset_id)
         if assets:
-            where.append("EXISTS (SELECT 1 FROM json_each(related) WHERE value IN "
+            where.append(f"EXISTS (SELECT 1 FROM {about} WHERE value IN "
                          f"({','.join('?' * len(assets))}))")
             args.extend(assets)
-        after = page_cursor(cursor)
+        if tractor:
+            self._concerning(run, tractor, about, where, args)
+        counts = self._alert_counts(" AND ".join(where), args)
+        only("state", many_of(state, ALERT_STATES, "state"))
+        only("severity", many_of(severity, SEVERITIES, "severity"))
+        only("alert_id", ids_of(alert_id))
+        after = page_cursor(cursor, open_first)
+        place = "(state = 'open'), first_ms, alert_id" if open_first else "first_ms, alert_id"
         if after:
-            where.append("(first_ms, alert_id) < (?, ?)")
+            where.append(f"({place}) < ({','.join('?' * len(after))})")
             args.extend(after)
         rows = [dict(r) for r in self.db.execute(
-            f"SELECT * FROM alerts WHERE {' AND '.join(where)} "
-            "ORDER BY first_ms DESC, alert_id DESC LIMIT ?", (*args, count + 1))]
+            f"SELECT *, shown_in(rule, category) AS destination FROM alerts "
+            f"WHERE {' AND '.join(where)} "
+            f"ORDER BY {place.replace(',', ' DESC,')} DESC LIMIT ?", (*args, count + 1))]
         out = []
         for row in rows[:count]:
             row["evidence"] = json.loads(row["evidence"]) if row["evidence"] else {}
@@ -439,15 +539,33 @@ class History:
             if row["detected_ms"] is not None:
                 row["seconds_to_detect"] = round((row["detected_ms"] - row["first_ms"]) / 1000.0, 1)
             known = rules.BY_ID.get(row["rule"])
-            row["rule_title"] = known.title if known else row["rule"]
-            row["meaning"] = known.meaning if known else ""
-            row["causes"] = list(known.causes) if known else []
-            row["checks"] = list(known.checks) if known else []
-            row["metrics"] = list(known.metrics) if known else []
+            # As the rule was understood when it raised this alert.
+            texts = known.explain(row["rule_version"]) if known else {
+                "title": row["rule"], "meaning": "", "causes": [], "checks": [], "metrics": []}
+            row["rule_title"] = texts.pop("title")
+            row.update(texts)
             out.append(row)
         last = out[-1] if len(rows) > count else None
-        return {"run": self.describe_run(run) if run else None, "alerts": out,
-                "next_cursor": f"{last['first_ms']}:{last['alert_id']}" if last else None}
+        group = f"{int(last['state'] == 'open')}:" if last and open_first else ""
+        return {"run": self.describe_run(run) if run else None, "alerts": out, "counts": counts,
+                "next_cursor": f"{group}{last['first_ms']}:{last['alert_id']}" if last else None}
+
+    def _concerning(self, run: Optional[Dict[str, Any]], tractor: str, about: str,
+                    where: List[str], args: List[Any]) -> None:
+        """What one tractor's view shows: everything about it, and everything
+        that is about no tractor in particular."""
+        name, = assets_of(tractor) or [""]
+        others = [t for t in self._tractors_of(run) if t != name] if run else []
+        where.append(f"(EXISTS (SELECT 1 FROM {about} WHERE value = ?) OR NOT EXISTS "
+                     f"(SELECT 1 FROM {about} WHERE value IN ({','.join('?' * len(others))})))")
+        args.extend([name, *others])
+
+    def _tractors_of(self, run: Dict[str, Any]) -> List[str]:
+        config = json.loads(run["config"]) if run["config"] else {}
+        seen = self.db.execute(
+            "SELECT DISTINCT asset_id FROM series WHERE run_pk = ? AND metric IN "
+            "('tractor.soc_pct', 'motion.distance_m', 'telemetry.soc_pct')", (run["run_pk"],))
+        return sorted({str(t) for t in config.get("tractors") or []} | {r[0] for r in seen})
 
     # ----------------------------------------------------------------- health --
     def health(self) -> Dict[str, Any]:
@@ -574,7 +692,8 @@ _COMPARED = (
     ("chargers", "Charger ratings (kW)", True), ("loads", "Farm loads (kW)", True),
     ("grid_cap_kw", "Grid cap (kW)", True), ("off_grid", "Off-grid", True),
     ("pv_peak_kw", "PV peak (kW)", True), ("storage_kwh", "Storage (kWh)", True),
-    ("battery_capacity_kwh", "Battery capacity (kWh)", True), ("tariffs", "Tariffs", True),
+    ("battery_capacity_kwh", "Battery capacity (kWh)", True),
+    ("energy_model", "Battery energy model", True), ("tariffs", "Tariffs", True),
     ("task_set", "Task set", True), ("tasks_total", "Number of tasks", True),
     ("task_seed", "Task seed", False), ("farm_minutes_per_s", "Farm minutes per second", False),
     ("engine", "Engine", False), ("source_kind", "Source", True),

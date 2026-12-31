@@ -44,6 +44,8 @@ class OpcUaDeviceIO:
         self._points: Dict[str, PointSpec] = endpoint.points
         self._client = None
         self._nodes: Dict[str, object] = {}
+        self._object = self._index = None
+        self._texts: Dict[str, object] = {}                 # nodes for documents, by address
 
     # -- connection management ------------------------------------------------
     def _ensure_connected(self) -> bool:
@@ -51,6 +53,7 @@ class OpcUaDeviceIO:
             return True
         client = None
         try:
+            from asyncua import ua
             from asyncua.sync import Client  # lazy: optional dep
             client = Client(self._url)
             client.connect()
@@ -60,8 +63,13 @@ class OpcUaDeviceIO:
             obj = _get_child(root, path)
             nodes: Dict[str, object] = {}
             for spec in self._points.values():
-                nodes[spec.name] = _get_child(obj, [f"{idx}:{spec.address}"])
+                try:
+                    nodes[spec.name] = _get_child(obj, [f"{idx}:{spec.address}"])
+                except ua.uaerrors.BadNoMatch:
+                    if not spec.optional:
+                        raise
             self._client, self._nodes = client, nodes
+            self._object, self._index = obj, idx
             return True
         except Exception:
             # Close it, whether the session is open but unusable or was refused:
@@ -82,8 +90,8 @@ class OpcUaDeviceIO:
                 self._client.disconnect()
             except Exception:
                 pass
-        self._client = None
-        self._nodes = {}
+        self._client = self._object = self._index = None
+        self._nodes, self._texts = {}, {}
 
     # -- DeviceIO -------------------------------------------------------------
     def read(self) -> Optional[Dict[str, float]]:
@@ -92,11 +100,13 @@ class OpcUaDeviceIO:
         try:
             if not self._ensure_connected():
                 return None
-            out: Dict[str, float] = {}
-            for spec in self._points.values():
-                value = self._nodes[spec.name].read_value()
-                out[spec.name] = float(value) * spec.scale
-            return out
+            # One request for the whole device: its readings belong together.
+            specs = [spec for spec in self._points.values() if spec.name in self._nodes]
+            nodes = [self._nodes[spec.name] for spec in specs]
+            read_all = getattr(self._client, "read_values", None)
+            values = read_all(nodes) if read_all else [node.read_value() for node in nodes]
+            return {spec.name: float(value) * spec.scale for spec, value in zip(specs, values)
+                    if value is not None or not spec.optional}
         except Exception:
             # Drop the session; the next poll reconnects (TEMPO pattern).
             self._disconnect()
@@ -135,6 +145,32 @@ class OpcUaDeviceIO:
             raise ConnectionError(
                 f"OPC-UA write failed: {self._endpoint.device_id}.{point}: {exc}"
             ) from exc
+
+    def write_text(self, address: str, text: str) -> bool:
+        """Writes a document to the String node ``address`` of this device.
+
+        Never opens a connection of its own: a device that does not answer is
+        found by reading it, and nobody waits for it here.  False when the device
+        has no such node.
+        """
+        if self._client is None:
+            raise ConnectionError(f"{self._endpoint.device_id} is not connected")
+        from asyncua import ua
+        try:
+            if address not in self._texts:
+                try:
+                    self._texts[address] = _get_child(self._object, [f"{self._index}:{address}"])
+                except ua.uaerrors.BadNoMatch:
+                    self._texts[address] = None
+            node = self._texts[address]
+            if node is None:
+                return False
+            node.write_value(str(text), ua.VariantType.String)
+            return True
+        except Exception as exc:
+            self._disconnect()
+            raise ConnectionError(
+                f"OPC-UA write failed: {self._endpoint.device_id}.{address}: {exc}") from exc
 
     def close(self) -> None:
         self._disconnect()

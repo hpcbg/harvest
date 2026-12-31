@@ -7,7 +7,7 @@ from pathlib import Path
 
 from harvest_integrations.analytics import kpis, summary
 from harvest_integrations.analytics.kpis import Timeline
-from tests.support.history import START_MS, FakeFarm, History
+from tests.support.history import ENERGY_MODEL, START_MS, FakeFarm, History
 
 
 def samples(values, *, step_ms=2000, farm_step=2.0, start_ms=0, farm=0.0):
@@ -301,6 +301,61 @@ class TestSummary(unittest.TestCase):
         signals = {t["asset_id"]: t["battery_signal"] for t in body["tractors"]}
         self.assertEqual(signals, {"tractor_1": "constant", "tractor_2": "constant_while_idle"})
         self.assertIn("battery_constant", [q["code"] for q in body["data_quality"]])
+
+    def test_what_a_still_level_means_depends_on_the_recorded_model(self):
+        """The same readings; what they say follows from what the run recorded."""
+        def signals(**config):
+            farm = FakeFarm(**config)
+            for row in farm.tractors.values():
+                row["fixed"] = True
+            farm.drive("tractor_1", "T2", speed=1.0)
+            self.history.play(farm, 60)                 # 120 m: 0.15 % of the battery
+            body = self._summary(farm)
+            return ({t["asset_id"]: t["battery_signal"] for t in body["tractors"]},
+                    [(q["level"], q["text"]) for q in body["data_quality"]
+                     if q["code"] == "battery_constant"])
+        for name, config in (("before the model", {}), ("no model", {"energy_model": None})):
+            with self.subTest(name):
+                seen, notes = signals(**config)
+                self.assertEqual(seen, {"tractor_1": "constant",
+                                        "tractor_2": "constant_while_idle"})
+                self.assertEqual(notes, [("info", (
+                    "Battery level did not change while driving and working (tractor_1). The "
+                    "simulated devices model no consumption for either, so this says nothing "
+                    "about battery health."))])
+        seen, ((level, text),) = signals(energy_model=ENERGY_MODEL)
+        self.assertEqual(seen, {"tractor_1": "constant", "tractor_2": "constant_while_idle"})
+        self.assertEqual(level, "warning")
+        self.assertNotIn("no consumption", text)
+
+    def test_a_still_level_after_too_little_use_is_not_judged(self):
+        farm = FakeFarm(energy_model=ENERGY_MODEL)
+        for row in farm.tractors.values():
+            row["fixed"] = True
+        farm.drive("tractor_1", "T2", speed=0.5)
+        self.history.play(farm, 60)                     # 60 m
+        body = self._summary(farm)
+        self.assertEqual({t["asset_id"]: t["battery_signal"] for t in body["tractors"]},
+                         {"tractor_1": "constant_unjudged", "tractor_2": "constant_while_idle"})
+        self.assertNotIn("battery_constant", [q["code"] for q in body["data_quality"]])
+
+    def test_what_a_tractor_used_and_received(self):
+        farm = FakeFarm(energy_model=ENERGY_MODEL)
+        farm.work("tractor_1", "T1")                    # 10 kW for 12 farm minutes
+        self.history.play(farm, 6)
+        farm.motion["tractor_1"].update(task_id=None, at_task=False)
+        farm.plug_in("tractor_1", "charger_1", 6.0)     # 6 kW for 30 farm minutes
+        self.history.play(farm, 15)
+        farm.unplug("tractor_1")
+        self.history.play(farm, 5)
+        one = next(t for t in self._summary(farm)["tractors"] if t["asset_id"] == "tractor_1")
+        self.assertEqual(one["battery_signal"], "varies")
+        self.assertAlmostEqual(one["pto_work_min"]["value"], 11.0, delta=1.0)
+        self.assertAlmostEqual(one["charge_received_kwh"]["value"], 3.0, delta=0.15)
+        # Two farm minutes between readings: one interval of either may count to the other.
+        change = one["battery_change_by_activity_kwh"]
+        self.assertAlmostEqual(change["working"], -2.0, delta=0.55)
+        self.assertAlmostEqual(change["charging"], 0.95 * 3.0 - 0.15, delta=0.55)
 
     def test_what_the_charger_says_after_its_tractor_left_is_counted_apart(self):
         farm = FakeFarm()

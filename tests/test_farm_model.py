@@ -15,6 +15,7 @@ from harvest_integrations.farm import (build_layout, conventions, export, invent
                                        profiles, validate_layout)
 from harvest_integrations.farm import assets as asset_lib
 from harvest_integrations.farm.routes import RouteMap, route_length
+from harvest_integrations.farm.trailer import plan_tow_path
 from harvest_integrations.farm.vehicle import VEHICLE
 from main import load_yaml_with_local
 
@@ -234,6 +235,73 @@ class RouteTests(unittest.TestCase):
         self.assertTrue(plan["ok"])
         self.assertGreater(plan["length_m"], 20.0)       # 5 m as the crow flies
         self.assertIsNone(self._clear_of_rows(plan["points"], 0.5))
+
+
+class CrossTrackTests(unittest.TestCase):
+    """What the farm map draws as a track can be driven; what only looks like
+    one is a gap that the anchors of the vine rows close."""
+
+    def tow(self, layout, points):
+        """Can tractor and trailer drive this polyline?"""
+        heading = math.degrees(math.atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]))
+        return plan_tow_path(points, heading, shapes=[
+            s for s in inventory.collision_shapes(layout) if s.get("route", True)])
+
+    def test_every_drawn_track_is_free_from_end_to_end_also_with_a_trailer(self):
+        drawn = 0
+        for profile in profiles.REGISTRY:
+            layout = layout_for(profile)
+            routes = RouteMap(layout)
+            for track in layout["tracks"]:
+                x0, y0, x1, y1 = track["rect"]
+                x, y = (x0 + x1) / 2, (y0 + y1) / 2
+                ends = [(x, y0 + 3), (x, y1 - 3)] if y1 - y0 > x1 - x0 else [(x0 + 3, y), (x1 - 3, y)]
+                drawn += 1
+                with self.subTest(profile=profile, track=track["id"]):
+                    self.assertTrue(routes.segment_free(*ends))
+                    self.assertTrue(self.tow(layout, ends).ok)
+                    self.assertTrue(self.tow(layout, ends[::-1]).ok)
+        self.assertGreaterEqual(drawn, 6)
+
+    def test_a_trailer_can_turn_from_one_drawn_track_into_the_other(self):
+        layout = layout_for("pilot6_grid")
+        main_track, cross = (next(t["rect"] for t in layout["tracks"] if t["id"] == name)
+                             for name in ("track_main", "track_cross"))
+        x, y = (main_track[0] + main_track[2]) / 2, (cross[1] + cross[3]) / 2
+        for side in (-30, 30):
+            for route in ([(x + side, y), (x, y), (x, y + 30)], [(x, y + 30), (x, y), (x + side, y)]):
+                with self.subTest(route=route):
+                    path = self.tow(layout, route)
+                    self.assertTrue(path.ok, path.reason)
+                    self.assertGreater(path.min_clearance_m, 2.0)
+
+    def two_blocks(self, tracks):
+        """TEST FIXTURE: two blocks of four rows, 4 m from row end to row end
+        as between the blocks of the default farm."""
+        return build_layout({"farm": {
+            "map": {"width_m": 140, "height_m": 60},
+            "layout": {"crop": "kiwi", "yard": [2, 2, 14, 10], "tracks": tracks, "parcels": [
+                {"id": "west", "rect": [16, 20, 70, 40]}, {"id": "east", "rect": [70, 20, 124, 40]}]}},
+            "tractors": {"fleet": [{"id": "tractor_1", "initial_location": {"x": 8, "y": 6}}]}})
+
+    def test_a_cross_track_is_a_shortcut_and_a_gap_between_blocks_is_none(self):
+        start, goal = (60.0, 25.0), (60.0, 35.0)               # two lanes further on, same block
+        gap = self.two_blocks([])
+        ends = sorted({r["x1"] for r in gap["rows"] if r["parcel"] == "west"}
+                      | {r["x0"] for r in gap["rows"] if r["parcel"] == "east"})
+        self.assertAlmostEqual(ends[1] - ends[0], 4.0)
+        self.assertFalse(RouteMap(gap).segment_free((70, 25), (70, 35)))
+        round_the_end = RouteMap(gap).plan(start, goal)
+
+        track = self.two_blocks([{"id": "track_cross", "rect": [66, 14, 74, 46]}])
+        self.assertTrue(RouteMap(track).segment_free((70, 25), (70, 35)))
+        shortcut = RouteMap(track).plan(start, goal)
+        self.assertTrue(round_the_end["ok"] and shortcut["ok"])
+        self.assertLess(shortcut["length_m"], 45.0)
+        self.assertGreater(round_the_end["length_m"], 2 * shortcut["length_m"])
+        self.assertTrue(any(66 <= x <= 74 for x, _ in shortcut["points"]))
+        path = self.tow(track, shortcut["points"])
+        self.assertTrue(path.ok, (path.reason, path.where))     # and there is room for the trailer
 
 
 class InventoryExportTests(unittest.TestCase):

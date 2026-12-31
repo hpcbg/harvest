@@ -21,7 +21,7 @@ from unittest import mock
 import yaml
 
 from harvest_control.interface import Command, CommandType
-from harvest_integrations import motion, runs
+from harvest_integrations import activity, motion, runs
 from harvest_integrations.analytics.rules import Engine as RuleEngine
 from harvest_integrations.codec import snapshot_to_dict
 from harvest_integrations.devices.base import DeviceEndpoint
@@ -32,6 +32,7 @@ from harvest_integrations.fiware.client import ContextBrokerError
 from harvest_integrations.fiware.sync import ContextSync
 from harvest_integrations.runtime import build_device_endpoints
 from harvest_integrations.simulators import adapter as adapters
+from harvest_integrations.simulators.battery import MODEL_VERSION
 from harvest_integrations.simulators.farm_state import FarmState
 from harvest_integrations.simulators.isaac import contract
 from harvest_integrations.tasks import LiveTaskService
@@ -96,7 +97,10 @@ class VirtualFarm:
     def __init__(self, folder: Any, profile: str = "pilot6_grid", engine: str = "lightweight",
                  mirror_s: float = 2.0, rules: Optional[Dict[str, Any]] = None,
                  config: Optional[Dict[str, Any]] = None, mirror_phase: int = 0,
-                 devices: type = FarmState):
+                 devices: type = FarmState, consumption: bool = False):
+        """``consumption``: the batteries pay for driving, work and standby, as in
+        the running stack.  Without it the devices are those from before that
+        model, which the recorded case of tractor 3 was made with."""
         # config.yaml alone: a computer's own config.local.yaml has no say here.
         base = config or yaml.safe_load((REPO / "config.yaml").read_text(encoding="utf-8"))
         self.cfg = profiles.apply(base, profile)
@@ -117,6 +121,10 @@ class VirtualFarm:
             DeviceEndpoint(e.device_id, e.kind, "fake", {}, e.points)
             for e in build_device_endpoints(self.cfg)])
         self.motion, self.launches, self.token, self.engine = motion.MotionTracker(), 0, None, None
+        self.ledger = activity.ActivityLedger(self.motion, now=self.clock.monotonic)
+        self.writer = activity.ActivityWriter(self.ledger, self._tell, now=self.clock.monotonic,
+                                              start=False) if consumption else None
+        self._told: Dict[str, str] = {}
         self.outbox = runs.EventOutbox(now=self.clock.time)
         self.recorder = runs.RunRecorder(
             self.outbox, now=self.clock.time, describe=lambda: {
@@ -126,7 +134,7 @@ class VirtualFarm:
             closing=lambda: {"motion": self.motion.document().get("tractors") or {}})
         self.service = LiveTaskService(
             self.cfg, self, tick_period_s=10 ** 6, require_simulator=True,
-            simulator_ready=lambda: self.token, recorder=self.recorder)
+            simulator_ready=lambda: self.token, recorder=self.recorder, activity=self.ledger)
         self.history = History(Path(folder) / "history.sqlite3")
         self.alarms = RuleEngine(self.history.store, rules, now=self.clock.time)
         self.broker, self._broker_since = _Broker(self._deliver), START_UNIX
@@ -165,6 +173,13 @@ class VirtualFarm:
                 available=float(t.available), charging=float(t.charging),
                 discharging=float(t.discharging), discharge_kw=t.v2l_kw if t.discharging else 0.0,
                 pos_x=t.pos[0], pos_y=t.pos[1])
+            if self.writer is not None:
+                io[t.id].values.update(
+                    sim_model=MODEL_VERSION, sim_exhausted=float(t.exhausted),
+                    sim_seq=t.meter.seq, sim_elapsed_min=state.elapsed_min,
+                    model_capacity_kwh=t.capacity_kwh,
+                    **{f"model_{name}": value for name, value in state.model._asdict().items()},
+                    **{f"sim_{name}": round(value, 4) for name, value in vars(t.use).items()})
         numbers = {t.id: n + 1 for n, t in enumerate(state.tractors)}
         for c in state.chargers:
             io[c.id].values.update(power_kw=tenth(c.power_kw), level=c.level,
@@ -175,8 +190,11 @@ class VirtualFarm:
     def _device_second(self) -> None:
         for t in self.devices.tractors:
             asked = self.fleet._ios[t.id].values
+            if t.request_over:
+                asked["charge_request"], t.request_over = 0.0, False
             t.charge_request = bool(asked.get("charge_request"))
             t.v2l_kw = max(0.0, float(asked.get("v2l_kw", 0.0)))
+            t.meter.offer(self._told.get(t.id))
         for c in self.devices.chargers:
             c.level = int(self.fleet._ios[c.id].values.get("level", c.level))
         for load in self.devices.loads:
@@ -187,9 +205,17 @@ class VirtualFarm:
     def restart_devices(self) -> None:
         """The simulated devices start again, as "Run another farm day" does it."""
         self.devices = self._device_model.from_config(self.cfg)
+        self._told.clear()
         for io in self.fleet._ios.values():
             io.values.clear()
         self._publish()
+
+    def _tell(self, tractor: str, text: str) -> bool:
+        """What a tractor did, on its way to its device."""
+        if self.fleet._ios[tractor].offline:
+            raise ConnectionError(f"{tractor} does not answer")
+        self._told[tractor] = text
+        return True
 
     # -- what the task service and the sync ask HARVEST for ----------------------------
     def snapshot(self) -> Any:
@@ -267,6 +293,8 @@ class VirtualFarm:
             self._device_second()
         if due("tasks"):
             self.service.tick()
+            if self.writer is not None:
+                self.writer.round()
         if self.engine is not None:
             if due("goals"):
                 self.goals = self.service.task_goals()

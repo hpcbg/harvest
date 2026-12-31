@@ -269,6 +269,12 @@ def goals_from_snapshot(scene: Dict[str, Any],
     2. its assigned TASK's location, when HARVEST's scheduler has given it one;
     3. its reported field position (or home) -- i.e. stay put.
 
+    AN EMPTY BATTERY COMES BEFORE ALL OF THEM.  A simulated tractor that reports
+    ``exhausted`` (simulators/battery.py) neither drives nor works: it stays where
+    it is and keeps its task, until charging has brought the battery back a little.
+    HARVEST's device model connects a tractor to its charger at once, wherever it
+    stands, so asking for a charge is enough to get it going again.
+
     ACTIVE CHARGING WINS over a task, and that ordering is HARVEST's rather than
     a preference of this module: HARVEST's scheduler already refuses to give work
     to a charging tractor and the fleet backend refuses to send a tractor with
@@ -315,6 +321,8 @@ def goals_from_snapshot(scene: Dict[str, Any],
         # charger winning on occupancy alone, a full tractor sat on the pad while
         # HARVEST believed it was driving to task_002.
         charging_now = bool(t.get("charging"))
+        if (t.get("energy_use") or {}).get("exhausted"):
+            charger_id, task = None, None
         if charger_id and charger_id in charger_pose and (
                 charging_now or not task):
             target = charger_pose[charger_id]
@@ -330,8 +338,8 @@ def goals_from_snapshot(scene: Dict[str, Any],
                 target = tractor_home.get(tid, [50.0, 50.0])
         goals[tid] = {
             "target": [float(target[0]), float(target[1])],
-            "charging": bool(t.get("charging")),
-            "docked_charger": charger_id,
+            "charging": charging_now,
+            "docked_charger": assigned.get(tid),
             "soc_pct": float(t.get("soc_pct", 0.0)),
             "activity": activity_kind,
             "task_id": task_id,

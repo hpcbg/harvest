@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional
 from harvest_control.interface import Command, CommandAck, FleetInterface, FleetSnapshot
 from harvest_control.sim_backend import SimulationFleetInterface
 
+from .activity import ActivityWriter
 from .devices.base import DeviceEndpoint, PointSpec, endpoint_from_dict
 from .devices.fleet_backend import DeviceFleetInterface
 
@@ -60,6 +61,22 @@ _OPCUA_TRACTOR_POINTS = {
     "discharge_kw": "Discharge_kW", "pos_x": "Pos_X", "pos_y": "Pos_Y",
 }
 _OPCUA_TRACTOR_WRITABLE = {"charge_request": "Charge_Request", "v2l_kw": "V2L_kW"}
+#: Only the bundled device simulator has these (simulators/battery.py), and only
+#: since it models consumption: optional, and never looked for on a real tractor.
+_OPCUA_SIMULATED_BATTERY = {
+    "sim_model": "Sim_Model", "sim_exhausted": "Sim_Exhausted", "sim_seq": "Sim_Activity_Seq",
+    "model_capacity_kwh": "Sim_Model_Capacity_kWh",
+    "model_driving_kwh_per_km": "Sim_Model_Driving_kWh_per_km",
+    "model_idle_kwh_per_h": "Sim_Model_Idle_kWh_per_h",
+    "model_charging_efficiency": "Sim_Model_Charging_Efficiency",
+    "sim_elapsed_min": "Sim_Elapsed_min",
+    "sim_start_kwh": "Sim_Start_kWh", "sim_driving_kwh": "Sim_Driving_kWh",
+    "sim_pto_kwh": "Sim_PTO_kWh", "sim_standby_kwh": "Sim_Standby_kWh",
+    "sim_charged_kwh": "Sim_Charged_kWh", "sim_v2l_kwh": "Sim_V2L_kWh",
+    "sim_short_kwh": "Sim_Short_kWh", "sim_distance_m": "Sim_Distance_m",
+}
+#: Where that simulator takes what a tractor did (activity.py).
+SIMULATED_ACTIVITY = "Sim_Activity"
 
 
 def fleet_settings(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -127,6 +144,9 @@ def build_device_endpoints(cfg: Dict[str, Any]) -> List[DeviceEndpoint]:
             name: PointSpec(name, node, writable=True)
             for name, node in _OPCUA_TRACTOR_WRITABLE.items()
         })
+        if source_kind(cfg) == "simulation":
+            points.update({name: PointSpec(name, node, optional=True)
+                           for name, node in _OPCUA_SIMULATED_BATTERY.items()})
         endpoints.append(DeviceEndpoint(
             device_id=tid, kind="tractor", protocol="opcua",
             options={"endpoint": opcua_endpoint, "object_path": tid},
@@ -191,6 +211,10 @@ class FleetRuntime:
             raise ValueError(
                 f"Unknown integrations.fleet.backend {self.backend_name!r} "
                 "(expected 'sim' or 'devices')")
+        #: Tells the SIMULATED tractors what they did (see follow_activity).
+        self.activity: Optional[ActivityWriter] = None
+        self._simulated_devices = (self.backend_name == "devices"
+                                   and source_kind(cfg) == "simulation")
 
         if not self.fleet.is_real_time():
             self._thread = threading.Thread(
@@ -224,6 +248,17 @@ class FleetRuntime:
         with self._lock:
             return list(self.fleet.submit(commands))
 
+    def follow_activity(self, ledger: Any) -> None:
+        """From now on every simulated tractor is told what ``ledger`` counts for
+        it: its battery pays for that (activity.py).  A real tractor knows what
+        it did, and nothing is ever written to it."""
+        if self._simulated_devices and self.activity is None:
+            self.activity = ActivityWriter(ledger, self._write_activity)
+
+    def _write_activity(self, tractor_id: str, text: str) -> bool:
+        with self._lock:
+            return self.fleet.write_document(tractor_id, SIMULATED_ACTIVITY, text)
+
     def status(self) -> Dict[str, Any]:
         doc = {
             "backend": self.backend_name,
@@ -234,6 +269,8 @@ class FleetRuntime:
             doc["telemetry"] = self.telemetry.status()
         elif self.telemetry_error:
             doc["telemetry"] = {"source": None, "error": self.telemetry_error}
+        if self.activity is not None:
+            doc["activity"] = self.activity.status()
         return doc
 
     # -- real telemetry --------------------------------------------------------
@@ -319,6 +356,8 @@ class FleetRuntime:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        if self.activity is not None:
+            self.activity.close()
         if self.telemetry is not None:
             self.telemetry.close()
         close = getattr(self.fleet, "close", None)

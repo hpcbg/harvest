@@ -51,6 +51,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Tuple
 
+from .simulators.battery import SOC_STEP_PCT
+
 SCHEMA = "harvest-run/1"
 OUTBOX_FILE = "outbox.sqlite3"
 STATE_DIR_ENV = "HARVEST_STATE_DIR"
@@ -280,9 +282,17 @@ def outbox_from_env() -> EventOutbox:
 # --------------------------------------------------------------------------- #
 #  Configuration facts of a run (what "comparable" is decided on)
 # --------------------------------------------------------------------------- #
-def run_config(cfg: Dict[str, Any], tasks: Iterable[Any] = ()) -> Dict[str, Any]:
+def run_config(cfg: Dict[str, Any], tasks: Iterable[Any] = (),
+               battery: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The inputs that decide whether two runs may be compared.  Configured
-    values, labelled as such wherever they are shown."""
+    values, labelled as such wherever they are shown.
+
+    ``battery``: ``energy_use`` of a simulated tractor, None when driving and work
+    cost it nothing.  The device says itself which model it keeps and with which
+    parameters: it reads its configuration at every start of an engine, HARVEST
+    only when it starts.  A run from before that has no ``energy_model`` at all.
+    """
+    tasks = list(tasks)
     model = (cfg.get("tractors") or {}).get("model") or {}
     fleet = [t for t in (cfg.get("tractors") or {}).get("fleet") or [] if t.get("enabled", True)]
     settings = (cfg.get("integrations") or {}).get("fleet") or {}
@@ -300,6 +310,10 @@ def run_config(cfg: Dict[str, Any], tasks: Iterable[Any] = ()) -> Dict[str, Any]
         "tractors": [str(t["id"]) for t in fleet],
         "battery_capacity_kwh": _number(model.get("battery_capacity_kwh")),
         "battery_voltage_v": _number(model.get("battery_voltage_v")),
+        "energy_model": None if battery is None else {
+            "version": int(battery["model"]), "soc_step_pct": SOC_STEP_PCT,
+            **battery["parameters"],
+            "pto_kw": {str(t.task_id): float(t.pto_power_kw) for t in tasks if t.uses_pto}},
         "chargers": {str(c["id"]): _number(c.get("max_power_kw"))
                      for c in (cfg.get("charging") or {}).get("stations") or []},
         "loads": {str(c["id"]): _number(c.get("power_kw"))

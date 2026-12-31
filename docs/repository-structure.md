@@ -52,13 +52,15 @@ harvest/
 │   ├── runtime.py            #   Live fleet runtime behind /api/fleet/* (sim | devices)
 │   ├── runs.py               #   Which farm day the data belong to; its events, kept until delivered
 │   ├── motion.py             #   Per-tractor motion summaries (odometer, activity, blocked)
+│   ├── activity.py           #   Metres, PTO energy and standby per tractor, for the simulated batteries
 │   ├── ros_health.py         #   Does ROS 2 deliver?  The verdict behind Diagnostics
 │   ├── analytics/            #   History and Analytics (docs/analytics.md)
 │   │   ├── collector.py      #     The history service: Orion-LD's notifications -> database
 │   │   ├── ingest.py         #     Checks and sorts what arrives; dds_intake.py, origins.py: DDS
 │   │   ├── store.py          #     SQLite schema, migrations, retention
 │   │   ├── summary.py, kpis.py #   Figures of a farm day and their arithmetic
-│   │   ├── rules.py          #     Alert rules and the engine that runs them
+│   │   ├── rules.py          #     Alert rules, where each is shown, and the engine that runs them
+│   │   ├── energy.py         #     What a day's distance, work and charge must have cost a battery
 │   │   └── queries.py, http.py, catalog.py, settings.py  # Read API, metrics, configuration
 │   ├── dds/                  #   ROS 2 topics -> Orion-LD over DDS (docs/ros2-integration.md)
 │   │   ├── manifest.py       #     The one list of topics and attributes; mapping.py generates the
@@ -85,6 +87,7 @@ harvest/
 │   ├── simstate.py           #   One authority: accepts engine reports for the live session only
 │   ├── simulators/           #   Farm-device simulator speaking real Modbus + OPC-UA, and
 │   │   │                     #   the simulation engines behind one adapter interface
+│   │   ├── farm_state.py     #     The simulated devices; battery.py: the one energy balance per tractor
 │   │   ├── adapter.py        #     Engine adapter interface (harvest-sim contract)
 │   │   ├── lightweight.py    #     Lightweight CPU engine (kinematic)
 │   │   ├── mujoco_backend.py #     MuJoCo CPU engine (direct MJCF exporter + drive control)
@@ -110,7 +113,8 @@ harvest/
 ├── docker-compose.yml        # Full stack; profiles: devices / fiware / ros2-telemetry / ros2 / isaac[-demo]
 ├── run_harvest_dashboard.sh  # One-command startup (lite|core|devices|fiware|full|isaac…)
 ├── validate_harvest_stack.sh # End-to-end validation of the running stack
-├── web/                      # The browser's own code: farmview.js (Live Farm), analytics.js; vendor/
+├── web/                      # The browser's own code: farmview.js (Live Farm), analytics.js,
+│                             #   diagnostics.js (a stored run in Diagnostics), stored.js (shared); vendor/
 ├── examples/                 # HTTP / NGSI-LD / DeviceIO / Isaac / ROS 2 client examples
 ├── scripts/                  #   validate_stack.py, run_isaac_sim.sh (host Isaac launcher),
 │                             #   validate_dds.py, measure_dds_latency.py (own test stack),
@@ -134,6 +138,8 @@ harvest/
     ├── test_run_history.py   #   Farm days: identity, events, closing a stalled day
     ├── test_history_*.py     #   Collector and database, against a stand-in broker
     ├── test_analytics_*.py   #   KPIs, rules, API, and the tab in a real browser
+    ├── test_live_energy.py, test_live_energy_days.py  # Battery balance: single flows, whole days
+    ├── test_diagnostics_browser.py #  Stored events in Diagnostics, in a real browser
     ├── test_case_tractor3_stall.py #  The case study, played again and compared with its evidence
     ├── test_integration_browser.py #  Diagnostics' ROS 2 and DDS panels in a real browser
     ├── support/              #   Virtual farm, stand-in Orion-LD, invented farm days

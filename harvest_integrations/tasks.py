@@ -77,7 +77,7 @@ class LiveTaskService:
                  *, tick_period_s: float = 1.0,
                  require_simulator: bool = False,
                  simulator_ready: Optional[Callable[[], Optional[str]]] = None,
-                 recorder: Any = None):
+                 recorder: Any = None, activity: Any = None):
         import main                                            # noqa: PLC0415
 
         self._runtime = runtime
@@ -85,6 +85,12 @@ class LiveTaskService:
         #: state twice per tick (harvest_integrations/runs.py).  An observer:
         #: it decides nothing and never blocks on storage or a network.
         self._recorder = recorder
+        #: Adds up what every tractor really did, for its simulated battery
+        #: (harvest_integrations/activity.py).  It hangs on the recorder's farm
+        #: days, and is an observer like it.
+        self._activity = activity if recorder is not None else None
+        #: (tractor, task) -> PTO power, for every PTO task a tractor was given.
+        self._pto_given: Dict[Tuple[str, str], float] = {}
         #: THE MISSION WAITS FOR THE SIMULATOR (set by the dashboard launch that
         #: offers "Start simulation").  While no simulator is reporting, the
         #: farm day does not advance at all: no task is assigned, progressed,
@@ -129,6 +135,8 @@ class LiveTaskService:
         self.config = main.build_simulation_config(raw_cfg, scenario)
         self.scheduler = main.Scheduler(self.config)
         self._tractors = {tr.tractor_id: tr for tr in self.config.tractors}
+        #: Simulated tractors whose battery is too empty to drive or work.
+        self._exhausted: set = set()
         self._tasks = {t.task_id: t for t in self.config.tasks}
         self._day = self.config.start_time.replace(
             hour=0, minute=0, second=0, microsecond=0)
@@ -233,8 +241,7 @@ class LiveTaskService:
         the day then waits, clock stopped, for the new simulator to report.
         """
         with self._lock:
-            if self._recorder is not None:
-                self._recorder.end("new_day")
+            self._record_end("new_day")
             self._load_day()
             self._day_serial += 1
             self._physical, self._physical_ts, self._physical_kind = {}, 0.0, ""
@@ -296,8 +303,7 @@ class LiveTaskService:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._recorder is not None:
-            self._recorder.end("service_stopped")
+        self._record_end("service_stopped")
 
     # ------------------------------------------------------- the run record --
     def _record_rows(self) -> List[Dict[str, Any]]:
@@ -333,7 +339,11 @@ class LiveTaskService:
                      "pv_kw": grid.pv_kw, "price_eur_per_kwh": grid.price_eur_per_kwh,
                      "tariff": grid.tariff, "energy": grid.energy},
             "tractors": {t.id: {"soc_pct": t.soc_pct, "energy_kwh": t.energy_kwh,
-                                "charging": t.charging} for t in snapshot.tractors},
+                                "charging": t.charging,
+                                **({"energy_use": {k: v for k, v in t.energy_use.items()
+                                                   if k != "parameters"}} if t.energy_use
+                                   else {})}
+                         for t in snapshot.tractors},
             "chargers": {c.id: {"power_kw": c.power_kw, "occupied_by": c.occupied_by}
                          for c in snapshot.chargers},
             "counts": counts,
@@ -342,13 +352,44 @@ class LiveTaskService:
     def _record_hold(self, session_ended: bool) -> None:
         if self._recorder is not None:
             self._recorder.hold(session_ended=session_ended)
+        if self._activity is not None:
+            if session_ended:
+                self._activity.close()
+            else:
+                self._activity.hold()
 
-    def _record_begin(self, reason: str) -> None:
+    def _record_end(self, reason: str) -> None:
+        if self._recorder is not None:
+            self._recorder.end(reason)
+        if self._activity is not None:
+            self._activity.close()
+
+    def _record_begin(self, reason: str, snapshot: FleetSnapshot) -> None:
         from harvest_integrations import runs                  # noqa: PLC0415
         self._recorder.begin(
             reason, day=self._day.date().isoformat(), day_serial=self._day_serial,
             segment=self._days_rolled, clock_min=self._now_min,
-            config=runs.run_config(self._raw, self._tasks.values()))
+            config=runs.run_config(self._raw, self._tasks.values(), battery=next(
+                (t.energy_use for t in snapshot.tractors if t.energy_use), None)))
+
+    def _count_activity(self, snapshot: FleetSnapshot) -> None:
+        """What the tractors did since the last tick, for the batteries of the
+        simulated ones.  Devices that keep no such battery count no farm minutes
+        either, and get nothing."""
+        if self._activity is None:
+            return
+        for task in self._tasks.values():
+            if task.uses_pto and task.assigned_tractor_id:
+                self._pto_given[(task.assigned_tractor_id, task.task_id)] = max(
+                    0.0, float(task.pto_power_kw))
+        run = self._recorder.identity()
+        elapsed = [t.energy_use["elapsed_min"] for t in snapshot.tractors
+                   if (t.energy_use or {}).get("elapsed_min") is not None]
+        if run is not None and elapsed:
+            self._activity.tick(
+                run["run_id"], max(elapsed),
+                lambda tractor, task: self._pto_given.get((tractor, task), 0.0),
+                busy=[name for name, t in self._tractors.items() if t.current_task_id])
 
     def _record_observe(self, snapshot: Optional[FleetSnapshot] = None) -> None:
         rows = self._record_rows()
@@ -409,7 +450,8 @@ class LiveTaskService:
                 started = "midnight"
             now = self._now()
             if self._recorder is not None and (started or self._recorder.current() is None):
-                self._record_begin(started or ("new_day" if self.require_simulator else "clock"))
+                self._record_begin(started or ("new_day" if self.require_simulator else "clock"),
+                                   snapshot)
             self._sync_from_fleet(snapshot)
             self._advance_phases(now)
             if self._recorder is not None:
@@ -420,6 +462,7 @@ class LiveTaskService:
             self.scheduler.assign_tasks(now)
             if self._recorder is not None:
                 self._record_observe(snapshot)
+            self._count_activity(snapshot)
             commands = self._assignment_commands()
         if commands:
             # Outside the lock: submitting goes to the device layer over the
@@ -436,6 +479,8 @@ class LiveTaskService:
         from HARVEST's own device model otherwise.
         """
         physical = self._fresh_physical()
+        self._exhausted = {t.id for t in snapshot.tractors
+                           if (t.energy_use or {}).get("exhausted")}
         for state in snapshot.tractors:
             tractor = self._tractors.get(state.id)
             if tractor is None:
@@ -476,6 +521,8 @@ class LiveTaskService:
                 continue
             report = physical.get(tractor_id) or {}
             reported_task = report.get("task_id")
+            if not report and tractor_id in self._exhausted:
+                continue        # the clock model moves no tractor with an empty battery
 
             if task.phase == "TRANSIT":
                 arrived = False

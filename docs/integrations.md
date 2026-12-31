@@ -211,6 +211,8 @@ The bundled simulator (`python -m harvest_integrations.simulators.farm_sim`)
 serves **both protocols from one farm state** — chargers/loads/grid meter as
 Modbus holding registers, tractor BMS as OPC-UA nodes — so a charge request
 written over OPC-UA becomes charger power on the Modbus side within a tick.
+The simulated tractor takes the request back itself when it is full and is given a
+task ([batteries](live-farm-simulation.md#tractor-batteries)).
 Register/node maps are documented in
 `harvest_integrations/simulators/modbus_server.py` and `opcua_server.py`.
 
@@ -459,6 +461,14 @@ Docker socket).
   with the start command), the GPU-free stand-in (`simulated`), real Isaac
   connected (`healthy` — with sim state, synced entity count and telemetry
   age), and a lost connection or simulator error (`failed`).
+* **In a stored run** — what the history recorded during a farm day you choose:
+  *Communication* (ROS 2, DDS, the broker, the history service, lost messages) and
+  *Data quality and sources* (coverage, gaps, silent or frozen signals, conflicting
+  readings).  It is read from `/api/analytics/*`, works without opening Analytics first,
+  and is labelled apart from the live state.  `#diag?run=<id>&tractor=<id>` links to it.
+* **Simulated batteries** — a card that checks for each tractor that its energy
+  balance adds up and that the activity reports reach the device simulator
+  ([how the batteries work](live-farm-simulation.md#tractor-batteries)).
 * **Devices** — one row per endpoint from the `DeviceIO` layer: protocol,
   connection target, reachability, latest values and their age.  In `sim`
   mode the same rows appear tagged `sim`; a replayed real tractor appears

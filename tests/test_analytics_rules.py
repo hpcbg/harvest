@@ -11,7 +11,7 @@ from pathlib import Path
 from harvest_control.interface import ChargerLevel
 from harvest_integrations.analytics import rules
 from harvest_integrations.analytics.rules import Engine, Finding, Limit, Rule
-from tests.support.history import FakeFarm, History
+from tests.support.history import ENERGY_MODEL, FakeFarm, History
 
 
 class RulesCase(unittest.TestCase):
@@ -92,6 +92,41 @@ class TestCharging(RulesCase):
         self.play(20)
         self.assertEqual(self.alerts(), [])
 
+    def test_readings_caught_up_device_by_device_are_not_mixed(self):
+        """Seen on a real stack: a charge began while the broker was down.  The
+        missed readings came one device after the other, and the tractor's new
+        state stood beside its charger's old one: a false critical alert."""
+        for first in ("ElectricTractor", "ChargingStation"):
+            with self.subTest(first=first):
+                self.farm = FakeFarm(period_s=1.0)          # as over DDS
+                self.engine = self._engine()
+                self.farm.plug_in("tractor_1", "charger_1", 0.0)
+                self.farm.tractors["tractor_1"]["charging"] = False     # full, and still connected
+                self.farm.motion["tractor_1"].update(activity="idle", physical_state="docked")
+                self.play(5)
+                self.farm.tractors["tractor_1"]["charging"] = True
+                missed = []
+                for power in (0.0, *[6.0] * 9):                 # the charger begins one cycle later
+                    self.farm.chargers["charger_1"]["kw"] = power
+                    missed.append(self.farm.entities())
+                    self.farm.tick()
+                for wanted in (True, False):
+                    for entities in missed:
+                        self.engine.observe(self.history.take(
+                            [e for e in entities if (e["type"] == first) is wanted], self.farm.ms))
+                        self.second()
+                self.play(10)
+                self.assertEqual(self.alerts(), [])
+
+    def test_a_fault_that_began_during_an_outage_is_still_found(self):
+        self.play(5)
+        self.play(6, mirror=False)
+        self.farm.plug_in("tractor_1", "charger_1", 0.0)
+        self.play(6, mirror=False)
+        self.play(10)
+        self.assertEqual([a["rule"] for a in self.alerts("charging.no_delivery")],
+                         ["charging.no_delivery"])
+
     def test_waiting_on_purpose_is_no_fault(self):
         for name, change in (
                 ("switched off for the tariff",
@@ -122,8 +157,8 @@ class TestCharging(RulesCase):
         self.assertEqual((alert["state"], alert["occurrences"]), ("resolved", 1))
 
     def test_a_charger_that_keeps_a_tractor_which_left(self):
-        """The simulated chargers do that after every charge, so it is a note
-        about the reading, and never one while power flows or the tractor waits."""
+        """A note about the reading, and none while power flows or the tractor
+        waits.  Up to Phase 4A the simulated chargers did this after every charge."""
         self.farm.plug_in("tractor_1", "charger_1", 6.0)
         self.play(10)
         self.farm.tractors["tractor_1"]["charging"] = False      # full: released by nobody
@@ -188,6 +223,157 @@ class TestBattery(RulesCase):
         alert, = self.alerts("battery.constant")
         self.assertEqual((alert["category"], alert["severity"]), ("quality", "info"))
         self.assertEqual(json.loads(alert["related"]), ["tractor_1", "tractor_2", "tractors"])
+        # This farm recorded no model of consumption, like every run from before it:
+        # the alert keeps the meaning it had then.
+        self.assertEqual(alert["rule_version"], 1)
+        self.assertIn("a device model without consumption",
+                      rules.BY_ID["battery.constant"].explain(1)["meaning"])
+
+
+class TestBatteryThatReacts(RulesCase):
+    """Runs whose devices take driving and work off the battery, and say so."""
+
+    def setUp(self):
+        super().setUp()
+        self.farm = FakeFarm(energy_model=ENERGY_MODEL)
+
+    def stuck(self, tractor="tractor_1", soc=50.0):
+        self.farm.tractors[tractor].update(fixed=True, soc=soc)
+
+    def test_a_working_day_raises_nothing(self):
+        self.farm.drive("tractor_1", "T1")
+        self.play(40)
+        self.farm.work("tractor_1", "T1")
+        self.play(20)
+        self.farm.plug_in("tractor_1", "charger_1", 6.0)
+        self.play(60)
+        self.farm.unplug("tractor_1")
+        self.play(20)
+        self.assertEqual(self.alerts(), [])
+        self.assertLess(self.farm.tractors["tractor_2"]["soc"], 50.0)
+
+    def test_a_level_that_a_drive_does_not_move_is_stuck(self):
+        self.stuck()
+        self.farm.drive("tractor_1", "T2")
+        self.play(14)                                   # 78 m: not due yet
+        self.assertEqual(self.alerts(), [])
+        self.play(8)                                    # due, and five readings later
+        alert, = self.alerts()
+        self.assertEqual((alert["rule"], alert["asset_id"], alert["category"], alert["severity"],
+                          alert["rule_version"], alert["state"]),
+                         ("battery.constant", "tractor_1", "quality", "warning", 2, "open"))
+        evidence = json.loads(alert["evidence"])
+        self.assertLessEqual(evidence["threshold"]["value"], -0.1)
+        self.assertEqual((evidence["observed"]["value"], evidence["context"]["pto_min"]), (0.0, 0))
+        self.assertGreaterEqual(evidence["context"]["driven_m"], 80.0)
+        self.assertGreaterEqual(evidence["context"]["readings"], 5)
+        # The reading follows again: over.
+        self.farm.tractors["tractor_1"]["fixed"] = False
+        self.play(6)
+        alert, = self.alerts()
+        self.assertEqual((alert["state"], alert["resolution"]), ("resolved", "cleared"))
+
+    def test_standing_still_with_a_task_is_no_evidence(self):
+        """However long: 17 farm hours of standby would be 12 % of this battery."""
+        self.stuck()
+        self.farm.drive("tractor_1", "T2", speed=0.0)
+        self.play(500)
+        self.assertEqual(self.rules_seen(), ["tractor.stalled"])
+
+    def test_only_work_with_the_pto_counts(self):
+        self.stuck()
+        self.farm.work("tractor_1", "T2")
+        self.play(200)
+        self.assertEqual(self.alerts(), [])
+        self.farm.work("tractor_1", "T1")
+        self.play(8)
+        alert, = self.alerts()
+        self.assertEqual(alert["rule"], "battery.constant")
+        self.assertIn("with its PTO", alert["detail"])
+
+    def test_use_that_a_charger_makes_up_for_is_no_evidence(self):
+        self.farm.config["energy_model"] = {**ENERGY_MODEL, "pto_kw": {"T1": 5.7}}
+        self.stuck()
+        self.farm.plug_in("tractor_1", "charger_1", 6.0)        # 5.7 kW at the battery
+        self.farm.work("tractor_1", "T1")
+        self.play(200)
+        self.assertEqual(self.alerts(), [])
+
+    def test_a_level_that_a_charge_does_not_move_is_stuck_too(self):
+        self.stuck()
+        self.farm.plug_in("tractor_1", "charger_1", 6.0)
+        self.play(40)
+        alert, = self.alerts()                          # one reading, one finding
+        self.assertEqual((alert["rule"], alert["category"]), ("battery.constant", "quality"))
+        self.assertGreater(json.loads(alert["evidence"])["threshold"]["value"], 0.1)
+        self.assertIn("received", alert["detail"])
+
+    def test_at_its_limits_a_level_may_stand_still(self):
+        for name, soc, act, expected in (
+                ("empty, driving", 0.0, lambda f: f.drive("tractor_1", "T2"), 0),
+                ("full, charging", 100.0, lambda f: f.plug_in("tractor_1", "charger_1", 6.0), 0),
+                ("full, driving", 100.0, lambda f: f.drive("tractor_1", "T2"), 1)):
+            with self.subTest(name):
+                self.farm = FakeFarm(energy_model=ENERGY_MODEL)
+                self.history.store.db.execute("DELETE FROM alerts")
+                self.engine = self._engine()
+                self.stuck(soc=soc)
+                act(self.farm)
+                self.play(60)
+                self.assertEqual(len(self.alerts("battery.constant")), expected)
+
+    def test_without_its_inputs_nothing_is_claimed(self):
+        for name, silent in (("no motion", "engine"), ("no battery reading", "tractor_1")):
+            with self.subTest(name):
+                self.farm = FakeFarm(energy_model=ENERGY_MODEL)
+                self.engine = self._engine()
+                self.stuck()
+                self.play(3)
+                self.farm.silent[silent] = self.farm.ms
+                self.farm.drive("tractor_1", "T2")
+                self.play(60)
+                self.assertEqual(self.alerts("battery.constant"), [])
+                # Back again: what it did unobserved is not held against it.
+                self.farm.silent.clear()
+                self.farm.drive("tractor_1", "T2", speed=0.0)
+                self.play(20)
+                self.assertEqual(self.alerts("battery.constant"), [])
+
+    def test_an_empty_battery_is_one_alert_until_it_can_drive_again(self):
+        self.farm.tractors["tractor_1"].update(soc=2.4, task="T2")
+        self.play(10)
+        self.assertEqual(self.alerts(), [])
+        self.farm.tractors["tractor_1"]["soc"] = 1.99
+        self.play(5)
+        alert, = self.alerts()
+        self.assertEqual((alert["rule"], alert["asset_id"], alert["category"], alert["state"]),
+                         ("battery.empty", "tractor_1", "operational", "open"))
+        self.assertIn("Task T2 waits. Nobody has asked for a charge.", alert["detail"])
+        self.farm.plug_in("tractor_1", "charger_1", 3.0)
+        self.play(4)                                    # 2.7 %: a little, not enough yet
+        alert, = self.alerts()
+        self.assertEqual((alert["state"], alert["occurrences"]), ("open", 1))
+        self.assertIn("It is being charged.", alert["detail"])
+        self.play(5)
+        self.assertEqual([a["state"] for a in self.alerts()], ["resolved"])
+
+    def test_work_during_a_charge_is_no_inconsistency(self):
+        """The charger gives 3 kW, the PTO takes 2.5 kW: an eighth remains."""
+        self.farm.config["energy_model"] = {**ENERGY_MODEL, "pto_kw": {"T1": 2.5}}
+        self.farm.plug_in("tractor_1", "charger_1", 3.0)
+        self.farm.work("tractor_1", "T1")
+        self.play(60)
+        self.assertEqual(self.alerts(), [])
+
+    def test_a_battery_that_takes_a_third_of_the_charge_still_is(self):
+        self.stuck()
+        self.farm.plug_in("tractor_1", "charger_1", 6.0)
+        for _ in range(40):
+            self.farm.tractors["tractor_1"]["soc"] += 0.3 * 6.0 * 2 / 60 / 40 * 100
+            self.play(1)
+        alert, = self.alerts()
+        self.assertEqual((alert["rule"], alert["category"], alert["severity"]),
+                         ("battery.inconsistent", "operational", "warning"))
 
 
 class TestGrid(RulesCase):
@@ -314,6 +500,27 @@ class TestOutages(RulesCase):
             self.farm.ms += 100
         self.assertEqual([(a["rule"], a["asset_id"]) for a in self.alerts()],
                          [("telemetry.stale", "devices")])
+
+    def test_devices_that_come_back_one_by_one_raise_nothing_more(self):
+        """Seen on a real stack: the first to answer after a joint outage left the
+        others silent for a second longer, and each of them got its own alert."""
+        self.farm = FakeFarm(period_s=1.0)
+        self._busy_farm()
+        everybody = ("grid", *self.farm.tractors, *self.farm.chargers)
+        for name in (*everybody, "house"):
+            self.farm.silent[name] = self.farm.ms - 1000
+        self.play(40)
+        for name in ("grid", "house", "tractor_1", "charger_1", "tractor_2"):
+            del self.farm.silent[name]
+            self.play(1)
+        self.assertEqual([a["asset_id"] for a in self.alerts()], ["devices"])
+        # Who stays away is named after the usual time, from its own last reading.
+        self.play(20)
+        both, one = sorted(self.alerts(), key=lambda a: a["asset_id"], reverse=True)
+        self.assertEqual((both["asset_id"], both["state"]), ("devices", "resolved"))
+        self.assertEqual((one["asset_id"], one["state"], one["title"]),
+                         ("charger_2", "open", "Charger 2 has stopped reporting"))
+        self.assertLessEqual(abs(one["first_ms"] - both["first_ms"]), 1000)
 
     def test_one_silent_tractor_is_named(self):
         self._busy_farm()

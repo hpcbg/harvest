@@ -20,6 +20,7 @@ from harvest_integrations.analytics import http as api, queries, rules, settings
 from harvest_integrations.analytics.collector import Collector
 from tests.support.dds import Wire
 from tests.support.history import START_MS, FakeFarm, History
+from tests.support.mixed_day import PLACES, MixedDay, made_up_alerts
 
 
 class ApiCase(unittest.TestCase):
@@ -114,6 +115,7 @@ class TestSummary(ApiCase):
         self.assertFalse(self.get("summary", run_id=self.live.run_id)["final"])
         from harvest_integrations.analytics import summary
         fresh = summary.summarise(self.history.store.db, self.history.store.run(self.first.run_id))
+        fresh["data_quality"] = summary.placed(fresh["data_quality"])
         self.assertEqual({k: stored[k] for k in fresh}, json.loads(json.dumps(fresh)))
 
     def test_the_hole_is_reported_and_not_filled(self):
@@ -388,6 +390,179 @@ class TestOrigin(unittest.TestCase):
         run = self.answer("summary")
         self.assertEqual(run["run"]["continues"], first)
         self.assertIn("continues", [q["code"] for q in run["data_quality"]])
+
+
+class TestOnePlaceForEveryAlert(unittest.TestCase):
+    """Farm decisions in Analytics, technical matters in Diagnostics: sorted by
+    the server, for every view, before anything is counted or cut into pages."""
+
+    #: The whole policy, written out: rule -> place.
+    POLICY = {
+        "analytics": {"charging.no_delivery", "grid.offgrid_import", "grid.over_cap",
+                      "tractor.stalled", "task.missed", "battery.empty", "battery.inconsistent"},
+        "communication": {"fiware.degraded", "history.dropped", "dds.interrupted", "dds.messages",
+                          "ros.degraded", "events.lost"},
+        "data_quality": {"telemetry.stale", "telemetry.frozen", "assignment.conflict",
+                         "charger.occupancy", "battery.constant"}}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.history = History(Path(folder.name) / "h.sqlite3")
+        self.addCleanup(self.history.close)
+        self.day = MixedDay(self.history)
+
+    def reader(self):
+        reader = queries.History(self.history.store.path, now=lambda: self.day.farm.ms / 1000.0)
+        self.addCleanup(reader.db.close)
+        return reader
+
+    def places(self, **query):
+        """What each place shows: ``{place: {(rule, state), ...}}``."""
+        reader, out = self.reader(), {}
+        for place in rules.DESTINATIONS:
+            found = reader.alerts(self.day.run_id, destination=place, **query)
+            out[place] = [(a["rule"], a["state"]) for a in found["alerts"]]
+            self.assertEqual({a["destination"] for a in found["alerts"]} - {place}, set())
+        return out
+
+    def add(self, count, **what):
+        made_up_alerts(self.history, self.day.run_id, count, **what)
+
+    def test_the_policy_covers_every_rule(self):
+        self.assertEqual(set().union(*self.POLICY.values()), set(rules.BY_ID))
+        for place, names in self.POLICY.items():
+            self.assertEqual({r.id for r in rules.RULES
+                              if rules.destination(r.id, r.category) == place}, names)
+        _, catalogue = api.answer(api.PREFIX + "catalog", {}, None)
+        self.assertEqual({r["id"]: r["destination"] for r in catalogue["rules"]},
+                         {name: place for place, names in self.POLICY.items() for name in names})
+
+    def test_a_stall_a_loss_and_a_frozen_signal_are_shown_once_each(self):
+        self.day.faults()
+        self.assertEqual(self.places(), {place: [(rule, "open")] for rule, place in PLACES.items()})
+        counts = self.reader().summary(self.day.run_id)["alerts"]
+        self.assertEqual({p: (c["open"], c["resolved"]) for p, c in counts["by_destination"].items()},
+                         dict.fromkeys(rules.DESTINATIONS, (1, 0)))
+        self.assertEqual((counts["open"], counts["by_rule"]), (3, dict.fromkeys(PLACES, 1)))
+
+    def test_after_recovery_they_are_resolved_where_they_were(self):
+        self.day.faults().recover()
+        self.assertEqual(self.places(),
+                         {place: [(rule, "resolved")] for rule, place in PLACES.items()})
+        self.assertEqual(self.places(state="open"), dict.fromkeys(rules.DESTINATIONS, []))
+        self.day.close()                                        # and in a run that is over
+        self.assertEqual(self.places(),
+                         {place: [(rule, "resolved")] for rule, place in PLACES.items()})
+
+    def test_a_loss_that_goes_on_into_the_next_run_is_shown_in_both(self):
+        self.day.play(20).play(4, lost=True).play(2)
+        first, self.day = self.day, MixedDay(self.history, start_ms=self.day.farm.ms + 5000)
+        self.day.engine = first.engine                          # one service for both days
+        self.day.play(20).play(3, lost=True).play(2)
+        self.assertEqual(len(first.alerts()), 1, "seconds apart: one alert")
+        for run in (first, self.day):
+            found = self.reader().alerts(run.run_id, destination="communication")
+            self.assertEqual([a["rule"] for a in found["alerts"]], ["dds.messages"])
+            self.assertEqual(found["counts"]["open"], 1)
+        # What happens on the farm stays with its own day.
+        made_up_alerts(self.history, first.run_id, first_ms=self.day.farm.ms - 1000)
+        self.assertEqual(self.reader().alerts(self.day.run_id, destination="analytics")["alerts"], [])
+
+    def test_a_rule_this_version_does_not_know_is_shown_too(self):
+        self.day.play(3)
+        self.add(1, rule="future.stall", category="operational")
+        self.add(1, rule="future.link", category="service")
+        self.add(1, rule="future.oddity", category="something new", severity="odd")
+        self.assertEqual({p: [r for r, _ in v] for p, v in self.places().items()}, {
+            "analytics": ["future.stall"], "communication": ["future.link"],
+            "data_quality": ["future.oddity"]})
+        everything = self.reader().alerts(self.day.run_id)
+        self.assertEqual(len(everything["alerts"]), 3)
+        self.assertEqual(everything["counts"]["by_severity"]["odd"], 1)
+
+    def test_more_alerts_than_one_page_holds(self):
+        """Counted over the run, filtered before the page is cut, each one once."""
+        self.day.play(3)
+        self.add(230)                                           # Analytics
+        self.add(40, severity="critical", related=("charger_1", "tractor_2"))
+        self.add(3, state="open", prefix="old")                 # as old as the oldest
+        self.add(260, rule="telemetry.stale", category="quality")
+        reader = self.reader()
+        seen, cursor, pages = [], None, 0
+        while pages == 0 or cursor:
+            page = reader.alerts(self.day.run_id, destination="analytics", order="open_first",
+                                 limit="200", cursor=cursor)
+            seen += [(a["state"], a["alert_id"]) for a in page["alerts"]]
+            cursor, pages = page["next_cursor"], pages + 1
+            self.assertEqual((page["counts"]["open"], page["counts"]["resolved"]), (3, 270))
+        self.assertEqual((pages, len(seen), len(set(seen))), (2, 273, 273))
+        self.assertEqual([state for state, _ in seen[:4]], ["open", "open", "open", "resolved"])
+        # Every critical one, although newer warnings alone would fill the page.
+        critical = reader.alerts(self.day.run_id, destination="analytics", severity="critical",
+                                 limit="200")
+        self.assertEqual((len(critical["alerts"]), critical["next_cursor"]), (40, None))
+        self.assertEqual(critical["counts"]["by_severity"], {"critical": 40, "warning": 233,
+                                                             "info": 0})
+        both = reader.alerts(self.day.run_id, destination="communication,data_quality", limit="1")
+        self.assertEqual(both["counts"]["by_destination"]["data_quality"]["resolved"], 260)
+        summary = reader.summary(self.day.run_id)["alerts"]
+        self.assertEqual((summary["open"], summary["resolved"]), (3, 530))
+        # Without the order, newest first as ever.
+        plain = reader.alerts(self.day.run_id, limit="5")
+        times = [a["first_ms"] for a in plain["alerts"]]
+        self.assertEqual(times, sorted(times, reverse=True))
+
+    def test_one_tractor_s_view_has_its_own_alerts_and_nobody_s(self):
+        self.day.play(3)
+        self.add(1, rule="tractor.stalled", related=("tractor_1",))
+        self.add(1, rule="charging.no_delivery", related=("charger_1", "tractor_2"))
+        self.add(1, rule="grid.over_cap", related=("grid",))
+        shown = self.reader().alerts(self.day.run_id, tractor="tractor_1")
+        self.assertEqual({a["rule"] for a in shown["alerts"]}, {"tractor.stalled", "grid.over_cap"})
+        self.assertEqual(shown["counts"]["resolved"], 2)
+
+    def test_one_alert_by_its_id_wherever_it_is_shown(self):
+        self.day.faults()
+        reader = self.reader()
+        stale, = reader.alerts(self.day.run_id, destination="data_quality")["alerts"]
+        again, = reader.alerts(self.day.run_id, alert_id=stale["alert_id"])["alerts"]
+        self.assertEqual((again["rule"], again["destination"]), ("telemetry.frozen", "data_quality"))
+
+    def test_what_makes_the_data_doubtful_is_said(self):
+        self.day.play(20)
+        clean = self.reader().summary(self.day.run_id)["reliability"]
+        self.assertEqual(clean["reasons"], ["The history service does not report, so nothing new "
+                                            "is being recorded."])    # no collector in this test
+        self.day.faults().close()
+        doubt = self.reader().summary(self.day.run_id)["reliability"]
+        self.assertFalse(doubt["complete"])
+        self.assertEqual(doubt["reasons"], ["ROS 2 messages were lost or refused.",
+                                            "Readings arrive but do not advance."])
+        losses = self.reader().summary(self.day.run_id)["losses"]
+        grid = next(r for r in losses["newest"] if r["asset_id"] == "grid")
+        self.assertRegex(grid["detail"], r"4 messages never arrived \(number \d+ to \d+\)")
+
+    def test_a_complete_day_raises_no_doubt(self):
+        self.day.play(30).close()
+        self.assertEqual(self.reader().summary(self.day.run_id)["reliability"],
+                         {"complete": True, "reasons": []})
+
+    def test_an_export_still_holds_every_alert_of_the_run(self):
+        self.day.faults().close()
+        _, _, chunks = self.reader().export(self.day.run_id, what="alerts", fmt="json")
+        rows = json.loads("".join(chunks))["rows"]
+        place = queries.ALERT_COLUMNS.index("rule")
+        self.assertEqual({row[place] for row in rows}, set(PLACES))
+
+    def test_nonsense_is_refused(self):
+        self.day.play(2)
+        reader = self.reader()
+        for query in ({"destination": "somewhere"}, {"order": "random"}, {"alert_id": "a b"},
+                      {"tractor": "x y"}, {"order": "open_first", "cursor": "7:1:abc"},
+                      {"cursor": "1:7:abc"}, {"severity": "critical,odd"}):
+            with self.subTest(query), self.assertRaises(queries.BadQuery):
+                reader.alerts(self.day.run_id, **query)
 
 
 class TestExport(ApiCase):

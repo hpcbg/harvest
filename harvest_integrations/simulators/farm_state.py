@@ -7,6 +7,9 @@ not energy-accurate scheduling.  Time is accelerated (default 60x: one real
 second is one simulated minute) so charging and tariff changes are visible in
 a live demo.
 
+The tractors' batteries are the exception: they follow one documented energy
+balance (battery.py), and this is the only place that keeps their charge.
+
 Standalone -- imports nothing beyond the standard library, so the simulators
 run in a container without HARVEST's numpy/pandas stack.
 """
@@ -14,6 +17,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
+
+from .battery import (EMPTY_PCT, RECHARGE_PCT, USABLE_PCT, ActivityMeter, EnergyModel,
+                      EnergyUse)
 
 # Normalised PV irradiance by hour (mirrors config.yaml's pv.profile default).
 _DEFAULT_PV_PROFILE = {
@@ -29,7 +35,11 @@ _TARIFF_WINDOWS = [
 DEFAULT_PRICES = {0: 0.15, 1: 0.17, 2: 0.20}
 
 LEVEL_FACTOR = {0: 0.0, 1: 0.5, 2: 1.0}
-CHARGING_EFFICIENCY = 0.95
+#: A tractor gives nothing back to the farm from this level down.
+V2L_FLOOR_PCT = 5.0
+#: A tractor that has driven this far has pulled its plug (a little more than the
+#: radius in which the engines call it docked).
+PLUG_M = 2.0
 
 
 @dataclass
@@ -42,6 +52,25 @@ class TractorSim:
     charge_request: bool = False
     v2l_kw: float = 0.0
     docked_charger: Optional[str] = None
+    #: What HARVEST says the tractor did.  Without it the battery pays for nothing.
+    meter: Optional[ActivityMeter] = None
+    #: The energy of the farm day in hand (``run``).
+    run: Optional[str] = None
+    use: Optional[EnergyUse] = None
+    #: Too empty to drive or work, until it has been charged a little.
+    exhausted: bool = False
+    #: Charged to the top, and not charged again until it has fallen a little.
+    topped_up: bool = False
+    #: The tractor ended its request itself.  Whoever shows the request to HARVEST
+    #: has to take it back there too, and clears this.
+    request_over: bool = False
+    #: It is about to leave its charger: where its odometer stood when that began.
+    leaving_m: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        self.meter = self.meter or ActivityMeter(self.id)
+        self.use = self.use or EnergyUse(start_kwh=self.energy_kwh)
+        self.settle()
 
     @property
     def energy_kwh(self) -> float:
@@ -49,11 +78,59 @@ class TractorSim:
 
     @property
     def charging(self) -> bool:
-        return self.docked_charger is not None and self.charge_request and self.soc_pct < 100.0
+        return (self.docked_charger is not None and self.charge_request
+                and self.soc_pct < 100.0 and not self.topped_up and not self.meter.held)
 
     @property
     def discharging(self) -> bool:
-        return self.docked_charger is not None and self.v2l_kw > 0.0
+        return self.docked_charger is not None and self.v2l_kw > 0.0 and not self.meter.held
+
+    # ---- the only ways energy gets into and out of the battery --------------
+    def put(self, kwh: float) -> float:
+        """Stores up to ``kwh``; returns what fitted."""
+        before = self.energy_kwh
+        level = self.soc_pct + kwh / self.capacity_kwh * 100.0
+        self.soc_pct = 100.0 if level > 100.0 - 1e-9 else level
+        return self.energy_kwh - before
+
+    def draw(self, kwh: float) -> float:
+        """Takes up to ``kwh``; returns what there was."""
+        before = self.energy_kwh
+        self.soc_pct = max(0.0, self.soc_pct - kwh / self.capacity_kwh * 100.0)
+        return before - self.energy_kwh
+
+    def spend(self, model: EnergyModel) -> None:
+        """Pays for what the tractor did since the last call."""
+        for run, done in self.meter.take():
+            if run != self.run:
+                self.run, self.use = run, EnergyUse(start_kwh=self.energy_kwh)
+            driving = done.distance_m / 1000.0 * model.driving_kwh_per_km
+            paid = self.draw(driving)
+            self.use.driving_kwh += paid
+            pto = self.draw(done.pto_kwh)
+            self.use.pto_kwh += pto
+            self.use.standby_kwh += self.draw(done.standby_min / 60.0 * model.idle_kwh_per_h)
+            self.use.short_kwh += max(0.0, driving - paid + done.pto_kwh - pto)
+            self.use.distance_m += done.distance_m
+
+    def leave(self) -> None:
+        """A full tractor that is given work needs no more charge.  Its charger is
+        free as soon as it has driven off: one that is stuck there still blocks
+        it.  A charge that is under way comes before the work, as it always did.
+        """
+        if self.topped_up and self.meter.busy:
+            self.charge_request, self.topped_up, self.request_over = False, False, True
+            self.leaving_m = self.meter.distance_m
+        if self.leaving_m is not None and (
+                self.charge_request or abs(self.meter.distance_m - self.leaving_m) > PLUG_M):
+            self.leaving_m = None
+
+    def settle(self) -> None:
+        """What the level means for driving, working and charging."""
+        self.exhausted = self.soc_pct <= EMPTY_PCT or (
+            self.exhausted and self.soc_pct < USABLE_PCT)
+        self.topped_up = self.charge_request and (
+            self.soc_pct >= 100.0 or (self.topped_up and self.soc_pct > RECHARGE_PCT))
 
 
 @dataclass
@@ -94,6 +171,9 @@ class FarmState:
     pv_peak_kw: float = 5.0
     prices: Dict[int, float] = field(default_factory=lambda: dict(DEFAULT_PRICES))
     clock_min: float = 8.0 * 60          # start mid-morning so PV/loads are alive
+    #: Farm minutes since this simulator started.  Unlike the clock it never goes
+    #: back, so a difference is a time (activity.py).
+    elapsed_min: float = 0.0
     pv_kw: float = 0.0
     grid_draw_kw: float = 0.0
     tariff_code: int = 1
@@ -118,6 +198,8 @@ class FarmState:
     pv_used_kwh: float = 0.0
     unmet_kwh: float = 0.0
     charged_kwh: float = 0.0
+    #: What driving, standby and charging cost a tractor's battery.
+    model: EnergyModel = field(default_factory=EnergyModel)
 
     # ---- construction -------------------------------------------------------
     @classmethod
@@ -138,6 +220,7 @@ class FarmState:
             state.storage_kwh = state.storage_capacity_kwh * min(1.0, max(0.0, float(
                 storage.get("initial_soc_percent", 50.0)) / 100.0))
 
+        state.model = EnergyModel.from_config(cfg)
         model = cfg.get("tractors", {}).get("model", {})
         cap = float(model.get("battery_capacity_kwh", 44.8))
         fleet = cfg.get("tractors", {}).get("fleet") or [
@@ -189,6 +272,7 @@ class FarmState:
     # ---- physics ------------------------------------------------------------
     def tick(self, sim_dt_s: float) -> None:
         self.clock_min = (self.clock_min + sim_dt_s / 60.0) % (24 * 60)
+        self.elapsed_min += sim_dt_s / 60.0
         hour = self.clock_min / 60.0
         dt_h = sim_dt_s / 3600.0
 
@@ -200,7 +284,9 @@ class FarmState:
         # Docking: requesting tractors take the first free charger.
         docked_ids = {c.docked for c in self.chargers if c.docked}
         for t in self.tractors:
-            if t.docked_charger and not (t.charge_request or t.v2l_kw > 0):
+            t.leave()
+            if t.docked_charger and t.leaving_m is None and not (
+                    t.charge_request or t.v2l_kw > 0):
                 for c in self.chargers:
                     if c.docked == t.id:
                         c.docked = None
@@ -213,17 +299,22 @@ class FarmState:
                     t.docked_charger = free.id
                     docked_ids.add(t.id)
 
-        # What the site asks for this tick, before anything is delivered.
+        # The batteries pay for what the tractors did, before they are charged.
+        for t in self.tractors:
+            t.spend(self.model)
+
+        # What the site asks for this tick, before anything is delivered.  While
+        # the farm day is paused, nothing flows into or out of a tractor.
         requests = []                                  # (charger, tractor, kW)
         v2l_offer = 0.0
         for c in self.chargers:
             t = self.tractor(c.docked) if c.docked else None
-            if t is None:
+            if t is None or t.meter.held:
                 continue
             if t.v2l_kw > 0.0:
                 v2l_offer += min(t.v2l_kw, c.rated_kw)
-            elif t.soc_pct < 100.0:
-                requests.append((c, t, c.rated_kw * LEVEL_FACTOR.get(c.level, 1.0)))
+            elif t.charging:
+                requests.append((c, t, self._charge_kw(c, t, dt_h)))
         for l in self.loads:
             l.power_kw = l.base_kw if l.active(hour) else 0.0
         load_request = sum(l.power_kw for l in self.loads)
@@ -256,21 +347,20 @@ class FarmState:
         for c in self.chargers:
             c.power_kw = 0.0
             t = self.tractor(c.docked) if c.docked else None
-            if t is None:
+            if t is None or t.meter.held:
                 continue
-            if t.v2l_kw > 0 and t.soc_pct > 5.0:
+            if t.v2l_kw > 0 and t.soc_pct > V2L_FLOOR_PCT:
                 out = min(t.v2l_kw, c.rated_kw)
-                t.soc_pct = max(0.0, t.soc_pct - out * dt_h / t.capacity_kwh * 100.0)
+                t.use.v2l_kwh += t.draw(out * dt_h)
                 c.power_kw = -out
                 v2l_total += out
-            elif t.charge_request and t.soc_pct < 100.0:
-                p = c.rated_kw * LEVEL_FACTOR.get(c.level, 1.0) * charge_factor
-                t.soc_pct = min(
-                    100.0,
-                    t.soc_pct + p * CHARGING_EFFICIENCY * dt_h / t.capacity_kwh * 100.0,
-                )
+            elif t.charging:
+                p = self._charge_kw(c, t, dt_h) * charge_factor
+                t.use.charged_kwh += t.put(p * self.model.charging_efficiency * dt_h)
                 c.power_kw = p
                 charge_total += p
+        for t in self.tractors:
+            t.settle()
 
         load_total = sum(l.power_kw for l in self.loads)
 
@@ -302,6 +392,15 @@ class FarmState:
                                 - max(0.0, -self.grid_draw_kw)) * dt_h
         self.unmet_kwh += self.unmet_kw * dt_h
         self.charged_kwh += charge_total * dt_h
+
+    def _charge_kw(self, charger: ChargerSim, tractor: TractorSim, dt_h: float) -> float:
+        """What a charger gives a tractor: its power at the level that is set, and
+        in the last moment before the battery is full only what still fits."""
+        power = charger.rated_kw * LEVEL_FACTOR.get(charger.level, 1.0)
+        if dt_h <= 0.0:
+            return power
+        room = (tractor.capacity_kwh - tractor.energy_kwh) / self.model.charging_efficiency
+        return min(power, room / dt_h)
 
     @property
     def storage_soc_pct(self) -> float:

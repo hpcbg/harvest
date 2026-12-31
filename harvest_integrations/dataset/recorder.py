@@ -51,8 +51,8 @@ ENGINES = ("lightweight", "mujoco")
 #: here so nobody trains on a constant.
 NOT_SIMULATED = {
     "measured.battery_soc_pct": "the offline engines have no battery model; the live stack's "
-                                "state of charge comes from HARVEST's device simulation, not "
-                                "from the vehicle's motion",
+                                "state of charge is an estimate of HARVEST's device "
+                                "simulation, not a measurement of the vehicle",
     "measured.pitch_roll_deg": "flat ground; not reported",
     "commanded.steering_angle_deg": "the vehicle is modelled with skid steering: there is no "
                                     "steering angle to command or to measure",

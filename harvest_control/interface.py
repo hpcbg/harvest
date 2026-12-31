@@ -60,6 +60,10 @@ class TractorState:
     position: Optional[Tuple[float, float]] = None
     discharging: bool = False            # True when in V2L mode (battery -> loads)
     discharge_kw: float = 0.0           # current V2L discharge rate
+    #: Only from a simulated battery that pays for driving, work and standby:
+    #: its energy balance since the farm day began (kWh), and ``exhausted`` when
+    #: it is too empty to drive or work.  None everywhere else.
+    energy_use: Optional[dict] = None
 
 
 @dataclass

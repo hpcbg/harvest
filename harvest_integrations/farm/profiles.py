@@ -60,11 +60,11 @@ def listing() -> List[Dict[str, Any]]:
             for pid, meta in REGISTRY.items()]
 
 
-def _merge(base: Dict[str, Any], overlay: Dict[str, Any]) -> Dict[str, Any]:
+def merge(base: Dict[str, Any], overlay: Dict[str, Any]) -> Dict[str, Any]:
     out = copy.deepcopy(base)
     for key, value in (overlay or {}).items():
         if isinstance(value, dict) and isinstance(out.get(key), dict):
-            out[key] = _merge(out[key], value)
+            out[key] = merge(out[key], value)
         else:
             out[key] = copy.deepcopy(value)
     return out
@@ -78,7 +78,7 @@ def overlay(profile_id: str) -> Dict[str, Any]:
     merged: Dict[str, Any] = {}
     for name in REGISTRY[profile_id]["files"]:
         with open(_DIR / name, "r", encoding="utf-8") as handle:
-            merged = _merge(merged, yaml.safe_load(handle) or {})
+            merged = merge(merged, yaml.safe_load(handle) or {})
     return merged
 
 
@@ -93,7 +93,7 @@ def apply(cfg: Dict[str, Any], profile_id: Optional[str]) -> Dict[str, Any]:
                                "label": REGISTRY[DEFAULT_PROFILE]["label"],
                                "summary": REGISTRY[DEFAULT_PROFILE]["summary"]}
         return out
-    return _merge(cfg, overlay(profile_id))
+    return merge(cfg, overlay(profile_id))
 
 
 __all__ = ["DEFAULT_PROFILE", "PREFERRED_PROFILE", "REGISTRY", "apply", "known",

@@ -25,6 +25,10 @@ charger  power_kw, level, occupied   [level writable 0=off 1=half 2=full;
          occupied = 1-based index into the configured tractor list, 0=free]
 load     power_kw, shed              [shed writable 0/1]
 ======== ==========================================================
+
+A SIMULATED tractor says more about its battery: the ``sim_*`` and ``model_*``
+points of ``simulators/battery.py``, which reach the snapshot as ``energy_use``,
+and one document that is written to it, not read (:meth:`write_document`).
 """
 from __future__ import annotations
 
@@ -183,6 +187,7 @@ class DeviceFleetInterface(FleetInterface):
                     position=pos,
                     discharging=bool(round(vals.get("discharging", 0.0))),
                     discharge_kw=vals.get("discharge_kw", 0.0),
+                    energy_use=_energy_use(vals),
                 ))
             elif ep.kind == "charger":
                 occ = int(round(vals.get("occupied", 0.0)))
@@ -286,9 +291,22 @@ class DeviceFleetInterface(FleetInterface):
         if io is None:
             raise KeyError(f"Unknown device id {device_id!r}")
         with self._lock:
-            if any(r.busy and device_id in r.ios for r in self._readers.values()):
-                raise ConnectionError(f"{device_id} does not answer")
+            self._must_answer(device_id)
             io.write(point, value)
+
+    def write_document(self, device_id: str, address: str, text: str) -> bool:
+        """Hands a text to a device, beside its points.  False when this device
+        or its protocol takes none; ConnectionError while it does not answer."""
+        write = getattr(self._ios.get(device_id), "write_text", None)
+        if write is None:
+            return False
+        with self._lock:
+            self._must_answer(device_id)
+            return bool(write(address, text))
+
+    def _must_answer(self, device_id: str) -> None:
+        if any(r.busy and device_id in r.ios for r in self._readers.values()):
+            raise ConnectionError(f"{device_id} does not answer")
 
 
 def _endpoint_label(ep: DeviceEndpoint) -> str:
@@ -298,6 +316,18 @@ def _endpoint_label(ep: DeviceEndpoint) -> str:
     if ep.protocol == "opcua":
         return str(ep.options.get("endpoint", "?"))
     return ep.protocol
+
+
+def _energy_use(vals: Dict[str, float]) -> Optional[Dict[str, Any]]:
+    """The balance of a simulated battery, when the device keeps one."""
+    if not vals.get("sim_model"):
+        return None
+    return {"model": int(vals["sim_model"]), "exhausted": bool(vals.get("sim_exhausted")),
+            "seq": int(vals.get("sim_seq", 0)),
+            "parameters": {name[6:]: value for name, value in vals.items()
+                           if name.startswith("model_")},
+            **{name[4:]: round(value, 4) for name, value in vals.items()
+               if name.startswith("sim_") and name.endswith(("_kwh", "_m", "_min"))}}
 
 
 def _energy(vals):

@@ -1,8 +1,8 @@
 # Analytics: what happened on the farm, and how we know
 
 The **Analytics** tab answers three questions about a farm day: what happened, which tractor or
-charger needs attention, and which measurements support that. Diagnostics answers a different one:
-are the services connected?
+charger needs attention, and which measurements support that. **Diagnostics** answers two others: are
+the services connected, and can the readings of a day be trusted?
 
 It shows only what was stored from **FIWARE**. The context broker (Orion-LD) tells a small history
 service about every new reading; the service keeps them in one file; the page reads that file. It
@@ -55,6 +55,10 @@ in farm time; delays of services in real time.
 Lines in the charts are interrupted where nothing was measured. A gap is never filled in and never
 counted, and an unknown value is never shown as zero.
 
+**Incomplete data.** If something was missing that matters for the figures (gaps, lost messages, readings
+that stood still, a silent broker), a small link says "Incomplete data · View diagnostics". It opens
+Diagnostics for the same run and tractor, and a button there leads back.
+
 **The source** is always named: simulation, replay of a real recording, real telemetry, field devices,
 or plain ROS 2 values. "Into Orion-LD by" says whether the readings came over ROS 2 and DDS or over
 HTTP. Scenario forecasts stay in the Operations tab.
@@ -102,7 +106,7 @@ Checked against the producers and the broker's answers. "Period" is that of HTTP
 | Price, tariff | `priceEurPerKwh`, `tariff` | €/kWh | meter | 2 s | holds until it changes |
 | Import meter | `gridImportKwh` | kWh | meter, counts up | 2 s | returns to 0 at farm midnight |
 | Unserved demand | `unmetKw`, `unmetKwh`, `unmetChargingKw` | kW, kWh | meter | 2 s | charging held back by the cap included |
-| Battery level | `ElectricTractor.socPct` | % | tractor (OPC-UA) | 2 s | **constant while driving**: the simulated device has no consumption |
+| Battery level | `ElectricTractor.socPct` | % | tractor (OPC-UA) | 2 s | reported in steps of 0.01 %. In a simulation an [estimate](live-farm-simulation.md#tractor-batteries) from driving, PTO work, standby and charging |
 | Battery energy | `energyKwh` | kWh | tractor | 2 s | energy **left**, not energy used |
 | Charger power | `ChargingStation.powerKw` | kW | charger (Modbus) | 2 s | power **delivered**, not the rating |
 | Charger occupied by | `occupiedBy` | – | charger | 2 s | stays set until the charge request ends |
@@ -133,8 +137,10 @@ line. 6 kW over 30 farm minutes is 3 kWh, however fast the farm clock runs.
 | Charger: delivered, occupied, utilisation | Σ power × time; minutes with a tractor; delivering ÷ observed time |
 | Tractor: activity | minutes working, travelling, charging, waiting, blocked, idle, from the engine's reports |
 | Tractor: utilisation | (working + travelling) ÷ observed time |
-| Distance | odometer over reported positions. Never the planned route |
+| Distance | odometer over reported positions. Never the planned route, nor the rocking of a blocked tractor |
 | Battery change by activity | change of energy during each activity. Not shown for a constant signal |
+| Charge received | Σ power × time of the chargers that reported this tractor, before the losses of charging |
+| PTO work | farm minutes in which the engine reported work on a task that uses the PTO |
 | Change of energy in the batteries | last − first energy of all tractors, plus last − first level × capacity of a stationary battery |
 | Tasks completed, missed | events, each counted once by its id |
 | Travel, charging and waiting before a task | what the tractor did between assignment and start |
@@ -158,6 +164,20 @@ first has already charged the tractors.
 An alert states what was measured, the limit, since when, on which equipment, and what to check. It
 is a statement for a person: nothing on the farm changes because of one.
 
+**One place for every event.** One table in
+[`rules.py`](../harvest_integrations/analytics/rules.py) (`destination`) decides where an event is shown,
+and every count, list, chart and filter uses it:
+
+| Shown in | What |
+| --- | --- |
+| **Analytics** | the farm: stalls, missed deadlines, charging without delivery, grid limits, an empty battery, a battery that does not follow its charge |
+| **Diagnostics → Communication** | the ways between the services: ROS 2, DDS, the broker, the history service, messages and task events that never arrived |
+| **Diagnostics → Data quality and sources** | the readings: gaps, silent or frozen signals, conflicting assignments, a battery level that stands still, and any rule this version does not know |
+
+Counts are those of the whole run, not of the events loaded so far. Exports hold all events, wherever
+they are shown. "Right now" in Diagnostics is the live state of the services; "In a stored run" is what
+was recorded during the chosen day. `#diag?run=<id>` opens it for a certain day.
+
 How all rules work:
 
 - The condition must **hold** for a while before there is an alert, and be gone for a while (**clear**)
@@ -172,17 +192,18 @@ How all rules work:
 
 | Rule | Severity | Raised when | Limits (default) | Not when |
 | --- | --- | --- | --- | --- |
-| `charging.no_delivery` | critical | a tractor is connected, asks for charge, and nothing is delivered | `power_kw` 0.05 kW, `full_pct` 99.5 %, `hold` 5 farm min | battery full, charger switched off (tariff delay, operator). While the grid cap or missing power holds charging back, nothing is concluded: a charger without a share looks like a dead one |
+| `charging.no_delivery` | critical | a tractor is connected, asks for charge, and nothing is delivered | `power_kw` 0.05 kW, `full_pct` 99.5 %, `hold` 5 farm min | battery full, charger switched off (tariff delay, operator). While the grid cap or missing power holds charging back, nothing is concluded: a charger without a share looks like a dead one. Neither when the readings of tractor and charger are of different moments, as while an outage is caught up |
 | `grid.offgrid_import` | critical | import on a farm without grid | `import_kw` 0.3 kW, `hold` 3 farm min | unserved demand, which is reported apart |
 | `grid.over_cap` | warning | import above the active cap | `tolerance_kw` 0.2 kW, `hold` 2 farm min | – |
 | `tractor.stalled` | warning | assigned to travel, odometer stands still | `stalled_s` 45 s, `progress_m` 1 m, `arrived_m` 3 m | working, charging, no task, arriving, old position, pause |
 | `task.missed` | warning | the scheduler gave up tasks | – | – |
-| `battery.inconsistent` | warning | over one charge the battery rose much less or more than delivered | `min_kwh` 2 kWh, `ratio_low` 0.6, `ratio_high` 1.25, `jump_kwh` 5 kWh | too little energy to judge, battery swapped |
+| `battery.empty` | warning | a battery is too empty to drive or work | `empty_pct` 2 %, `usable_pct` 3 % | – |
+| `battery.inconsistent` | warning | over one charge the battery rose much less or more than delivered, its own use taken into account | `min_kwh` 2 kWh, `ratio_low` 0.6, `ratio_high` 1.25, `jump_kwh` 5 kWh | too little energy to judge, battery swapped |
 | `assignment.conflict` | warning | one tractor at two chargers, or two tractors on one task | `together_ms` 1500 ms, `hold` 8 s | reports of different moments |
-| `charger.occupancy` | info | a charger reports a tractor that the engine sees elsewhere | `floor_kw` 0.05 kW, `hold` 10 farm min | it still delivers |
+| `charger.occupancy` | info | a charger reports a tractor that the engine sees elsewhere | `floor_kw` 0.05 kW, `hold` 10 farm min | it still delivers; the two readings are of different moments |
 | `telemetry.stale` | warning | some equipment is silent while HARVEST is alive | `after_s` 15 s | the common path is down or came back less than `after_s` ago, pause |
 | `telemetry.frozen` | warning | readings arrive with a clock or number that stands still | `after_s` 30 s | a value that merely repeats |
-| `battery.constant` | info | the level does not change during work | `busy_min` 60 farm min | – |
+| `battery.constant` | warning | the level did not move at all, although driving, PTO work or a charge must have changed it | `change_pct` 0.1 %, `readings` 5; older days `busy_min` 60 farm min | standing still, with or without a task; use that a charge made up for; an empty or a full battery; missing inputs. [Older days](#days-from-before-the-batteries-reacted) are judged as before |
 | `events.lost` | warning | a numbered event never arrived | `hold` 30 s | – |
 | `fiware.degraded` | warning | the broker is silent, or nothing reaches it | `after_s` 20 s | no farm day runs |
 | `history.dropped` | warning | the service had to drop data or could not write | `clear` 60 s | – |
@@ -200,8 +221,8 @@ analytics:
     battery.constant: {enabled: false}
 ```
 
-A setting that makes no sense is ignored and named in the panel "Data quality and sources". A rule that
-fails with an error is named there as well.
+A setting that makes no sense is ignored and named in Diagnostics, under "History service and context
+broker". A rule that fails with an error is named there as well.
 
 Why 45 s for a stall: on 24 simulated days a tractor that was fine never stood longer than 16 s, one that
 was stuck stood 42 s or more ([case study](case-study-tractor3-stall.md#5-how-long-it-took-to-notice)).
@@ -211,6 +232,20 @@ Real tractors need their own measurement.
 [`rules.py`](../harvest_integrations/analytics/rules.py); persistence, recovery, identity and storage
 are common to all. Statistical rules (`method = "statistical"`) would be shown apart from confirmed
 violations. There are none yet.
+
+### Days from before the batteries reacted
+
+Until Phase 4A.1 a simulated battery changed only by charging and vehicle-to-load. A run therefore
+records the energy model of its devices, as they state it themselves (`energy_model` in its
+configuration), and every day is judged by its own:
+
+| The run recorded | What the battery chart says | When `battery.constant` speaks |
+| --- | --- | --- |
+| an energy model | that the lines are an estimate, and the values used | a warning, if the distance, PTO work and charge stored in the same run must have changed the level by at least 0.1 %, and five more readings still show the old one |
+| none (every day up to Phase 4A) | that only charging and V2L changed a battery, so a flat line is what to expect | a note, after 60 farm minutes of driving and work without a change, as before |
+
+An assigned tractor that does not move is no evidence, and neither is a level that a charge kept up. Stored
+alerts keep the explanation of the rule version that raised them.
 
 ### Showing a fault
 
@@ -263,14 +298,18 @@ metrics are refused.
 | Path | Parameters | Returns |
 | --- | --- | --- |
 | `/api/analytics/runs` | `limit`, `cursor`, `source`, `profile`, `engine`, `state` | runs, newest first, in pages |
-| `/api/analytics/summary` | `run_id` | all figures of a run, coverage, data quality |
+| `/api/analytics/summary` | `run_id` | all figures of a run, coverage, data quality; `reliability` (`complete`, `reasons`) and `losses` (messages and readings that never arrived) |
 | `/api/analytics/series` | `run_id`, `metric`, `asset_id`, `start`, `end`, `clock`, `max_points` | time series with unit, gaps and origin, thinned on the server with peaks kept |
 | `/api/analytics/events` | `run_id`, `kind`, `subject`, `asset_id`, `limit`, `cursor` | task and run events |
-| `/api/analytics/alerts` | `run_id`, `state`, `severity`, `category`, `asset_id`, `limit`, `cursor` | alerts with evidence, limits and `seconds_to_detect` |
+| `/api/analytics/alerts` | `run_id`, `destination`, `state`, `severity`, `category`, `asset_id`, `tractor`, `alert_id`, `order`, `limit`, `cursor` | alerts with evidence, limits, `seconds_to_detect` and `destination`; `counts` of the whole run |
 | `/api/analytics/compare` | `run_id`, `with` | two summaries, the differences, `stored_kwh` (the energy each day added to the batteries), and whether a verdict is fair |
 | `/api/analytics/catalog` | – | metrics with units and origin; rules with limits |
 | `/api/analytics/health` | – | service, broker, subscriptions, DDS sources, gaps, storage |
 | `/api/analytics/export` | `run_id`, `what`, `format`, `metric`, `asset_id`, `start`, `end`, `clock` | a file |
+
+`destination` is `analytics`, `communication` or `data_quality`; it, `state`, `severity` and `category`
+take several values with commas. `order=open_first` puts open alerts before resolved ones. `counts`
+follow `destination`, `asset_id` and `tractor`, but not `state`, `severity` or the page.
 
 Without `run_id` the running day is meant, else the newest. `clock` is `farm` (minutes since the
 day's midnight) or `utc` (milliseconds or ISO time) for `start` and `end`. An answer that cannot be given
@@ -332,15 +371,15 @@ Events are numbered at their source and kept there until delivered: at most 5,00
 7 days. Older ones are lost, and the hole in the numbers says so. A power cut can lose the events of the
 last milliseconds.
 
-The history begins when the service first ran. "History since" in the data-quality panel shows that
+The history begins when the service first ran. "History since" in Diagnostics shows that
 moment; nothing before it is available, and nothing is filled in from elsewhere.
 
 ## Limits
 
 - Between two readings (1 s over DDS, 2 s over HTTP) up to two farm minutes pass. Task events are exact;
   a short peak between two readings is not seen.
-- The simulated tractor battery does not discharge by driving. Energy used per task or per hectare
-  therefore cannot be given; the page says so.
+- The energy a simulated tractor uses is an estimate from configured values per kilometre, hour and
+  task. It is good for comparing days of one farm, not for the consumption of a real tractor.
 - Alerts compare with fixed limits. Nothing is learnt from earlier days yet.
 - Everything here was tested with simulated farms and with a replayed real recording, never with a
   tractor connected.
@@ -350,6 +389,7 @@ moment; nothing before it is available, and nothing is filled in from elsewhere.
 ```bash
 .venv/bin/python -m unittest tests.test_analytics_kpis tests.test_analytics_rules tests.test_analytics_api \
     tests.test_history_store tests.test_history_collector tests.test_run_history tests.test_dds_history
-.venv/bin/python -m unittest tests.test_analytics_browser       # needs Playwright and Chromium
+.venv/bin/python -m unittest tests.test_live_energy tests.test_live_energy_days
+.venv/bin/python -m unittest tests.test_analytics_browser tests.test_diagnostics_browser   # need Playwright and Chromium
 .venv/bin/python scripts/validate_stack.py                      # a running stack, end to end; sends test commands
 ```

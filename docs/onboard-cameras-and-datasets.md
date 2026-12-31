@@ -396,9 +396,11 @@ time (0.99–1.02) and the spectator camera at 4.9 frames/s with it on or off, f
   engine has no control inputs at all. Only MuJoCo and Isaac recordings carry
   commanded wheel speeds.
 - **No battery in the recordings.** The offline engines have no battery
-  model. In the live stack the tractors' state of charge comes from HARVEST's
-  device simulation, not from the vehicle's motion, so it must not be used as
-  a driving label.
+  model. In the live stack the tractors' state of charge is an estimate that
+  HARVEST's device simulation makes from the distance driven, the work and the
+  charge ([how](live-farm-simulation.md#tractor-batteries)). It is not
+  measured and says nothing about the effort of the vehicle, so it must not
+  be used as a driving label.
 - **Flat ground, static scene, no people or animals, daylight only, one
   scripted scenario family, no reversing.**
 - **Isaac image latency is unmeasured** (see Camera sync above).

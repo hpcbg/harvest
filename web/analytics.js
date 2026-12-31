@@ -5,6 +5,10 @@
    cannot change anything.  It sends GET requests, and its links to Live Farm
    change the view, never the farm.
 
+   IT IS ABOUT THE FARM.  Events here are farm events: the server sorts them out
+   (see stored.js).  Whether the services talk to each other and whether readings
+   can be trusted is told in Diagnostics, and one small link says when to look.
+
    WHAT IS DRAWN IS WHAT WAS STORED.  A line breaks where nothing was observed,
    and the stretch is shaded and named.  Long ranges are thinned by the server
    with every peak kept, and the lane says when that happened.  A figure that
@@ -15,6 +19,8 @@
 */
 
 import {FLEET_COLORS} from './farmview.js';
+import {CLOSED, REASONS, ageText, bar, bytesText, chip, dateText, eventList, exact, farmText, fill, h,
+  known, moments, nameOf, num, plural, reader, runChips, runLabel, severity, spanText, table, unavailable, utcText} from './stored.js';
 
 const LEFT = 86;                     // px: every lane starts here, so instants line up
 const POLL_MS = 2000, SLOW_POLL_MS = 10000;
@@ -22,11 +28,6 @@ const TABLE_ROWS = 240;
 const RANGES = [['full', 'Whole run'], ['360', 'Last 6 hours'], ['60', 'Last hour'],
   ['15', 'Last 15 minutes'], ['custom', 'Custom range']];
 
-const SEVERITY = {
-  critical: {icon: '◆', label: 'Critical', token: '--red', rank: 0},
-  warning: {icon: '▲', label: 'Warning', token: '--amber', rank: 1},
-  info: {icon: '●', label: 'Note', token: '--blue', rank: 2},
-};
 /* Hue separates the three that matter (checked for colour-blind readers in
    both themes); a block is hatched, and every stretch is named in words too. */
 const ACTIVITY = {
@@ -37,80 +38,6 @@ const ACTIVITY = {
   waiting: {label: 'Waiting', token: '--an-wait'},
   idle: {label: 'Idle', token: '--an-idle'},
 };
-const REASONS = {
-  held: 'paused', collector_stopped: 'history service stopped', device_unreachable: 'device silent',
-  broker_unreachable: 'broker unreachable', before_first_sample: 'before the first reading',
-  after_last_sample: 'after the last reading', not_observed: 'no data',
-  messages_lost: 'messages lost', too_large: 'message too large',
-};
-const SOURCES = {simulation: 'Simulation', replay: 'Replay of a recording', field_telemetry: 'Recorded telemetry',
-  field_devices: 'Field devices', ros: 'ROS 2 values without a farm day', unknown: 'Unknown source'};
-/* How the readings got into the context broker.  Never both for one reading. */
-const WAYS = {
-  dds: ['ROS 2 over DDS', 'HARVEST’s ROS 2 node published them on DDS, and Orion-LD received them there itself.'],
-  http: ['HTTP mirror', 'HARVEST’s service fiware-sync wrote them to Orion-LD over HTTP.'],
-  mixed: ['ROS 2 over DDS and HTTP mirror', 'The way changed during this run. Every reading is stored from one of the two only.'],
-};
-const FAMILIES = {tractor: 'batteries', motion: 'motion', charger: 'chargers', grid: 'grid', load: 'consumers',
-  tasks: 'tasks', storage: 'storage', engine: 'simulator', telemetry: 'telemetry', integration: 'ROS 2 switch'};
-const ENGINES = {lightweight: 'Lightweight', mujoco: 'MuJoCo', isaac: 'Isaac Sim'};
-const CLOSED = {session_stopped: 'the simulation was stopped', new_day: 'a new day was started',
-  next_day: 'the farm day ended at midnight', new_run: 'a new run began', superseded: 'a newer run replaced it',
-  service_stopped: 'HARVEST was stopped', interrupted: 'HARVEST ended without closing it',
-  work_unfinished: 'the day was over, with work unfinished', source_silent: 'its ROS 2 source fell silent'};
-
-/* ── Small helpers ──────────────────────────────────────────────────────── */
-function h(tag, attrs, ...kids) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === null || value === undefined || value === false) continue;
-    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
-    else if (key === 'class') el.className = value;
-    else if (key === 'style') el.style.cssText = value;
-    else el.setAttribute(key, value === true ? '' : value);
-  }
-  // Text only ever enters the page as text: names come from the farm's data.
-  for (const kid of kids.flat(9)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
-  return el;
-}
-const fill = (el, ...kids) => { el.replaceChildren(...kids.flat(9).filter(k => k !== null && k !== undefined && k !== false)); return el; };
-const nameOf = id => { const t = String(id ?? '').replace(/_/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
-const known = v => v !== null && v !== undefined && !Number.isNaN(v);
-function num(v, digits = 1) {
-  return known(v) ? Number(v).toLocaleString('en-GB', {maximumFractionDigits: digits}) : 'n/a';
-}
-const two = n => String(Math.floor(n)).padStart(2, '0');
-function farmText(minutes, seconds = false) {
-  if (!known(minutes)) return 'n/a';
-  const day = Math.floor(minutes / 1440), m = minutes - day * 1440;
-  const text = two(m / 60) + ':' + two(m % 60) + (seconds && m % 1 ? ':' + two((m % 1) * 60) : '');
-  return day ? `${text} (+${day} d)` : text;
-}
-function utcText(ms, seconds = true) {
-  if (!known(ms)) return 'n/a';
-  const d = new Date(ms);
-  return two(d.getUTCHours()) + ':' + two(d.getUTCMinutes()) + (seconds ? ':' + two(d.getUTCSeconds()) : '');
-}
-const dateText = ms => known(ms) ? new Date(ms).toISOString().slice(0, 10) : 'n/a';
-function spanText(minutes) {
-  if (!known(minutes)) return 'n/a';
-  if (minutes === 0) return '0 min';
-  if (minutes < 1) return `${Math.round(minutes * 60)} s`;
-  if (minutes < 60) return `${num(minutes, minutes < 10 ? 1 : 0)} min`;
-  const whole = Math.round(minutes);
-  return `${Math.floor(whole / 60)} h ${two(whole % 60)} min`;
-}
-function ageText(seconds) {
-  if (!known(seconds)) return 'n/a';
-  if (seconds < 90) return `${Math.max(0, Math.round(seconds))} s ago`;
-  if (seconds < 5400) return `${Math.round(seconds / 60)} min ago`;
-  if (seconds < 129600) return `${Math.round(seconds / 3600)} h ago`;
-  return `${Math.round(seconds / 86400)} days ago`;
-}
-function bytesText(n) {
-  if (!known(n)) return 'n/a';
-  return n < 1e6 ? `${num(n / 1e3, 0)} kB` : n < 1e9 ? `${num(n / 1e6, 1)} MB` : `${num(n / 1e9, 2)} GB`;
-}
 function nearest(xs, x) {
   let low = 0, high = xs.length - 1;
   if (high < 0) return -1;
@@ -185,25 +112,15 @@ function timeTicks(low, high, clock, width) {
 export function createAnalytics(root, side, host) {
   const S = {
     on: false, epoch: 0, mode: 'live', runs: [], cursorNext: null, run: null, runId: null, otherId: null,
-    summary: null, alerts: [], health: null, clocks: null, tractor: '', clock: 'farm', range: 'full',
-    custom: null, zoom: null, brush: null, cursor: null, alertId: null, observed: new Map(), severity: new Set(),
-    skew: 0, timers: {}, control: null, error: null, tookMs: 0, compare: null, seenAlerts: null, tables: new Set(),
+    summary: null, health: null, clocks: null, tractor: '', clock: 'farm', range: 'full',
+    custom: null, zoom: null, brush: null, cursor: null, elsewhere: null,
+    skew: 0, timers: {}, control: null, error: null, tookMs: 0, compare: null, tables: new Set(),
   };
   const ui = {};
   let lanes = [];
   let drawQueued = false;
 
-  /* ── Requests ── */
-  async function get(name, query = {}, signal = undefined) {
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(query)) if (known(value) && value !== '') params.set(key, value);
-    const text = params.toString();
-    const answer = await fetch(host.url('api/analytics/' + name) + (text ? '?' + text : ''), {signal, cache: 'no-store'});
-    let document_;
-    try { document_ = await answer.json(); } catch (_) { throw new Error(`The server gave no readable answer (HTTP ${answer.status}).`); }
-    if (!answer.ok) { const e = new Error(document_.error || `HTTP ${answer.status}`); e.reason = document_.reason; e.status = answer.status; throw e; }
-    return document_;
-  }
+  const get = reader(host.url);
 
   const farmRun = () => !!S.run && S.run.time_base === 'farm';
   const plainValues = () => !!S.run && S.run.source_kind === 'ros';
@@ -256,8 +173,8 @@ export function createAnalytics(root, side, host) {
   const FARM_LANES = () => [
     {id: 'power', title: 'Grid import, grid cap and PV output', unit: 'kW', height: 210, floor: 1,
       metrics: ['grid.draw_kw', 'grid.pv_kw', 'grid.cap_kw', 'storage.power_kw'], style: powerStyle},
-    {id: 'battery', title: 'Battery charge', unit: '%', height: 150, fixed: [0, 100],
-      metrics: ['tractor.soc_pct', 'storage.soc_pct'], assets: () => S.tractor || '', style: tractorStyle},
+    {id: 'battery', title: 'Battery charge', unit: '%', height: 150, fixed: [0, 100], digits: 2,
+      metrics: ['tractor.soc_pct', 'storage.soc_pct'], assets: () => S.tractor || '', style: tractorStyle, explain: explainBattery},
     {id: 'activity', title: 'Tractor activity and tasks', rows: () => shownTractors(), rowHeight: 42,
       metrics: ['motion.activity', 'motion.task', 'motion.blocked'], assets: () => S.tractor || '', draw: drawActivity, read: readActivity, explain: explainActivity},
     {id: 'speed', title: 'Speed', unit: 'm/s', height: 110, floor: 1, when: () => !!S.tractor,
@@ -267,7 +184,7 @@ export function createAnalytics(root, side, host) {
     {id: 'alerts', title: 'Alerts', rows: () => ['alerts'], rowHeight: 26, draw: drawAlerts, read: readAlerts, pick: pickAlert},
   ];
   const RECORDED_LANES = () => [
-    {id: 'battery', title: 'Battery charge (recorded)', unit: '%', height: 170, fixed: [0, 100], metrics: ['telemetry.soc_pct'], style: tractorStyle},
+    {id: 'battery', title: 'Battery charge (recorded)', unit: '%', height: 170, fixed: [0, 100], digits: 2, metrics: ['telemetry.soc_pct'], style: tractorStyle},
     {id: 'power', title: 'Battery power (recorded, voltage × current)', unit: 'kW', height: 170, metrics: ['telemetry.battery_power_kw'], style: tractorStyle},
     {id: 'speed', title: 'Speed (recorded)', unit: 'km/h', height: 120, floor: 1, metrics: ['telemetry.speed_kmh'], style: tractorStyle},
     {id: 'flags', title: 'Driving and PTO (recorded)', rows: () => ['telemetry.drive_active', 'telemetry.pto_active'], rowHeight: 24,
@@ -278,7 +195,7 @@ export function createAnalytics(root, side, host) {
   /* Numbers from ROS 2 that nobody put into a farm day: shown as they came. */
   const VALUE_LANES = () => [
     {id: 'power', title: 'Grid import and PV output (as received)', unit: 'kW', height: 190, floor: 1, metrics: ['grid.draw_kw', 'grid.pv_kw'], style: powerStyle},
-    {id: 'battery', title: 'Battery charge (as received)', unit: '%', height: 150, fixed: [0, 100], metrics: ['tractor.soc_pct'], style: tractorStyle},
+    {id: 'battery', title: 'Battery charge (as received)', unit: '%', height: 150, fixed: [0, 100], digits: 2, metrics: ['tractor.soc_pct'], style: tractorStyle},
     {id: 'price', title: 'Electricity price (as received)', unit: '€/kWh', height: 110, metrics: ['grid.price_eur_per_kwh'], style: () => ({label: 'Price', color: token('--reg-2'), order: 0})},
     {id: 'alerts', title: 'Alerts', rows: () => ['alerts'], rowHeight: 26, draw: drawAlerts, read: readAlerts, pick: pickAlert},
   ];
@@ -365,9 +282,9 @@ export function createAnalytics(root, side, host) {
           ctx.font = '10px ' + token('--sans');
           if (ctx.measureText(words).width + 8 <= x1 - x0) { ctx.fillStyle = token('--text3'); ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillText(words, (x0 + x1) / 2, a.top + 3); }
         }
-        const alert = selected();
+        const alert = events.selected();
         if (alert) {
-          const color = token(SEVERITY[alert.severity].token), [x0, x1] = alertSpan(alert).map(px);
+          const color = token(severity(alert.severity).token), [x0, x1] = alertSpan(alert).map(px);
           ctx.fillStyle = alpha(color, 0.13); ctx.fillRect(x0, a.top, Math.max(2, x1 - x0), a.bottom - a.top);
           ctx.fillStyle = color; ctx.fillRect(x0, a.top, 1, a.bottom - a.top); ctx.fillRect(Math.max(x0 + 1, x1), a.top, 1, a.bottom - a.top);
         }
@@ -490,6 +407,14 @@ export function createAnalytics(root, side, host) {
     }
     return out;
   }
+  /* What the battery lines are: an estimate that reacts, one that does not, or a reading. */
+  function explainBattery() {
+    const model = (S.run.config || {}).energy_model;
+    if (S.run.source_kind !== 'simulation') return null;
+    return h('span', {}, model
+      ? `Simulation estimate, not a measurement: ${num(model.driving_kwh_per_km, 2)} kWh per km driven, the PTO of the task while it is worked on, ${num(model.idle_kwh_per_h, 2)} kWh per hour otherwise, and charging.`
+      : 'Simulated: in this run only charging and V2L changed a battery. Driving and work drew nothing from it, so a flat line is what to expect.');
+  }
   const inView = p => { const [low, high] = window_(); return p.x1 > low && p.x0 < high; };
   function explainActivity(lane) {
     const seen = new Set();
@@ -509,19 +434,17 @@ export function createAnalytics(root, side, host) {
       for (const s of (seriesOf(lane, metric) || {}).spans || []) if (s.value) block(ctx, px(s.start_ms), px(s.end_ms), top, 15, token(i ? '--reg-2' : '--reg-3'), 'on');
     });
   }
-  const alertEnd = a => known(a.resolved_ms) ? [a.resolved_ms, a.resolved_farm] : a.state === 'open' && S.run && S.run.live ? [Math.max(a.last_ms, S.run.last_ms), S.run.farm_end] : [a.last_ms, a.last_farm];
-  function alertSpan(a) { const [ms, farm] = alertEnd(a); return [at(a.first_ms, a.first_farm), Math.max(at(ms, farm), at(a.first_ms, a.first_farm))]; }
   function drawAlerts(ctx, a, px) {
     const y = a.top + 4;
-    const chosenLast = alert => alert.alert_id === S.alertId ? 1 : 0;
+    const chosenLast = alert => alert.alert_id === events.chosen ? 1 : 0;
     // What is painted last is on top: the most severe, and above all the chosen one.
-    const bars = shownAlerts().sort((p, q) => chosenLast(p) - chosenLast(q) || SEVERITY[q.severity].rank - SEVERITY[p.severity].rank || p.first_ms - q.first_ms)
-      .map(alert => { const [x0, x1] = alertSpan(alert).map(px); return {alert, x0, x1: Math.max(x1, x0 + 9), color: token(SEVERITY[alert.severity].token)}; });
+    const bars = events.list().sort((p, q) => chosenLast(p) - chosenLast(q) || severity(q.severity).rank - severity(p.severity).rank || p.first_ms - q.first_ms)
+      .map(alert => { const [x0, x1] = alertSpan(alert).map(px); return {alert, x0, x1: Math.max(x1, x0 + 9), color: token(severity(alert.severity).token)}; });
     for (const b of bars) block(ctx, b.x0, b.x1, y, 16, b.color);
     bars.forEach((b, i) => {                                           // its name stands where the bar can be seen
       const [x0, x1] = uncovered(b, bars.slice(i + 1));
-      label(ctx, x0, x1 - x0, y, 16, b.color, SEVERITY[b.alert.severity].icon + ' ' + b.alert.rule_title);
-      if (b.alert.alert_id === S.alertId) { ctx.strokeStyle = token('--text'); ctx.lineWidth = 1.5; ctx.strokeRect(b.x0, y - 1, b.x1 - b.x0 - 1, 18); }
+      label(ctx, x0, x1 - x0, y, 16, b.color, severity(b.alert.severity).icon + ' ' + b.alert.rule_title);
+      if (b.alert.alert_id === events.chosen) { ctx.strokeStyle = token('--text'); ctx.lineWidth = 1.5; ctx.strokeRect(b.x0, y - 1, b.x1 - b.x0 - 1, 18); }
     });
   }
   /** The widest stretch of a bar that nothing painted later covers. */
@@ -534,7 +457,7 @@ export function createAnalytics(root, side, host) {
   }
   function pickAlert(x) {
     const slack = (window_()[1] - window_()[0]) / 80;
-    return shownAlerts().find(a => { const [p, q] = alertSpan(a); return x >= p - slack && x <= q + slack; });
+    return events.list().find(a => { const [p, q] = alertSpan(a); return x >= p - slack && x <= q + slack; });
   }
 
   /* What each lane says about one instant.  The same words serve the pointer,
@@ -546,7 +469,7 @@ export function createAnalytics(root, side, host) {
     const x = edge();
     return lane.items.map(({series, look}) => {
       const v = valueAt(series, x);
-      return reading(look.label, v === null ? 'no data' : `${num(v, 2)} ${lane.unit}`, look.color, look.limit ? 'dash' : 'line');
+      return reading(look.label, v === null ? 'no data' : `${lane.digits ? exact(v, lane.digits) : num(v, 2)} ${lane.unit}`, look.color, look.limit ? 'dash' : 'line');
     }).concat(lane.id === 'power' && farmRun() && (S.run.config || {}).pv_peak_kw === 0 ? h('span', {class: 'an-read'}, 'PV: none on this farm') : []);
   }
   function readActivity(lane) {
@@ -570,8 +493,8 @@ export function createAnalytics(root, side, host) {
     return lane.rowIds.map((metric, i) => { const s = spanAt(seriesOf(lane, metric), x); return reading(i ? 'PTO' : 'Driving', s ? (s.value ? 'on' : 'off') : 'no data', token(i ? '--reg-2' : '--reg-3'), 'box'); });
   }
   function readAlerts() {
-    const x = edge(), now = shownAlerts().filter(a => { const [p, q] = alertSpan(a); return x >= p && x <= q; });
-    return now.length ? now.slice(0, 3).map(a => reading(SEVERITY[a.severity].label, a.title, token(SEVERITY[a.severity].token), 'box')) : [h('span', {class: 'an-read'}, 'None at this moment.')];
+    const x = edge(), now = events.list().filter(a => { const [p, q] = alertSpan(a); return x >= p && x <= q; });
+    return now.length ? now.slice(0, 3).map(a => reading(severity(a.severity).label, a.title, token(severity(a.severity).token), 'box')) : [h('span', {class: 'an-read'}, 'None at this moment.')];
   }
 
   function buildLane(spec) {
@@ -650,7 +573,7 @@ export function createAnalytics(root, side, host) {
     const thin = ((lane.data && lane.data.series) || []).find(s => s.downsampled || (s.resolution && s.resolution !== 'samples'));
     fill(lane.foot, thin ? (thin.resolution && thin.resolution !== 'samples'
       ? `Original readings of this run have expired. Shown: ${thin.resolution} kept for the long term.`
-      : `${thin.value.length} of ${thin.count.toLocaleString('en-GB')} readings drawn; every peak is kept. Zoom in for all of them.`) : '');
+      : `${thin.value.length} of ${thin.count.toLocaleString('en-GB')} readings drawn; every peak is kept. Zoom in for all of them.`) : (lane.id === 'alerts' && partly()) || '');
     if (lane.table.style.display !== 'none') renderTable(lane);
   }
   function describeLane(lane) {
@@ -767,15 +690,13 @@ export function createAnalytics(root, side, host) {
     lane.toggle.textContent = on ? 'Hide table' : 'Table';
     if (on) renderTable(lane);
   }
-  const both_ = (ms, farm) => farmRun() ? [farmText(farm), utcText(ms)] : [`${dateText(ms)} ${utcText(ms)}`];
+  const both_ = (ms, farm) => moments(S.run, ms, farm);
+  /* A list that has more pages says so wherever it is drawn. */
+  const partly = () => { const shown = events.list().length, all = events.total(); return shown < all ? `${num(shown, 0)} of ${num(all, 0)} events: the open and the newest ones. "Show older events" under the list brings the rest.` : null; };
   const timeHeads = farm => farm ? ['Farm time', 'UTC'] : ['UTC'];
-  function table(heads, rows, note) {
-    return [note ? h('div', {class: 'an-foot'}, note) : null, h('table', {class: 'task-table'}, h('thead', {}, h('tr', {}, heads.map(t => h('th', {scope: 'col'}, t)))),
-      h('tbody', {}, rows.map(r => h('tr', {}, r.map(v => h('td', {}, v))))))];
-  }
   function renderTable(lane) {
     const [low, high] = window_(), within = (a, b) => b >= low && a <= high;
-    if (lane.id === 'alerts') { fill(lane.table, table([...timeHeads(farmRun()), 'Severity', 'Alert', 'Lasted', 'State'], shownAlerts().map(a => [...both_(a.first_ms, a.first_farm), SEVERITY[a.severity].label, a.title, lasted(a), a.state]))); return; }
+    if (lane.id === 'alerts') { fill(lane.table, table([...timeHeads(farmRun()), 'Severity', 'Alert', 'Lasted', 'State'], events.list().map(a => [...both_(a.first_ms, a.first_farm), severity(a.severity).label, a.title, events.lasted(a), a.state]), partly())); return; }
     if (lane.draw) {
       const rows = [];
       for (const s of (lane.data && lane.data.series) || []) {
@@ -793,103 +714,25 @@ export function createAnalytics(root, side, host) {
     fill(lane.table, table([...timeHeads(farmRun()), ...lane.items.map(i => `${i.look.label} (${lane.unit})`)], rows, every > 1 ? `One in ${every} of the ${index.length} readings drawn. The export has every stored reading.` : null));
   }
 
-  /* ── Alerts ── */
-  const selected = () => S.alertId ? S.alerts.find(a => a.alert_id === S.alertId) || null : null;
-  const about = a => !S.tractor || (a.related || []).includes(S.tractor) || !(a.related || []).some(r => tractors().includes(r));
-  function shownAlerts() {
-    return S.alerts.filter(a => about(a) && (!S.severity.size || S.severity.has(a.severity)))
-      .sort((p, q) => (p.state === 'open' ? 0 : 1) - (q.state === 'open' ? 0 : 1) || SEVERITY[p.severity].rank - SEVERITY[q.severity].rank || q.first_ms - p.first_ms);
-  }
-  function lasted(a) {
-    // What happened on the farm in farm time, an outage of services or readings in real time.
-    const [ms, farm] = alertEnd(a), wall = a.category === 'service' || (a.category === 'quality' && ((a.evidence || {}).duration || {}).unit === 's');
-    return known(farm) && known(a.first_farm) && !wall ? `${spanText(Math.max(0, farm - a.first_farm))} farm time`
-      : spanText(Math.max(0, ms - a.first_ms) / 60000) + (farmRun() ? ' real time' : '');
-  }
-  function selectAlert(id, jump) {
-    S.alertId = S.alertId === id && !jump ? null : id;
-    renderAlerts(true); redraw(); syncHash();
-    if (S.alertId) { observe(selected()); if (jump) { const el = document.getElementById('an-alert-' + id); if (el) { el.scrollIntoView({block: 'nearest'}); el.querySelector('button').focus({preventScroll: true}); } } }
-  }
-  function alertWindow(a) {
-    const [low, high] = alertSpan(a), pad = Math.max((high - low) * 0.25, clock() === 'farm' ? 12 : 12000);
-    return [low - pad, high + pad];
-  }
-  function inspect(a) {
-    const who = (a.related || []).find(r => tractors().includes(r));
-    if (who && S.tractor && S.tractor !== who) S.tractor = who;
-    const [low, high] = alertWindow(a);
-    zoomTo(low, high); renderAll();
-    lanes[0].el.scrollIntoView({block: 'start', behavior: 'smooth'});
-  }
-  /* The stored readings a verdict rests on, over the time of the event. */
-  async function observe(a) {
-    if (!a || !a.metrics.length || (S.observed.has(a.alert_id) && a.state !== 'open')) return;
-    const run = S.runId, [low, high] = alertWindow(a), farm = clock() === 'farm';
-    try {
-      const doc = await get('series', {run_id: run, metric: a.metrics.join(','), asset_id: [...new Set([...(a.related || []), 'grid', 'farm'])].join(','), clock: clock(), start: farm ? low : low / 1000, end: farm ? high : high / 1000, max_points: 400});
-      if (S.runId !== run) return;
-      S.observed.set(a.alert_id, doc);
-    } catch (e) { S.observed.set(a.alert_id, {error: e.message}); }
-    if (S.alertId === a.alert_id) renderAlerts(true);
-  }
-  function factOf(fact) {
-    if (!fact || fact.value === undefined) return 'n/a';
-    const v = fact.value;
-    return (typeof v === 'number' ? num(v, 2) : typeof v === 'boolean' ? (v ? 'yes' : 'no') : nameOf(v)) + (fact.unit ? ` ${fact.unit}` : '') + (fact.meaning ? ` (${fact.meaning})` : '');
-  }
-  function observations(a) {
-    const doc = S.observed.get(a.alert_id);
-    if (!a.metrics.length) return null;
-    if (!doc) return h('div', {class: 'an-foot'}, 'Loading the readings behind this event…');
-    if (doc.error) return h('div', {class: 'an-foot'}, `The readings could not be loaded: ${doc.error}`);
-    const rows = doc.series.filter(s => s.count).map(s => {
-      let first, last, range;
-      if (s.spans) { const words = s.spans.map(p => typeof p.value === 'boolean' ? (p.value ? 'yes' : 'no') : String(p.value)); [first, last] = [words[0], words[words.length - 1]]; range = `${s.spans.length} state${s.spans.length === 1 ? '' : 's'}`; } else { const v = s.value.filter(known); [first, last] = [num(v[0], 2), num(v[v.length - 1], 2)]; range = `${num(Math.min(...v), 2)} to ${num(Math.max(...v), 2)}${s.unit ? ' ' + s.unit : ''}`; }
-      return [nameOf(s.asset_id), s.label, first, last, range, String(s.count), s.gaps.length ? `${s.gaps.length} gap${s.gaps.length > 1 ? 's' : ''}` : 'complete'];
-    });
-    return h('div', {class: 'an-scroll'}, table(['Equipment', 'Reading', 'First', 'Last', 'Range', 'Readings', 'Data'], rows));
-  }
-  function renderAlert(a) {
-    const look = SEVERITY[a.severity], open = S.alertId === a.alert_id, e = a.evidence || {};
-    const who = (a.related || []).filter(r => tractors().includes(r) || chargers().includes(r));
-    const head = h('button', {type: 'button', class: 'an-alert-head', 'aria-expanded': String(open), onclick: () => selectAlert(a.alert_id)},
-      h('span', {class: 'an-sev ' + a.severity}, h('span', {'aria-hidden': 'true'}, look.icon), ` ${look.label}`),
-      h('span', {class: 't'}, a.title),
-      h('span', {class: 'w'}, `${known(a.first_farm) && farmRun() ? farmText(a.first_farm) : utcText(a.first_ms) + ' UTC'} · ${lasted(a)} · `, h('b', {class: a.state}, a.state === 'open' ? 'open' : 'resolved')));
-    if (!open) return h('li', {id: 'an-alert-' + a.alert_id}, head);
-    const live = S.run && S.run.live && a.run_id === S.run.run_id, tractor = who.find(r => tractors().includes(r));
-    const facts = [['Observed', factOf(e.observed)], ['Threshold', factOf(e.threshold)], ['Duration', lasted(a)],
-      ['Began', both_(a.first_ms, a.first_farm).join(' farm time · ') + ' UTC'],
-      ['Noticed', known(a.seconds_to_detect) ? `${num(a.seconds_to_detect, 0)} s after it began` : 'time not recorded'], ['Last confirmed', both_(a.last_ms, a.last_farm).join(' farm time · ') + ' UTC'],
-      ['State', a.state === 'open' ? 'open' : `resolved${a.resolution && a.resolution !== 'cleared' ? ` (${nameOf(a.resolution).toLowerCase()})` : ''}`],
-      ['Equipment', (who.length ? who : [a.asset_id]).map(nameOf).join(', ')], ['Occurrences', String(a.occurrences)],
-      ['Rule', `${a.rule} version ${a.rule_version}, ${a.method === 'rule' ? 'a fixed rule' : 'an experimental statistical comparison'}`]];
-    return h('li', {id: 'an-alert-' + a.alert_id, class: 'open'}, head, h('div', {class: 'an-alert-body'},
-      a.detail ? h('p', {}, a.detail) : null, h('p', {class: 'm'}, a.meaning),
-      h('dl', {class: 'an-facts'}, facts.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))),
-      h('h4', {}, 'Readings behind this event'), observations(a),
-      h('div', {class: 'an-two tight'},
-        h('div', {}, h('h4', {}, 'Likely explanations'), h('ul', {}, a.causes.map(c => h('li', {}, c)))),
-        h('div', {}, h('h4', {}, 'Recommended checks'), h('ul', {}, a.checks.map(c => h('li', {}, c))))),
-      h('div', {class: 'an-acts'}, h('button', {type: 'button', class: 'lv-btn', onclick: () => inspect(a)}, 'Inspect telemetry'),
+  /* ── Events of the farm ── */
+  const events = eventList({
+    get, destination: 'analytics', none: run => run && run.live ? 'No rule has been broken in this run so far.' : 'No rule was broken in this run.',
+    view: () => ({run: S.run, tractor: S.tractor, tractors: S.run ? tractors() : [], chargers: S.run ? chargers() : []}),
+    announce: text => { ui.announce.textContent = text; },
+    changed: why => { if (!S.on || !ui.run || !S.run) return; renderTiles(); for (const lane of lanes) if (lane.id === 'alerts') renderLane(lane); redraw(); if (why === 'chosen') syncHash(); },
+    actions: (a, tractor) => {
+      const live = S.run && S.run.live && a.run_id === S.run.run_id;
+      return [h('button', {type: 'button', class: 'lv-btn', onclick: () => inspect(a)}, 'Inspect telemetry'),
         live && tractor ? h('button', {type: 'button', class: 'lv-btn', onclick: () => host.live(tractor)}, `View ${nameOf(tractor)} on farm`)
-          : h('span', {class: 'lv-hint'}, live ? 'This event concerns no single tractor.' : 'This run is not running now, so the live farm would not show this event.'))));
-  }
-  let alertMark = '';
-  function renderAlerts(force) {
-    const list = shownAlerts(), every = S.alerts.filter(about), open = a => a.state === 'open';
-    const mark = JSON.stringify([S.alertId, S.tractor, [...S.severity], S.clock, S.run && S.run.live, list.map(a => [a.alert_id, a.state, a.title, a.last_ms])]);
-    if (!force && mark === alertMark) return;
-    alertMark = mark;
-    const held = document.activeElement && ui.alerts.contains(document.activeElement) ? document.activeElement.closest('li') : null, focus = held && held.id;
-    fill(ui.sevs, Object.entries(SEVERITY).map(([name, look]) => {
-      const n = every.filter(a => a.severity === name).length;
-      return h('button', {type: 'button', class: 'an-mini', 'aria-pressed': String(S.severity.has(name)), onclick: () => { S.severity.has(name) ? S.severity.delete(name) : S.severity.add(name); renderAlerts(true); redraw(); }}, h('span', {class: 'an-sev ' + name}, look.icon), ` ${look.label} ${n}`);
-    }));
-    fill(ui.alertNote, `${every.filter(open).length} open · ${every.filter(a => !open(a)).length} resolved`);
-    fill(ui.alerts, list.length ? list.map(renderAlert) : h('li', {class: 'none'}, S.severity.size ? 'No alerts of this severity.' : 'No rule has been broken in this run so far.'));
-    if (focus) { const again = document.getElementById(focus); if (again) again.querySelector('button').focus({preventScroll: true}); }
+          : h('span', {class: 'lv-hint'}, live ? 'This event concerns no single tractor.' : 'This run is not running now, so the live farm would not show this event.')];
+    },
+  });
+  function alertSpan(a) { const [ms, farm] = events.endOf(a); return [at(a.first_ms, a.first_farm), Math.max(at(ms, farm), at(a.first_ms, a.first_farm))]; }
+  function inspect(a) {
+    const who = (a.related || []).find(r => tractors().includes(r)), [low, high] = alertSpan(a), pad = Math.max((high - low) * 0.25, clock() === 'farm' ? 12 : 12000);
+    if (who && S.tractor && S.tractor !== who) { S.tractor = who; events.load(); }
+    zoomTo(low - pad, high + pad); renderAll();
+    lanes[0].el.scrollIntoView({block: 'start', behavior: 'smooth'});
   }
 
   /* ── Figures ── */
@@ -912,11 +755,11 @@ export function createAnalytics(root, side, host) {
   function renderTiles() {
     const s = S.summary, head = (s && s.headline) || {}, running = !!S.run && S.run.state === 'active';
     if (!s) { fill(ui.tiles); return; }
-    /* A finished run has nothing open: there the count is of what was raised. */
-    const count = (s.alerts && s.alerts[running ? 'open_by_severity' : 'by_severity']) || {}, mine = S.alerts.filter(a => (!running || a.state === 'open') && about(a));
-    const alarms = S.tractor ? mine.filter(a => a.severity !== 'info').length : (count.critical || 0) + (count.warning || 0);
-    const notes = S.tractor ? mine.filter(a => a.severity === 'info').length : count.info || 0;
-    const alerts = tile(running ? 'Open alerts' : 'Alerts in this run', {value: alarms, status: 'ok', method: 'Broken rules of severity warning or critical'}, {digits: 0, unit: '', sub: notes ? `and ${notes} note${notes > 1 ? 's' : ''}` : 'no notes', onclick: () => ui.alertPanel.scrollIntoView({block: 'start', behavior: 'smooth'})});
+    /* A finished run has nothing open: there the count is of what was raised.
+       The numbers are of the whole run, not of the events loaded so far. */
+    const c = events.state.counts, count = (c && c[running ? 'open_by_severity' : 'by_severity']) || {}, notes = count.info || 0;
+    const alarms = c ? Object.entries(count).reduce((n, [name, k]) => n + (name === 'info' ? 0 : k), 0) : null;
+    const alerts = tile(running ? 'Open alerts' : 'Alerts in this run', {value: alarms, status: c ? 'ok' : 'unavailable', reason: 'loading', method: 'Events on the farm of severity warning or critical. Technical ones are in Diagnostics.'}, {digits: 0, unit: '', sub: notes ? `and ${plural(notes, 'note')}` : 'no notes', onclick: () => ui.alertPanel.scrollIntoView({block: 'start', behavior: 'smooth'})});
     if (plainValues()) {
       fill(ui.tiles, tile('Values received', head.values_received, {digits: 0, unit: '', sub: 'over ROS 2 and DDS'}), tile('Highest grid draw', head.peak_demand, {digits: 2}),
         tile('Observed for', {value: known(S.run.duration_ms) ? S.run.duration_ms / 60000 : null, unit: 'min', status: 'ok', method: 'From the first value to the last, real time'}, {time: true, sub: 'real time'}), alerts);
@@ -931,7 +774,7 @@ export function createAnalytics(root, side, host) {
     if (t) {
       const soc = t.soc || {}, moved = figure(t.mean_moving_speed_mps, 2)[0];
       fill(ui.tiles, tile('Tasks completed', {value: t.tasks_completed, status: 'ok', method: 'Completed by this tractor'}, {digits: 0, unit: '', sub: 'by this tractor'}),
-        tile(running ? 'Battery now' : 'Battery at the end', {value: soc.end_pct, unit: '%', status: known(soc.end_pct) ? 'ok' : 'unavailable', method: 'Last reported state of charge'}, {sub: `${num(soc.start_pct)} % at the start${/constant/.test(t.battery_signal || '') ? ' · signal never moved' : ''}`}),
+        tile(running ? 'Battery now' : 'Battery at the end', {value: soc.end_pct, unit: '%', status: known(soc.end_pct) ? 'ok' : 'unavailable', method: 'Last reported state of charge'}, {sub: `${num(soc.start_pct)} % at the start${t.battery_signal === 'constant' ? ' · signal never moved' : ''}`}),
         tile('Distance driven', t.distance_m, {digits: 0, sub: `mean speed ${moved} in motion`}), tile('Charging time', {value: (t.activity_min || {}).charging, unit: 'min', status: known((t.activity_min || {}).charging) ? 'ok' : 'unavailable', method: 'Farm minutes in the activity "charging"'}, {time: true, sub: `working or driving ${figure(t.utilization_pct, 0)[0]} of the time`}), alerts);
       return;
     }
@@ -949,7 +792,6 @@ export function createAnalytics(root, side, host) {
     const still = t.without_progress_min >= 30 ? `no progress for ${spanText(t.without_progress_min)} of farm time` : '';
     return [h('b', {}, t.name || t.task_id), ': ', [t.tractor ? nameOf(t.tractor) : nameOf(t.state), still + stuckText(t, still ? ', ' : '')].filter(Boolean).join(', ')];
   }
-  function bar(share, color) { return h('span', {class: 'an-bar', 'aria-hidden': 'true'}, h('i', {style: `width:${Math.max(0, Math.min(100, share))}%;--c:${color}`})); }
   function renderDetails() {
     const s = S.summary;
     if (!s) { fill(ui.details); return; }
@@ -968,10 +810,10 @@ export function createAnalytics(root, side, host) {
       sect('Energy by consumer', use.length ? h('div', {class: 'an-rank'}, use.map(([name, kwh]) => h('div', {}, h('span', {}, name), bar(100 * kwh / most, 'var(--reg-1)'), h('b', {}, `${num(kwh, 1)} kWh`)))) : h('p', {class: 'an-foot'}, 'No consumption was measured.'));
     }
     const rows = s.tractors.filter(t => !S.tractor || t.asset_id === S.tractor);
-    sect('Tractors', h('div', {class: 'an-scroll'}, table(['Tractor', 'Time spent', 'Utilisation', 'Battery', 'Battery change', 'Distance', 'Tasks'], rows.map(t => {
+    sect('Tractors', h('div', {class: 'an-scroll'}, table(['Tractor', 'Time spent', 'Utilisation', 'Battery', 'Battery change', 'Charge received', 'Distance', 'PTO work', 'Tasks'], rows.map(t => {
       const spent = Object.entries(ACTIVITY).map(([k, look]) => [look, (t.activity_min || {})[k] || 0]).filter(p => p[1] > 0), sum = spent.reduce((n, p) => n + p[1], 0) || 1;
       return [nameOf(t.asset_id), h('div', {class: 'an-split'}, h('div', {class: 'b', role: 'img', 'aria-label': spent.map(([l, m]) => `${l.label} ${num(m, 0)} minutes`).join(', ')}, spent.map(([l, m]) => h('i', {style: `flex:${m / sum};--c:var(${l.token})`}))), h('small', {}, spent.map(([l, m]) => `${l.label.toLowerCase()} ${num(m, 0)}`).join(' · ') + ' min')),
-        cellOf(t.utilization_pct, 0, '%'), t.soc ? `${num(t.soc.start_pct)} → ${num(t.soc.end_pct)} %` : 'n/a', cellOf(t.battery_change_kwh, 2), cellOf(t.distance_m, 0), String(t.tasks_completed ?? 'n/a')];
+        cellOf(t.utilization_pct, 0, '%'), t.soc ? `${num(t.soc.start_pct)} → ${num(t.soc.end_pct)} %` : 'n/a', cellOf(t.battery_change_kwh, 2), cellOf(t.charge_received_kwh, 2), cellOf(t.distance_m, 0), cellOf(t.pto_work_min, 0), String(t.tasks_completed ?? 'n/a')];
     }))));
     sect('Chargers', h('div', {class: 'an-scroll'}, table(['Charger', 'Rating (configured)', 'Occupied, as reported', 'of that, tractor elsewhere', 'Delivering', 'Delivered energy', 'Peak delivery', 'Utilisation', 'Share of its rating'], s.chargers.map(c => [nameOf(c.asset_id), known(c.rated_kw) ? `${num(c.rated_kw)} kW` : 'n/a', cellOf(c.occupied_min, 0), known(c.occupied_while_away_min) ? `${num(c.occupied_while_away_min, 0)} min` : 'n/a', cellOf(c.delivering_min, 0), cellOf(c.delivered_kwh, 2), cellOf(c.peak_kw, 1), cellOf(c.utilization_pct, 0, '%'), cellOf(c.load_factor_pct, 0, '%')]))));
     const items = s.task_items.filter(t => !S.tractor || t.tractor === S.tractor), T = s.tasks || {};
@@ -980,63 +822,20 @@ export function createAnalytics(root, side, host) {
     fill(ui.details, parts);
   }
 
-  /* Which readings of this run came which way. */
-  function wayRows(s) {
-    const ways = {};
-    for (const p of s.provenance || []) if (FAMILIES[p.family]) (ways[p.origin] = ways[p.origin] || []).push(p);
-    const twice = (s.provenance || []).reduce((n, p) => n + (p.superseded || 0), 0);
-    const rows = Object.entries(ways).map(([way, list]) => [`Came by ${WAYS[way] ? WAYS[way][0] : way}`, [...new Set(list.map(p => FAMILIES[p.family]))].join(', ')]);
-    if (twice) rows.push(['Said twice', `${num(twice, 0)} readings came the other way as well. They were not stored a second time.`]);
-    return rows.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)));
-  }
-  function ddsText(dds) {
-    const topics = (dds && dds.topics) || [], sum = name => topics.reduce((n, t) => n + (t[name] || 0), 0);
-    if (!topics.length) return 'none. Without ROS 2 the HTTP mirror fills the history.';
-    return `${num(sum('received'), 0)} received on ${topics.length} topics, last ${ageText((now() - dds.received_ms) / 1000)}. ${num(sum('missing'), 0)} missing${sum('withheld') ? `, ${num(sum('withheld'), 0)} held back as too large` : ''}${sum('duplicates') ? `, ${num(sum('duplicates'), 0)} delivered again and counted once` : ''}.`;
-  }
-  function pill(text, state) { return h('span', {class: 'dstate ds-' + state}, text); }
-  function renderQuality() {
-    const s = S.summary, H = S.health, kids = [];
-    if (s) {
-      const c = s.coverage, gaps = c.gaps || [];
-      kids.push(h('div', {class: 'an-meter'}, h('div', {}, h('b', {}, known(c.pct) ? `${num(c.pct)} %` : 'n/a'), ' of this run was observed'), bar(c.pct || 0, c.pct >= 90 ? 'var(--green)' : c.pct >= 50 ? 'var(--amber)' : 'var(--red)')));
-      kids.push(h('p', {class: 'an-foot'}, `${num(c.samples, 0)} readings of the grid meter, one expected every ${num(S.run.mirror_period_s, 0)} s. ${c.gap_count ? `${c.gap_count} gap${c.gap_count > 1 ? 's' : ''}.` : 'No gaps.'}${c.held_ms ? ` Paused for ${spanText(c.held_ms / 60000)}.` : ''}`));
-      if (gaps.length) kids.push(h('ul', {class: 'an-gaps'}, gaps.slice(0, 6).map(g => h('li', {}, h('b', {}, `${farmRun() ? farmText(g.farm_start) + ' – ' + farmText(g.farm_end) : utcText(g.start_ms) + ' – ' + utcText(g.end_ms)}`), ` ${spanText((g.end_ms - g.start_ms) / 60000)} real time, ${REASONS[g.reason] || g.reason}`)), gaps.length > 6 ? h('li', {}, `and ${gaps.length - 6} more`) : null));
-      if (s.data_quality.length) kids.push(h('ul', {class: 'an-notes'}, s.data_quality.map(q => h('li', {class: q.level}, h('span', {class: 'lv lv-' + (q.level === 'warning' ? 'warning' : 'info')}, q.level === 'warning' ? 'warning' : 'note'), ' ', q.text, q.code === 'continues' && q.run_id ? [' ', h('button', {type: 'button', class: 'link-btn', onclick: () => show(q.run_id)}, 'Show that day')] : null))));
-      kids.push(h('dl', {class: 'an-health'}, wayRows(s)));
-    }
-    if (H) {
-      const c = H.collector || {}, rule = c.rules || {}, broken = Object.values(rule.failures || {}), sub = c.subscription || {}, broker = c.broker || {}, lost = (H.streams || []).reduce((n, x) => n + (x.lost || 0), 0);
-      kids.push(h('dl', {class: 'an-health'}, [
-        ['History service', pill(c.running ? 'running' : 'silent', c.running ? 'healthy' : 'failed'), c.running ? `last write ${ageText((now() - c.last_write_ms) / 1000)}` : `last heard ${ageText(c.age_s)}`],
-        ['Context broker', pill(broker.reachable ? 'reachable' : 'silent', broker.reachable ? 'healthy' : 'failed'), broker.reachable ? `${c.mode === 'notifications' ? 'notifies the history of every update' : 'is asked at intervals'}${known((c.lag_ms || {}).median) ? `, delay ${num(c.lag_ms.median, 0)} ms` : ''}` : `since ${utcText(broker.since_ms)} UTC`],
-        ['Subscriptions', pill(sub.state || 'none', sub.state === 'active' ? 'healthy' : 'unknown'), sub.resumed ? `resumed ${sub.resumed} time${sub.resumed > 1 ? 's' : ''}` : `${sub.count || 1} of Orion-LD, checked regularly`],
-        ['Messages over DDS', null, ddsText(c.dds)],
-        ['Dropped or rejected', null, `${num((c.queue_dropped || 0) + (c.batches_lost || 0), 0)} batches, ${num(Object.values(c.rejected || {}).reduce((n, v) => n + v, 0), 0)} readings${lost ? `, ${lost} task events never arrived` : ''}`],
-        ['Rules', broken.length ? pill('failed', 'failed') : null, `${rule.catalog ? rule.catalog.filter(r => r.enabled).length : 0} active${(rule.problems || []).length ? `, ${rule.problems.length} setting${rule.problems.length > 1 ? 's' : ''} ignored` : ''}${broken.length ? `. ${broken.map(f => `"${f.title}"`).join(', ')} stopped with an error and watch${broken.length > 1 ? '' : 'es'} nothing. The history service's log has the details.` : ''}`],
-        ['Stored', null, `${bytesText(H.database_bytes)}, original readings kept ${num((c.retention || {}).raw_days, 0)} days, ${num((c.retention || {}).rollup_days, 0)} days as 15-minute values`],
-        ['History since', null, `${dateText(H.first_run_ms ?? H.history_started_ms)} ${utcText(H.first_run_ms ?? H.history_started_ms)} UTC. Earlier data is not available.`],
-      ].map(([k, state, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, state, ' ', v)))));
-    }
-    fill(ui.quality, kids);
-  }
-
   /* ── Identity, freshness, warnings ── */
   const now = () => Date.now() + S.skew;
   function renderIdentity() {
     const r = S.run;
     if (!r) { fill(ui.identity); return; }
-    const c = S.summary && S.summary.coverage, chip = (k, v, cls) => h('span', {class: 'an-chip ' + (cls || '')}, h('span', {class: 'k'}, k), ' ', v);
-    fill(ui.identity,
-      chip('Source', `${SOURCES[r.source_kind] || nameOf(r.source_kind)}, stored FIWARE history`),
-      WAYS[r.data_path] ? h('span', {class: 'an-chip', title: WAYS[r.data_path][1]}, h('span', {class: 'k'}, 'Into Orion-LD by'), ' ', WAYS[r.data_path][0]) : null,
-      r.profile ? chip('Farm', r.farm_name || r.profile) : null, r.engine ? chip('Engine', ENGINES[r.engine] || r.engine) : null,
-      farmRun() ? chip('Farm day', `${r.farm_day}, ${farmText(r.farm_start)} – ${farmText(r.farm_end)}`) : null,
-      chip('UTC', `${dateText(r.started_ms)} ${utcText(r.started_ms)} – ${r.ended_ms ? utcText(r.ended_ms) : utcText(r.last_ms)}`),
-      c ? chip('Coverage', known(c.pct) ? `${num(c.pct)} %` : 'n/a', c.status === 'ok' ? '' : 'weak') : null,
-      ui.fresh, h('span', {class: 'an-chip', title: r.run_id}, h('span', {class: 'k'}, 'Run'), ' ', r.run_id.slice(0, 8)));
+    const c = S.summary && S.summary.coverage, R = S.summary && S.summary.reliability;
+    fill(ui.identity, runChips(r), c ? chip('Coverage', known(c.pct) ? `${num(c.pct)} %` : 'n/a', c.status === 'ok' ? '' : 'weak') : null,
+      ui.fresh, chip('Run', r.run_id.slice(0, 8), '', r.run_id),
+      R && !R.complete ? h('button', {type: 'button', class: 'link-btn an-incomplete', title: R.reasons.join(' '), onclick: () => host.view('diag', here())}, 'Incomplete data · View diagnostics') : null);
     renderFresh();
   }
+  /* What another view needs to show the same run and tractor.  The day that is
+     running has no name in it: whoever follows it goes on following. */
+  const here = () => ({...(S.mode === 'live' ? {live: 1} : {run: S.runId}), tractor: S.tractor, via: 'analytics'});
   function renderFresh() {
     const r = S.run;
     if (!r) return;
@@ -1046,25 +845,23 @@ export function createAnalytics(root, side, host) {
       !open ? ` · ended: ${CLOSED[r.closed_reason] || r.closed_reason || 'closed'}` : r.live ? ' · live' : ' · no longer updated');
   }
   function renderBanner() {
-    const out = [], H = S.health, c = (H && H.collector) || {}, say = (level, ...text) => out.push(h('div', {class: 'an-say ' + level, role: 'status'}, ...text));
-    if (S.error) say('bad', S.error.message, S.error.reason === 'not_configured' || S.error.reason === 'no_history' ? h('div', {class: 'an-foot'}, 'The history is part of the normal launch: ./run_harvest_dashboard.sh. The other tabs work without it.') : null);
-    else if (H && !c.running) say('warn', `The history service has not reported for ${ageText(c.age_s).replace(' ago', '')}. What is shown was stored before; nothing new is being recorded.`);
-    else if (H && c.broker && c.broker.reachable === false) say('warn', `The context broker has not answered since ${utcText(c.broker.since_ms)} UTC. The stored history below is complete up to then; the farm itself is not affected.`);
+    const out = [], say = (level, ...text) => out.push(h('div', {class: 'an-say ' + level, role: 'status'}, ...text)), S_ = S.summary;
+    if (S.error) say('bad', unavailable(S.error));
+    if (S.elsewhere) say('info', 'The event in this link is a technical one. ', h('button', {type: 'button', class: 'link-btn', onclick: () => host.view('diag', {...here(), run: S.runId, alert: S.elsewhere})}, 'Show it in Diagnostics'));
     if (!S.error && S.run && S.mode === 'live' && !S.run.live) say('info', 'No farm day is running. Shown: the most recent stored run. ', h('button', {type: 'button', class: 'link-btn', onclick: () => host.live(null)}, 'Open Live Farm'), ' to start one.');
-    if (S.summary && S.summary.run.outcome === 'partial' && S.mode !== 'compare') {
-      const left = S.summary.run.unfinished || {}, tasks = left.tasks || [], total = (S.summary.tasks || {}).total;
-      say('info', left.total ? `This run ended with ${left.total}${total ? ` of ${total}` : ''} tasks unfinished. They count neither as completed nor as missed, and the totals are not comparable with a complete day.` : 'This run ended before its work was finished. Its totals are not comparable with a complete day.',
+    if (S_ && S.mode !== 'compare') {
+      const before = (S_.data_quality || []).find(q => q.code === 'continues' && q.run_id);
+      if (before) say('info', before.text, ' ', h('button', {type: 'button', class: 'link-btn', onclick: () => show(before.run_id)}, 'Show that day'));
+    }
+    if (S_ && S_.run.outcome === 'partial' && S.mode !== 'compare') {
+      const left = S_.run.unfinished || {}, tasks = left.tasks || [], total_ = (S_.tasks || {}).total;
+      say('info', left.total ? `This run ended with ${left.total}${total_ ? ` of ${total_}` : ''} tasks unfinished. They count neither as completed nor as missed, and the totals are not comparable with a complete day.` : 'This run ended before its work was finished. Its totals are not comparable with a complete day.',
         tasks.length ? h('ul', {}, tasks.slice(0, 3).map(t => h('li', {}, unfinishedText(t))), left.total > 3 ? h('li', {}, `and ${left.total - 3} more`) : null) : null);
     }
     fill(ui.banner, out);
   }
 
   /* ── Comparing two runs ── */
-  function runLabel(r) {
-    const began = r.started_ms ?? r.first_ms, when = `${dateText(began).slice(5)} ${utcText(began, false)}`, what = r.time_base === 'farm' ? `${(r.profile || 'farm').replace(/_/g, ' ')} · ${ENGINES[r.engine] || r.engine || 'no engine'}` : `${SOURCES[r.source_kind] || 'Telemetry'}`;
-    const done = r.headline && r.headline.tasks_done, tail = r.live ? ' · live' : r.state === 'active' ? ' · open' : done && known(done.of) ? ` · ${done.value} of ${done.of} tasks` : '';
-    return `${when} UTC · ${what}${tail}`;
-  }
   async function loadCompare() {
     if (!S.runId || !S.otherId || S.runId === S.otherId) { S.compare = null; renderCompare(); return; }
     const epoch = S.epoch, pair = [S.runId, S.otherId];
@@ -1154,19 +951,11 @@ export function createAnalytics(root, side, host) {
   async function loadFigures() {
     if (!S.runId) return;
     const epoch = S.epoch, run = S.runId;
-    const [summary, alerts, health] = await Promise.allSettled([get('summary', {run_id: run}), get('alerts', {run_id: run, limit: 200}), get('health')]);
+    const [summary, , health] = await Promise.allSettled([get('summary', {run_id: run}), events.load(), get('health')]);
     if (stale(epoch) || run !== S.runId) return;
     if (health.status === 'fulfilled') { S.health = health.value; S.skew = S.health.now_ms - Date.now(); }
     if (summary.status === 'fulfilled') { S.summary = summary.value; S.run = {...S.run, ...summary.value.run}; S.error = null; } else S.error = summary.reason;
-    if (alerts.status === 'fulfilled') { S.alerts = alerts.value.alerts; tellAlerts(); }
     renderAll();
-    const open = selected();
-    if (open && open.state === 'open') observe(open);
-  }
-  function tellAlerts() {
-    const ids = new Set(S.alerts.filter(a => a.state === 'open' && a.severity !== 'info').map(a => a.alert_id));
-    if (S.seenAlerts) for (const a of S.alerts) if (ids.has(a.alert_id) && !S.seenAlerts.has(a.alert_id)) ui.announce.textContent = `New ${SEVERITY[a.severity].label.toLowerCase()}: ${a.title}`;
-    S.seenAlerts = ids;
   }
   async function loadRuns() {
     const epoch = S.epoch;
@@ -1192,8 +981,9 @@ export function createAnalytics(root, side, host) {
     const changed = S.runId !== id;
     S.runId = id;
     if (changed) {
-      S.run = {...run, config: run.config || {}}; S.clocks = new Clocks(S.run); S.summary = null; S.alerts = []; S.observed.clear(); S.seenAlerts = null; S.cursor = null; S.zoom = null;
-      if (!keepView) { S.alertId = null; S.custom = null; if (S.range === 'custom') S.range = 'full'; }
+      S.run = {...run, config: run.config || {}}; S.clocks = new Clocks(S.run); S.summary = null; S.elsewhere = null; S.cursor = null; S.zoom = null;
+      { const link = keepView ? events.chosen : null; events.clear(); events.chosen = link; }
+      if (!keepView) { S.custom = null; if (S.range === 'custom') S.range = 'full'; }
       if (S.tractor && run.config && run.config.tractors && !run.config.tractors.includes(S.tractor)) S.tractor = '';
       buildLanes();
     }
@@ -1220,7 +1010,7 @@ export function createAnalytics(root, side, host) {
   }
   async function tickSlow() {
     await loadRuns(); await follow();
-    if (S.mode !== 'compare') { const epoch = S.epoch; try { const doc = await get('health'); if (!stale(epoch)) { S.health = doc; S.skew = doc.now_ms - Date.now(); renderQuality(); renderBanner(); renderFresh(); } } catch (_) { /* the next round reports it */ } }
+    if (S.mode !== 'compare') { const epoch = S.epoch; try { const doc = await get('health'); if (!stale(epoch)) { S.health = doc; S.skew = doc.now_ms - Date.now(); renderFresh(); } } catch (_) { /* the next round reports it */ } }
     schedule();
   }
   /* In Live, a new farm day takes over by itself; a run chosen by hand stays. */
@@ -1291,9 +1081,9 @@ export function createAnalytics(root, side, host) {
     if (S.clock === value) return;
     S.clock = value; S.cursor = null; pickMark = ''; renderPickers();
     if (S.range === 'custom' && S.custom) { const [low, high] = S.custom[clock()]; ui.from.value = timeText(low).replace(/ .*/, ''); ui.to.value = timeText(high).replace(/ .*/, ''); }
-    S.observed.clear(); renderAlerts(true); windowChanged();
+    events.render(true); windowChanged();
   }
-  function setTractor(value) { S.tractor = value; pickMark = ''; renderPickers(); renderAll(); for (const lane of lanes) renderLane(lane); syncHash(); loadLanes(); }
+  function setTractor(value) { S.tractor = value; pickMark = ''; renderPickers(); renderAll(); for (const lane of lanes) renderLane(lane); syncHash(); loadLanes(); events.load(); }
 
   function syncHash() {
     const p = {};
@@ -1303,7 +1093,7 @@ export function createAnalytics(root, side, host) {
     if (S.clock !== 'farm') p.clock = S.clock;
     if (S.range !== 'full' && S.range !== 'custom') p.range = S.range;
     if (S.zoom || (S.range === 'custom' && S.custom)) { const [low, high] = (S.zoom || S.custom).utc; if (known(low) && known(high)) { p.from = Math.round(low); p.to = Math.round(high); if (!p.run) p.run = S.runId; } }
-    if (S.alertId) p.alert = S.alertId;
+    if (events.chosen) p.alert = events.chosen;
     host.hash(p);
   }
   function applyParams(p) {
@@ -1311,7 +1101,7 @@ export function createAnalytics(root, side, host) {
     if (p.clock === 'utc' || p.clock === 'farm') S.clock = p.clock;
     if (RANGES.some(r => r[0] === p.range) && p.range !== 'custom') S.range = p.range;
     if (p.tractor !== undefined && /^[\w:.-]{0,80}$/.test(p.tractor)) S.tractor = p.tractor;
-    if (p.alert) S.alertId = p.alert;
+    if (p.alert) events.chosen = p.alert;
     if (p.with) S.otherId = p.with;
     if (p.view === 'compare') S.mode = 'compare'; else if (p.run) S.mode = 'history'; else if (p.tractor !== undefined || p.live) S.mode = 'live';
   }
@@ -1319,13 +1109,13 @@ export function createAnalytics(root, side, host) {
   function renderAll() {
     const none = !S.run, compare = S.mode === 'compare';
     ui.empty.style.display = none ? '' : 'none';
-    for (const el of [ui.tiles, ui.lanePanel, ui.lower, ui.more, ui.identity]) el.style.display = none || compare ? 'none' : '';
+    for (const el of [ui.tiles, ui.lanePanel, ui.alertPanel, ui.more, ui.identity]) el.style.display = none || compare ? 'none' : '';
     ui.comparePanel.style.display = compare && !none ? '' : 'none';
     renderBanner();
     if (none) { renderEmpty(); return; }
     renderPickers();
     if (compare) return;
-    renderIdentity(); renderTiles(); renderAlerts(); renderQuality(); renderDetails(); renderZoom();
+    renderIdentity(); renderTiles(); events.render(); renderDetails(); renderZoom();
   }
   function renderEmpty() {
     const since = S.health && (S.health.history_started_ms), wait = !S.runs.length && !S.error;
@@ -1351,7 +1141,7 @@ export function createAnalytics(root, side, host) {
     ui.farm = button('Farm time', () => setClock('farm')); ui.utc = button('UTC', () => setClock('utc'));
     ui.exportNote = h('div', {class: 'lv-hint', role: 'status'});
     const ex = (what, text) => h('div', {class: 'an-ex'}, h('span', {}, text), h('button', {type: 'button', class: 'exp-btn', 'aria-label': `${text} as CSV`, onclick: () => download(what, 'csv')}, 'CSV'), h('button', {type: 'button', class: 'exp-btn', 'aria-label': `${text} as JSON`, onclick: () => download(what, 'json')}, 'JSON'));
-    const exportMenu = h('details', {class: 'an-export'}, h('summary', {class: 'lv-btn'}, 'Export'), h('div', {class: 'an-pop'}, ex('samples', 'Readings in view'), ex('events', 'Task events of the run'), ex('alerts', 'Alerts of the run'), ex('summary', 'Figures of the run'), ui.exportNote));
+    const exportMenu = h('details', {class: 'an-export'}, h('summary', {class: 'lv-btn'}, 'Export'), h('div', {class: 'an-pop'}, ex('samples', 'Readings in view'), ex('events', 'Task events of the run'), ex('alerts', 'All alerts, technical ones too'), ex('summary', 'Figures of the run'), ui.exportNote));
     const group = (label, control, ...more) => h('span', {class: 'an-ctl'}, h('label', {class: 'lv-lab', for: control.id}, label), control, ...more);
     const runs = group('Run', ui.run, ui.older); ui.runLabel = runs.querySelector('label');
     const other = group('Second run', ui.other), tractor = group('Tractor', ui.tractor), range = group('Range', ui.range), clocks = h('span', {class: 'an-ctl', role: 'group', 'aria-label': 'Clock'}, h('span', {class: 'lv-lab'}, 'Clock'), ui.farm, ui.utc);
@@ -1363,24 +1153,22 @@ export function createAnalytics(root, side, host) {
     ui.lanePanel = h('section', {class: 'diag-panel an-panel', 'aria-label': 'Charts on one time axis', tabindex: '0', onkeydown: keys},
       h('div', {class: 'an-bar2'}, ui.cursor, h('span', {class: 'grow'}), ui.window, h('span', {class: 'lv-seg', role: 'group', 'aria-label': 'Zoom'}, button('−', () => zoomBy(2), {'aria-label': 'Zoom out'}), button('+', () => zoomBy(0.5), {'aria-label': 'Zoom in'}), ui.zoomReset)),
       ui.lanes, h('div', {class: 'an-foot'}, 'Drag across a chart to zoom in, double-click to see everything again. Keyboard: ← → move the cursor, + − zoom, Shift with ← → moves the view, 0 resets.'));
-    ui.alerts = h('ul', {class: 'an-alerts'}); ui.alertNote = h('span', {class: 'diag-note'}); ui.sevs = h('div', {class: 'an-sevs', role: 'group', 'aria-label': 'Filter by severity'});
-    ui.alertPanel = h('section', {class: 'diag-panel', 'aria-labelledby': 'an-alert-title'}, h('div', {class: 'diag-title'}, h('span', {id: 'an-alert-title'}, 'Events and alerts'), ui.alertNote), ui.sevs, ui.alerts);
-    ui.quality = h('div', {});
-    ui.lower = h('div', {class: 'an-two'}, ui.alertPanel, h('section', {class: 'diag-panel', 'aria-label': 'Data quality and sources'}, h('div', {class: 'diag-title'}, 'Data quality and sources', h('button', {type: 'button', class: 'link-btn diag-note', onclick: () => host.view('diag')}, 'Service health')), ui.quality));
+    ui.alertPanel = h('section', {class: 'diag-panel', 'aria-labelledby': 'an-alert-title'}, h('div', {class: 'diag-title'}, h('span', {id: 'an-alert-title'}, 'Events and alerts'), events.ui.note), events.ui.sevs, events.ui.list, events.ui.more);
     ui.details = h('div', {class: 'an-details'});
     ui.more = h('details', {class: 'lv-more an-more'}, h('summary', {}, 'All figures: energy, tractors, chargers and tasks'), ui.details);
     ui.compare = h('div', {}); ui.comparePanel = h('section', {class: 'diag-panel', 'aria-label': 'Comparison of two runs', style: 'display:none'}, h('div', {class: 'diag-title'}, 'Two runs side by side'), ui.compare);
     fill(root, ui.announce, h('div', {class: 'an-top', role: 'group', 'aria-label': 'What to show'}, h('span', {class: 'lv-seg', role: 'group', 'aria-label': 'Mode'}, Object.values(ui.modes)), runs, other, tractor, range, ui.custom, clocks, h('span', {class: 'grow'}), exportMenu),
-      ui.banner, ui.identity, ui.empty, ui.tiles, ui.lanePanel, ui.lower, ui.more, ui.comparePanel);
+      ui.banner, ui.identity, ui.empty, ui.tiles, ui.lanePanel, ui.alertPanel, ui.more, ui.comparePanel);
     document.addEventListener('click', e => { if (exportMenu.open && !exportMenu.contains(e.target)) exportMenu.open = false; });
-    new MutationObserver(() => { theme = {}; if (S.on && S.run) { if (S.mode === 'compare') renderCompare(); else { for (const lane of lanes) renderLane(lane); renderAlerts(true); } } }).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+    new MutationObserver(() => { theme = {}; if (S.on && S.run) { if (S.mode === 'compare') renderCompare(); else { for (const lane of lanes) renderLane(lane); events.render(true); } } }).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
     document.addEventListener('visibilitychange', () => { if (!S.on) return; if (document.hidden) { clearTimeout(S.timers.fast); clearTimeout(S.timers.slow); } else tickSlow(); });
   }
 
   async function renderSide() {
     try {
       const doc = await get('catalog');
-      fill(side, doc.rules.map(r => h('details', {class: 'lv-more'}, h('summary', {}, h('span', {class: 'an-sev ' + r.severity}, SEVERITY[r.severity].icon), ` ${r.title}`), h('div', {}, h('p', {}, r.meaning), h('ul', {}, Object.entries(r.limits).map(([name, l]) => h('li', {}, `${l.text}: `, h('b', {}, `${num(l.value, 3)}${l.unit ? ' ' + l.unit : ''}`)))), h('p', {class: 'an-foot'}, `${r.id}, version ${r.version}`)))));
+      const mine = doc.rules.filter(r => r.destination === 'analytics');
+      fill(side, mine.map(r => h('details', {class: 'lv-more'}, h('summary', {}, h('span', {class: 'an-sev ' + r.severity}, severity(r.severity).icon), ` ${r.title}`), h('div', {}, h('p', {}, r.meaning), h('ul', {}, Object.entries(r.limits).map(([name, l]) => h('li', {}, `${l.text}: `, h('b', {}, `${num(l.value, 3)}${l.unit ? ' ' + l.unit : ''}`)))), h('p', {class: 'an-foot'}, `${r.id}, version ${r.version}`)))), h('p', {class: 'an-foot'}, `${doc.rules.length - mine.length} more rules watch the services and the readings. They are listed in Diagnostics.`));
     } catch (_) { fill(side, h('p', {class: 'an-foot'}, 'The rules could not be loaded.')); }
   }
 
@@ -1397,16 +1185,18 @@ export function createAnalytics(root, side, host) {
         while (wanted && !S.runs.some(r => r.run_id === wanted) && S.cursorNext) await olderRuns();
         if (stale(epoch)) return;
         const pick = S.runs.find(r => r.run_id === wanted) || (S.mode === 'live' || !S.runId ? liveRun() || S.runs[0] : S.runs.find(r => r.run_id === S.runId));
-        if (wanted && pick && pick.run_id !== wanted) { S.mode = 'live'; S.alertId = null; }
+        if (wanted && pick && pick.run_id !== wanted) { S.mode = 'live'; events.chosen = null; }
         if (pick) {
           choose(pick.run_id, true);
           if (params && params.from && params.to && +params.to > +params.from) {
             await loadLanes();                                  // teaches the two clocks about each other
             const low = +params.from, high = +params.to;
             S.zoom = {utc: [low, high], farm: farmRun() ? [S.clocks.toFarm(low), S.clocks.toFarm(high)] : [low, high]};
+            syncHash();
           }
         }
-        renderAll(); await refresh(); if (S.alertId) observe(selected());
+        renderAll(); await refresh();
+        if (events.chosen) { const id = events.chosen, a = await events.find(id); if (stale(epoch)) return; if (a && a.destination === 'analytics') events.select(id, true); else { events.chosen = null; S.elsewhere = a ? id : null; renderBanner(); syncHash(); } }
       }
       schedule();
     },

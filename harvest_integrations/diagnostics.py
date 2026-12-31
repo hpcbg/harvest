@@ -35,7 +35,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from harvest_control.interface import Command
 
-from . import ros_health
+from . import activity, ros_health
 from .analytics import http as analytics_http
 from .dds import health as dds_health, mapping
 from .fiware.client import ContextBrokerClient
@@ -272,13 +272,15 @@ def collect(runtime, clients: ClientRegistry, tasks: Any = None,
 
     # Fleet backend + devices.
     devices: List[Dict[str, Any]] = []
+    batteries = None
     if runtime is None:
         svc("Fleet backend", FAILED, "FleetRuntime could not be created")
     else:
         status = runtime.status()
         try:
-            runtime.snapshot()                     # refresh device health
+            snapshot = runtime.snapshot()          # refresh device health
             devices = runtime.device_diagnostics()
+            batteries = _battery_row(status, snapshot)
         except Exception as exc:
             svc("Fleet backend", FAILED, f"snapshot failed: {exc}")
             devices = []
@@ -321,6 +323,11 @@ def collect(runtime, clients: ClientRegistry, tasks: Any = None,
             "not in use — sim backend (start with ./run_harvest_dashboard.sh devices)")
         svc("OPC-UA adapter", INACTIVE,
             "not in use — sim backend (start with ./run_harvest_dashboard.sh devices)")
+
+    # Do the simulated tractors learn what they did, and does their energy add up?
+    if batteries is not None:
+        name, state, detail, extra = batteries
+        svc(name, state, detail, **extra)
 
     # FIWARE: broker, datastore, sync daemon.
     version = _probe_orion()
@@ -598,6 +605,67 @@ def _tasks_row(service: Any) -> tuple[str, str, str, Dict[str, Any]]:
     return (name, HEALTHY, detail, extra)
 
 
+#: The readings of a balance are rounded one by one: this much is nothing.
+_ROUNDING_KWH = 0.0015
+
+
+def _battery_row(status: Dict[str, Any], snapshot: Any
+                 ) -> Optional[tuple[str, str, str, Dict[str, Any]]]:
+    """The energy balance of the simulated tractors (simulators/battery.py): an
+    estimate, so never better than SIMULATED.  None for real tractors, which
+    report their own batteries.
+    """
+    told = status.get("activity")
+    if told is None:
+        return None
+    name, facts, rows = "Simulated batteries", [], {}
+    for t in snapshot.tractors:
+        use = t.energy_use
+        if not use:
+            continue
+        explained = (use["start_kwh"] + use["charged_kwh"] - use["v2l_kwh"] - use["driving_kwh"]
+                     - use["pto_kwh"] - use["standby_kwh"])
+        rows[t.id] = {
+            "soc_pct": round(t.soc_pct, 2), "energy_kwh": round(t.energy_kwh, 3), **use,
+            "unexplained_kwh": round(t.energy_kwh - explained, 3) + 0.0,       # never "-0.000"
+            "odometer_m": (told.get("tractors") or {}).get(t.id, {}).get("distance_m")}
+        used = use["driving_kwh"] + use["pto_kwh"] + use["standby_kwh"] + use["v2l_kwh"]
+        gap = rows[t.id]["unexplained_kwh"]
+        facts.append(
+            f"{t.id}: {t.soc_pct:.2f} %, {use['start_kwh']:.2f} + {use['charged_kwh']:.2f} - "
+            f"{used:.2f} = {t.energy_kwh:.2f} kWh"
+            + (f"; {gap:+.3f} UNEXPLAINED" if abs(gap) > _ROUNDING_KWH else "")
+            + ("; EMPTY, stopped" if use["exhausted"] else ""))
+    used_model = next((t.energy_use.get("parameters") for t in snapshot.tractors
+                       if t.energy_use), None)
+    if used_model:
+        facts.append("the devices reckon with {driving_kwh_per_km:g} kWh per km, "
+                     "{idle_kwh_per_h:g} kWh per hour of standing, and "
+                     "{charging_efficiency:.0%} of what a charger delivers".format(**used_model))
+    extra = {"facts": facts, "batteries": {"state": told.get("state"), "run": told.get("run"),
+                                           "written": told.get("written"),
+                                           "failed": told.get("failed"), "tractors": rows}}
+    if told.get("accepted") is False or (snapshot.tractors and not rows):
+        return (name, FAILED, "The running device simulator is from before this version: its "
+                "batteries change only by charging and V2L. Stop HARVEST and start it again.",
+                extra)
+    if told.get("last_error"):
+        return (name, FAILED, "What the tractors did cannot be delivered to their batteries: "
+                f"{told['last_error']}. Nothing is lost: the next delivery brings the totals.",
+                extra)
+    state = told.get("state")
+    if state == activity.NONE:
+        return (name, INACTIVE, "No farm day is running, so the tractors use no energy.", extra)
+    if state == activity.HELD:
+        return (name, SIMULATED, "The farm day is paused: no energy flows in or out.", extra)
+    total = {k: sum(r[k] for r in rows.values()) for k in (
+        "driving_kwh", "pto_kwh", "standby_kwh", "charged_kwh")}
+    return (name, SIMULATED, "Estimate from configured consumption, not a measurement. This farm "
+            f"day: {total['driving_kwh']:.2f} kWh driving, {total['pto_kwh']:.2f} PTO work, "
+            f"{total['standby_kwh']:.2f} standby, {total['charged_kwh']:.2f} charged. Below: start + "
+            "charged - used = now.", extra)
+
+
 #: How many tractors get their own line before the list is summarised.  This is
 #: an OPERATIONAL diagnostics view, not a simulation monitor: enough to see that
 #: the fleet is synchronised and what the one interesting tractor is doing, and
@@ -769,6 +837,10 @@ class CrossProtocolDemo:
             candidates = [t for t in snap.tractors if t.available and not t.charging]
             if not candidates:
                 self._finish(False, "no available non-charging tractor to demonstrate with")
+                return
+            if (runtime.status().get("activity") or {}).get("state") == activity.HELD:
+                self._finish(False, "the farm day is paused, so no energy flows: start the "
+                                    "simulator again and repeat this")
                 return
             tractor = min(candidates, key=lambda t: t.soc_pct)
             t_proto = protocols.get(tractor.id, "?")
