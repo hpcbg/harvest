@@ -8,7 +8,7 @@ Sits between the fleet side and the (optional) physical simulator:
 * subscribes to ``/harvest/fleet/snapshot`` (published by the fleet bridge --
   the single HARVEST->ROS gateway) and to HARVEST's ``/api/config`` (fetched
   once over HTTP) to derive the simulator scene and per-tractor motion goals;
-* publishes latched ``harvest-sim/1.2`` commands on ``/harvest/sim/command``
+* publishes latched ``harvest-sim/1.3`` commands on ``/harvest/sim/command``
   (scene + per-tractor goals + HARVEST's task goals from
   ``GET /api/tasks/goals``);
 * subscribes to ``/harvest/sim/telemetry`` from Isaac Sim or the GPU-free
@@ -49,6 +49,7 @@ from .qos import state_qos
 _REPO = Path(os.environ.get("HARVEST_REPO_ROOT")
              or Path(__file__).resolve().parents[4])
 sys.path.insert(0, str(_REPO))
+from harvest_integrations import sensor_streams  # noqa: E402
 from harvest_integrations.simulators.isaac import contract  # noqa: E402
 
 _SIM_STALE_S = 12.0        # telemetry older than this = simulator not connected
@@ -177,45 +178,11 @@ class HarvestIsaacBridge(Node):
         """
         if self._task_service is not True:
             return
-        tractors = {}
-        routes = {}
-        for entity_id, row in (telemetry.get("entities") or {}).items():
-            if not isinstance(row, dict) or row.get("kind") != "tractor":
-                continue
-            if isinstance(row.get("route"), dict):
-                routes[entity_id] = row["route"]
-            tractors[entity_id] = {
-                "pose": row.get("pose"),
-                # Measured motion, for the browser views (never a goal echoed).
-                "heading_deg": row.get("heading_deg"),
-                "speed_mps": row.get("speed_mps"),
-                "moving": row.get("moving"),
-                "docked": row.get("docked"),
-                "charging": row.get("charging"),
-                "physical_state": row.get("physical_state"),
-                "task_id": row.get("task_id"),
-                "at_task": bool(row.get("at_task")),
-                "transit_progress_pct": row.get("transit_progress_pct", 0.0),
-                "task_progress_pct": row.get("task_progress_pct", 0.0),
-                "task_complete": bool(row.get("task_complete")),
-                "distance_to_task_m": row.get("distance_to_target_m"),
-                "activity": row.get("activity"),
-                # harvest-sim/1.2 (additive): passed through as measured.
-                "blocked": bool(row.get("blocked")),
-                "blocked_reason": row.get("blocked_reason"),
-                "yaw_rate_dps": row.get("yaw_rate_dps"),
-                "implement": row.get("implement"),
-                "state_ts": row.get("state_ts"),
-                "trailer": row.get("trailer"),
-            }
-        if not tractors:
-            return
-        simulator = telemetry.get("simulator") or {}
-        report = {"kind": simulator.get("kind") or "unknown", "tractors": tractors,
-                  "routes": routes}
-        if isinstance(telemetry.get("ts"), (int, float)):
-            report["ts"] = telemetry["ts"]       # when the simulator measured it
-        self._http_json("POST", "/api/tasks/progress", report)
+        # What is handed on, and with it who measured it and in which order, is
+        # decided in the shared contract (no ROS in there, so it is tested).
+        report = contract.progress_report(telemetry)
+        if report is not None:
+            self._http_json("POST", "/api/tasks/progress", report)
 
     # -- status reporting (feeds Diagnostics + FIWARE mirror) -----------------
     def _simulator_view(self) -> dict:
@@ -234,6 +201,10 @@ class HarvestIsaacBridge(Node):
             view.update({
                 "kind": sim.get("kind"),
                 "state": sim.get("state"),
+                # Which launch and which simulator process this is the state of
+                # (harvest-sim/1.3); absent from a simulator that does not say.
+                **{key: value for key, value in contract.reporter_of(
+                    self._last_telemetry).items() if key != "seq"},
                 "version": sim.get("version"),
                 "detail": sim.get("detail"),
                 "telemetry_age_s": round(age, 1),
@@ -250,6 +221,9 @@ class HarvestIsaacBridge(Node):
                 "visualization": sim.get("visualization") or {},
                 "preview": sim.get("preview") or {},
                 "robot_model": sim.get("robot_model") or {},
+                # The camera topics on ROS 2, as the simulator accounts for
+                # them: reduced to states and counts of a bounded size.
+                "ros_cameras": sensor_streams.from_isaac(sim.get("ros_cameras")),
                 "physics": sim.get("physics"),
                 "problems": sim.get("problems") or [],
                 "tasks_visualised": len(self._task_goals.get("tasks") or {}),

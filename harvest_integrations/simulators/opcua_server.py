@@ -10,8 +10,9 @@ Address space (namespace ``harvest``)::
         Available      Boolean       Charge_Request Int32   (writable; the tractor sets it
                                        to 0 when it is full and is given a task)
         Charging       Boolean       V2L_kW         Double  (writable)
-        Discharging    Boolean
-        Discharge_kW   Double
+        Discharging    Boolean       Charge_Target  Int32   (writable; the charger to take:
+        Discharge_kW   Double                                 its number in the list of
+                                                              chargers from 1, 0 for any)
 
         Sim_*          the simulated battery (battery.py); a real tractor has none
           Activity     String        what the tractor did, as HARVEST counts it
@@ -30,7 +31,7 @@ in the server's address space instead of a register map.
 """
 from __future__ import annotations
 
-from typing import Dict
+from typing import Dict, Optional
 
 from .battery import MODEL_VERSION
 from .farm_state import FarmState, TractorSim
@@ -48,6 +49,16 @@ _BALANCE = {"Sim_Start_kWh": ("start_kwh", 4), "Sim_Driving_kWh": ("driving_kwh"
 _PARAMETERS = {"Sim_Model_Driving_kWh_per_km": "driving_kwh_per_km",
                "Sim_Model_Idle_kWh_per_h": "idle_kwh_per_h",
                "Sim_Model_Charging_Efficiency": "charging_efficiency"}
+
+
+def charger_by_number(state: FarmState, number: object) -> Optional[str]:
+    """The charger a tractor was told to take: its number in the list from 1.
+    None for 0, for anything that is no such number, and so for "any"."""
+    try:
+        index = int(number)
+    except (TypeError, ValueError):
+        return None
+    return state.chargers[index - 1].id if 0 < index <= len(state.chargers) else None
 
 
 def _balance(t: TractorSim) -> Dict[str, float]:
@@ -91,6 +102,8 @@ class OpcUaFarmServer:
                 "Pos_Y": await var(obj, "Pos_Y", t.pos[1], ua.VariantType.Double),
                 "Charge_Request": await var(obj, "Charge_Request", 0, ua.VariantType.Int32, writable=True),
                 "V2L_kW": await var(obj, "V2L_kW", 0.0, ua.VariantType.Double, writable=True),
+                "Charge_Target": await var(obj, "Charge_Target", 0, ua.VariantType.Int32,
+                                           writable=True),
                 "Sim_Activity": await var(obj, "Sim_Activity", "", ua.VariantType.String,
                                           writable=True),
                 "Sim_Activity_Seq": await var(obj, "Sim_Activity_Seq", 0, ua.VariantType.Int64),
@@ -123,6 +136,8 @@ class OpcUaFarmServer:
                 await nodes["Charge_Request"].write_value(0, ua.VariantType.Int32)
                 t.request_over = False
             t.charge_request = bool(await nodes["Charge_Request"].read_value())
+            t.charge_target = charger_by_number(
+                self.state, await nodes["Charge_Target"].read_value())
             t.v2l_kw = max(0.0, float(await nodes["V2L_kW"].read_value()))
             t.meter.offer(await nodes["Sim_Activity"].read_value())
 

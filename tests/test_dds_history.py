@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harvest_integrations.analytics import queries, rules, summary
+from harvest_integrations.analytics import queries, rules, settings, summary
+from harvest_integrations.analytics.collector import Collector
 from harvest_integrations.analytics.store import DDS, HTTP
 from harvest_integrations.fiware.entities import integration_entity, iso_from_epoch
 from tests.support.dds import Wire, as_notified
@@ -73,6 +74,35 @@ class DdsCase(unittest.TestCase):
             result = self.history.ingestor.due(ms)
             self.history.ingestor.flush()
         return result
+
+    def again(self, **farm):
+        """Another farm and another empty history, within one test."""
+        self.history = History(self.folder / f"h{len(list(self.folder.iterdir()))}.sqlite3")
+        self.addCleanup(self.history.close)
+        self.farm = FakeFarm(period_s=1.0, **farm)
+        self.wire = Wire(self.farm)
+
+    def doubled(self):
+        """Every moment that a series holds more than once.  The made-up farm is
+        read once a second, so that is a reading stored twice."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT metric, asset_id, ms, COUNT(*) FROM samples JOIN series USING (series_id) "
+            "GROUP BY series_id, ms HAVING COUNT(*) > 1 ORDER BY 1, 2, 3")]
+
+    def stored(self):
+        """Every reading in the history, whichever way it came."""
+        return sorted(tuple(r) for r in self.db.execute(
+            "SELECT metric, asset_id, ms, value FROM samples JOIN series USING (series_id)"))
+
+    def per_series(self):
+        return {(r[0], r[1]): r[2] for r in self.db.execute(
+            "SELECT metric, asset_id, COUNT(*) FROM samples JOIN series USING (series_id) "
+            "GROUP BY series_id")}
+
+    def owners(self, family="grid"):
+        return [tuple(r) for r in self.db.execute(
+            "SELECT origin, reason FROM origins WHERE family = ? AND asset_id = ? "
+            "ORDER BY since_ms", (family, "grid" if family == "grid" else "farm"))]
 
 
 class TestIdentity(DdsCase):
@@ -161,6 +191,52 @@ class TestLosses(DdsCase):
         self.assertEqual(len(self.draws()), 6)
         self.assertEqual(self.take(messages[2]).duplicates, 1)
 
+    def numbers(self):
+        return {k: self.source()[k] for k in ("first_seq", "last_seq", "received", "duplicates",
+                                              "missing")}
+
+    def test_a_number_below_the_first_one_heard_is_a_message_too(self):
+        """3, 1, 2, 3: the newest was read back from the broker while the
+        notifications of the two before it were still on their way."""
+        messages = [self.grid() for _ in range(3)]
+        self.take(messages[2], reconciled=True)
+        early = self.take(messages[0], messages[1])
+        self.assertEqual((early.stored > 0, early.duplicates), (True, 0))
+        self.assertEqual(self.take(messages[2]).duplicates, 1, "that one was here")
+        self.assertEqual(len(self.draws()), 3)
+        self.assertEqual(self.numbers(), {"first_seq": 1, "last_seq": 3, "received": 3,
+                                          "duplicates": 1, "missing": 0})
+        self.assertEqual(self.gaps(), [], "nothing was lost")
+
+    def test_and_so_it_is_after_a_restart_of_the_collector(self):
+        messages = [self.grid() for _ in range(4)]
+        self.take(messages[2])
+        for early in (messages[0], messages[1], messages[2], messages[3]):
+            self.history.close()
+            self.history = History(self.folder / "h.sqlite3")
+            self.take(early)
+        self.assertEqual(len(self.draws()), 4)
+        self.assertEqual(self.numbers(), {"first_seq": 1, "last_seq": 4, "received": 4,
+                                          "duplicates": 1, "missing": 0})
+        self.assertEqual(self.gaps(), [])
+        for again in messages:
+            self.assertEqual(self.take(again).duplicates, 1)
+        self.assertEqual(len(self.draws()), 4)
+
+    def test_what_lies_between_an_early_number_and_the_first_one_heard_is_a_loss(self):
+        messages = [self.grid() for _ in range(6)]
+        self.take(messages[4], messages[5])             # the collector came late: 5 and 6
+        self.assertEqual(self.gaps(), [], "what was before is not known, and no loss")
+        self.take(messages[1])                          # 2 after all
+        gap, = self.gaps("messages_lost")
+        self.assertEqual((gap["detail"], gap["asset_id"], self.numbers()["missing"]),
+                         ("2 messages never arrived (number 3 to 4).", "grid", 2))
+        sent = [round(_document(m)["sent_at"] * 1000) for m in messages]
+        self.assertEqual((gap["start_ms"], gap["end_ms"]), (sent[1], sent[4]))
+        self.take(messages[2], messages[3])
+        self.assertEqual((self.gaps(), self.numbers()["missing"], len(self.draws())), ([], 0, 5))
+        self.assertEqual(self.numbers()["first_seq"], 2, "number 1 stays unknown")
+
     def test_a_message_the_publisher_withheld_is_named(self):
         entities = [e for e in self.farm.entities() if e["type"] == "TractorMotion"][:1]
         entities[0]["activity"]["value"] = "x" * 20_000
@@ -243,6 +319,59 @@ class TestTwoWays(DdsCase):
             "SELECT origin, SUM(superseded) FROM origins WHERE family = 'grid' GROUP BY origin"))
         self.assertGreater(counts[DDS], 0)
 
+    def handover(self, first):
+        """The mirror alone, then both ways -- and which of them is heard first
+        in each second."""
+        self.farm.draw_kw, self.farm.pv_kw = 6.0, 1.5
+        self.farm.plug_in("tractor_1", "charger_1", 6.0)
+        self.farm.drive("tractor_2", "T1")
+        self.play(5, http=True, dds=False)
+        ways = (lambda: self.history.take(self.farm.entities(), self.farm.ms + 40),
+                lambda: self.take(*self.wire.cycle()))
+        for _ in range(10):
+            for way in ways if first == "http" else ways[::-1]:
+                way()
+            self.farm.tick()
+
+    def test_no_metric_is_there_twice_when_dds_takes_over(self):
+        """Review finding 2: the first metric of an observation the mirror had
+        already told was refused, and its siblings were stored beside the
+        mirror's."""
+        for first in ("http", "dds"):
+            with self.subTest(heard_first=first):
+                self.again()
+                self.handover(first)
+                self.assertEqual(self.doubled(), [])
+                counts = self.per_series()
+                self.assertGreater(len(counts), 30, "the whole farm, not one meter")
+                self.assertEqual({n for n in counts.values()}, {15},
+                                 "every series has every second once")
+                self.assertEqual(self.owners(), [(HTTP, "first"), (DDS, "dds_available")])
+
+    def test_the_history_is_the_same_whichever_way_was_heard_first(self):
+        found = {}
+        for first in ("http", "dds"):
+            self.again(run_id="same-run-0002")
+            self.handover(first)
+            found[first] = self.stored()
+        self.assertEqual(found["http"], found["dds"])
+
+    def test_a_message_that_is_held_up_finds_the_stretch_it_belongs_to(self):
+        """One second of DDS arrives after the three that followed it, and one
+        from before the handover is delivered once more."""
+        self.farm.draw_kw = 6.0
+        self.play(5, http=True, dds=False)
+        kept = {}
+        for second in range(8):
+            self.history.take(self.farm.entities(), self.farm.ms + 40)
+            kept[second] = self.wire.cycle()
+            if second != 3:
+                self.take(*kept[second])
+            self.farm.tick()
+        self.take(*kept[3], *kept[0])
+        self.assertEqual(self.doubled(), [])
+        self.assertEqual(set(self.per_series().values()), {13})
+
     def test_the_same_day_has_the_same_figures_either_way(self):
         results = {}
         for way in ("http", "dds", "both"):
@@ -284,20 +413,107 @@ class TestTwoWays(DdsCase):
         self.play(3, http=True)
         self.assertEqual(len(self.draws()), before + 3)
 
-    def switch(self, expected):
-        return integration_entity("ros2", {"state": "x", "expected": expected}, self.farm.run,
+    def switch(self, expected, desired=None, stopped_ms=None):
+        """What HARVEST says about its ROS 2 node (IntegrationHealth:ros2):
+        in use or not, what was asked for, and since when its stop is confirmed."""
+        health = {"state": "x", "expected": expected,
+                  "desired": desired or ("on" if expected else "off"),
+                  "disabled_unix": None if stopped_ms is None else stopped_ms / 1000.0}
+        return integration_entity("ros2", health, self.farm.run,
                                   iso_from_epoch(self.farm.ms / 1000.0))
 
     def test_ros_that_is_switched_off_gives_the_readings_back_to_the_mirror(self):
         self.play(5, http=True)
         before = len(self.draws())
-        self.history.take([self.switch(False)], self.farm.ms + 1)
+        self.history.take([self.switch(False, stopped_ms=self.farm.ms)], self.farm.ms + 1)
         self.farm.tick()
         self.play(5, http=True, dds=False)
         self.assertEqual(len(self.draws()), before + 5)
         origins = [tuple(r) for r in self.db.execute(
             "SELECT origin, reason FROM origins WHERE family = 'grid' ORDER BY since_ms")]
         self.assertEqual(origins[-2:], [(DDS, "dds_available"), (HTTP, "ros_switched_off")])
+
+    # -- review finding 4: "not in use" is not "switched off" -------------------------
+    def test_a_node_that_only_stopped_reporting_was_not_switched_off(self):
+        """Where nothing controls the node, its silence is all HARVEST sees: a
+        crash looks the same.  The mirror must not step in unseen."""
+        self.play(5, http=True)
+        before = len(self.draws())
+        self.history.take([self.switch(False, desired="unknown")], self.farm.ms + 1)
+        self.farm.tick()
+        self.play(30, http=True, dds=False)
+        self.assertEqual(len(self.draws()), before)
+        self.assertIsNone(self.history.ingestor.origins.ros_off_ms)
+        self.assertEqual(self.owners()[-1], (DDS, "dds_available"))
+
+    def test_a_stop_that_was_not_confirmed_changes_nothing(self):
+        """Switched off, and Docker could not stop the service: it still
+        publishes, and its readings are still the history's."""
+        self.play(5, http=True)
+        self.history.take([self.switch(False, desired="off")], self.farm.ms + 1)
+        self.play(5, http=True)
+        self.assertEqual((self.doubled(), len(self.draws())), ([], 10))
+        self.assertEqual(self.owners()[-1], (DDS, "dds_available"))
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM samples JOIN series USING (series_id) WHERE source = 0 "
+            "AND ms > ? AND metric NOT LIKE 'integration.%'",
+            (self.farm.started_ms,)).fetchone()[0], 0, "nothing of the farm from the mirror since")
+
+    def test_what_the_node_read_before_it_stopped_is_kept_when_it_arrives_late(self):
+        self.play(5, http=True)
+        last, held_up = self.farm.ms, self.wire.cycle()     # its last second, still on the way
+        self.history.take(self.farm.entities(), self.farm.ms + 40)
+        self.farm.tick()
+        self.history.take([self.switch(False, stopped_ms=self.farm.ms - 500)], self.farm.ms + 1)
+        self.play(3, http=True, dds=False)                  # the mirror has taken over
+        self.take(*held_up)
+        rows = self.draws()
+        self.assertEqual(self.doubled(), [])
+        self.assertIn(last, [row[0] for row in rows], "read before the stop: it belongs to DDS")
+        self.assertEqual(len(rows), 9)
+        self.play(3, http=True, dds=False)
+        self.assertEqual(len(self.draws()), 12, "and the mirror goes on")
+
+    def test_a_message_dated_after_the_stop_does_not_take_the_farm_day_back(self):
+        """Whoever still publishes while ROS 2 is switched off, the mirror tells
+        this farm day -- and is not shut out of it for the rest of the run."""
+        self.play(5, http=True)
+        self.history.take([self.switch(False, stopped_ms=self.farm.ms)], self.farm.ms + 1)
+        self.farm.tick()
+        self.play(3, http=True, dds=False)
+        self.take(*self.wire.cycle())                       # a straggler, dated now
+        before = len(self.draws())
+        self.play(5, http=True, dds=False)
+        self.assertEqual(len(self.draws()), before + 5, "the history must not stop")
+        self.assertEqual(self.doubled(), [])
+        self.assertEqual(self.owners()[-1], (HTTP, "ros_switched_off"))
+
+    def test_switched_on_again_dds_takes_the_farm_day_back(self):
+        self.play(5, http=True)
+        self.history.take([self.switch(False, stopped_ms=self.farm.ms)], self.farm.ms + 1)
+        self.farm.tick()
+        self.play(3, http=True, dds=False)
+        self.history.take([self.switch(True)], self.farm.ms + 1)
+        self.play(4, http=True)
+        self.assertEqual(self.doubled(), [])
+        self.assertEqual(self.owners()[-3:], [(DDS, "dds_available"), (HTTP, "ros_switched_off"),
+                                              (DDS, "dds_available")])
+        self.assertEqual(len(self.draws()), 5 + 3 + 4)
+
+    def test_the_stretches_are_still_known_after_a_restart_of_the_collector(self):
+        self.play(5, http=True)
+        last, held_up = self.farm.ms, self.wire.cycle()
+        self.farm.tick()
+        self.history.take([self.switch(False, stopped_ms=self.farm.ms - 500)], self.farm.ms + 1)
+        self.play(3, http=True, dds=False)
+        self.history.close()
+        self.history = History(self.folder / "h.sqlite3")
+        self.addCleanup(self.history.close)
+        self.take(*held_up)                                 # the switch is not known again yet
+        self.assertIn(last, [row[0] for row in self.draws()])
+        self.history.take([self.switch(False, stopped_ms=last + 500)], self.farm.ms + 1)
+        self.play(3, http=True, dds=False)
+        self.assertEqual((self.doubled(), len(self.draws())), ([], 12))
 
     def test_a_farm_without_ros_is_stored_from_the_mirror(self):
         self.play(5, http=True, dds=False)
@@ -355,6 +571,283 @@ class TestTwoWays(DdsCase):
         self.assertEqual(run["started_ms"], self.farm.started_ms)
 
 
+class TestOutlines(DdsCase):
+    """An event too large for one ROS 2 text goes out as its outline: what
+    happened, without the details.  The complete record comes over HTTP."""
+
+    def closing(self):
+        """What a large farm writes when its day ends: about 20 kB."""
+        left = [{"task_id": f"T{n}", "name": "row of kiwi " + "x" * 360, "state": "pending",
+                 "deadline_min": 900.0} for n in range(50)]
+        return {"reason": "day_complete", "outcome": "complete", "unfinished": left,
+                "unfinished_total": 50, "work_completed_min": 1010.0, "final": {
+                    "ts": self.farm.ms / 1000.0, "farm_min": self.farm.farm,
+                    "grid": {"grid_draw_kw": 7.5, "energy": {"grid_import_kwh": 42.0}},
+                    "tractors": {"tractor_1": {"soc_pct": 61.0, "energy_kwh": 12.2,
+                                               "charging": False}},
+                    "counts": {"completed": 9, "missed": 1}}}
+
+    def both(self, data, kind="run.closed"):
+        """The same record as (the outline over DDS, the whole of it over HTTP)."""
+        outline = self.wire.event(kind, **data)
+        sent = json.loads(self.wire.log[-1][1])
+        self.assertEqual(sent["withheld"]["parts"], ["data"], "larger than one text")
+        self.assertNotIn("data", sent["event"])
+        self.farm.seq -= 1
+        return outline, self.farm.event(kind, **data)
+
+    def event(self):
+        row, = self.db.execute("SELECT * FROM events").fetchall()
+        return dict(row)
+
+    def day(self):
+        return dict(self.db.execute("SELECT * FROM runs WHERE run_id = ?",
+                                    (self.farm.run_id,)).fetchone())
+
+    def finals(self):
+        return sorted((r[0], r[1], r[2]) for r in self.db.execute(
+            "SELECT metric, asset_id, value FROM samples JOIN series USING (series_id) "
+            "WHERE quality & 4"))
+
+    def assert_whole(self, origin):
+        event, day = self.event(), self.day()
+        self.assertEqual((event["origin"], event["incomplete"]), (origin, None))
+        self.assertEqual({k: json.loads(event["data"])[k] for k in ("reason", "outcome")},
+                         {"reason": "day_complete", "outcome": "complete"})
+        self.assertEqual((day["state"], day["closed_reason"], day["outcome"],
+                          day["work_completed"]), ("closed", "day_complete", "complete", 1010.0))
+        left = json.loads(day["unfinished"])
+        self.assertEqual((left["total"], len(left["tasks"]), left["tasks"][0]["task_id"]),
+                         (50, 50, "T0"))
+        self.assertEqual(self.finals(), [
+            ("grid.draw_kw", "grid", 7.5), ("grid.import_kwh", "grid", 42.0),
+            ("tasks.completed", "farm", 9.0), ("tasks.missed", "farm", 1.0),
+            ("tractor.charging", "tractor_1", 0.0), ("tractor.energy_kwh", "tractor_1", 12.2),
+            ("tractor.soc_pct", "tractor_1", 61.0)])
+        self.assertEqual(self.gaps("too_large"), [], "nothing is missing from the history")
+
+    def test_an_outline_is_stored_as_one(self):
+        self.play(3, http=True)
+        outline, _ = self.both(self.closing())
+        result = self.take(outline)
+        event, day = self.event(), self.day()
+        self.assertEqual((event["origin"], json.loads(event["data"]),
+                          json.loads(event["incomplete"])["parts"]), (DDS, {}, ["data"]))
+        self.assertEqual((day["state"], day["closed_reason"], day["unfinished"]),
+                         ("closed", "unknown", None))
+        self.assertEqual(self.finals(), [])
+        gap, = self.gaps("too_large")
+        self.assertEqual((result.withheld, gap["run_id"]), (1, self.farm.run_id))
+        with queries.History(self.history.store.path) as reader:
+            listed, = reader.events(self.farm.run_id)["events"]
+        self.assertEqual(listed["missing"], ["data"])
+
+    def test_the_whole_record_fills_in_what_dds_could_not_carry(self):
+        self.play(3, http=True)
+        outline, whole = self.both(self.closing())
+        self.take(outline)
+        day = self.history.ingestor.run(self.farm.run_id, self.farm.ms)
+        self.history.ingestor.update_run(day, finalized=1)      # its summary was final
+        result = self.take(whole)
+        self.assertEqual((result.completed, result.duplicates, result.events), (1, 0, 0))
+        self.assert_whole(HTTP)
+        self.assertEqual(self.day()["finalized"], 0, "the summary is calculated again")
+        with queries.History(self.history.store.path) as reader:
+            listed, = reader.events(self.farm.run_id)["events"]
+        self.assertEqual((listed["missing"], listed["data"]["reason"]), ([], "day_complete"))
+
+    def test_an_outline_does_not_replace_the_whole_record(self):
+        self.play(3, http=True)
+        outline, whole = self.both(self.closing())
+        self.take(whole)
+        result = self.take(outline)
+        self.assertEqual((result.duplicates, result.withheld, result.completed), (1, 0, 0))
+        self.assert_whole(HTTP)
+        self.assertEqual(self.source("/harvest/farm/event")["withheld"], 1,
+                         "what the publisher held back is still counted on its topic")
+
+    def test_the_history_is_the_same_in_either_order_and_however_often(self):
+        stored = {}
+        for order in ("dds first", "http first"):
+            self.again()
+            self.play(3, http=True)
+            outline, whole = self.both(self.closing())
+            first, second = (outline, whole) if order == "dds first" else (whole, outline)
+            for entity in (first, second, first, second, second, first):
+                self.take(entity)
+            self.assert_whole(HTTP)
+            event, day = self.event(), self.day()
+            stored[order] = (json.loads(event["data"]), self.finals(), self.stored(),
+                             {k: day[k] for k in ("state", "closed_reason", "outcome", "ended_ms",
+                                                  "farm_end", "work_completed", "unfinished")})
+        self.assertEqual(stored["dds first"], stored["http first"])
+
+    def test_it_is_still_an_outline_after_a_restart_of_the_collector(self):
+        self.play(3, http=True)
+        outline, whole = self.both(self.closing())
+        self.take(outline)
+        self.history.close()
+        self.history = History(self.folder / "h.sqlite3")
+        self.take(outline)                              # the broker hands it out again
+        self.assertEqual(json.loads(self.event()["incomplete"])["parts"], ["data"])
+        self.assertEqual(len(self.gaps("too_large")), 1)
+        self.take(whole)
+        self.assert_whole(HTTP)
+
+    def test_the_summary_says_that_details_are_missing_until_they_come(self):
+        self.play(3, http=True)
+        outline, whole = self.both({"to": "missed", "name": "n" * 20_000}, "task.missed")
+        self.take(outline)
+        body = summary.summarise(self.db, self.history.store.run(self.farm.run_id))
+        note, = [n for n in body["data_quality"] if n["code"] == "events_incomplete"]
+        self.assertEqual((body["tasks"]["events_incomplete"], note["count"], note["level"]),
+                         (1, 1, "warning"))
+        self.take(whole)
+        body = summary.summarise(self.db, self.history.store.run(self.farm.run_id))
+        self.assertEqual((body["tasks"]["events_incomplete"],
+                          [n for n in body["data_quality"] if n["code"] == "events_incomplete"]),
+                         (0, []))
+
+    def test_any_event_is_completed_and_not_only_the_end_of_a_day(self):
+        self.play(2, http=True)
+        outline, whole = self.both({"to": "missed", "name": "n" * 20_000}, "task.missed")
+        self.take(outline)
+        self.assertEqual(json.loads(self.event()["data"]), {})
+        self.take(whole)
+        event = self.event()
+        self.assertEqual((json.loads(event["data"])["to"], event["incomplete"]), ("missed", None))
+        self.assertEqual(self.gaps("too_large"), [])
+
+    def test_the_export_says_what_a_row_lacks(self):
+        self.play(2, http=True)
+        outline, whole = self.both(self.closing())
+        self.take(outline)
+        columns = queries.EVENT_COLUMNS
+        with queries.History(self.history.store.path) as reader:
+            row, = reader._event_rows(self.day())
+        self.assertEqual((row[columns.index("origin")], row[columns.index("missing")]),
+                         (DDS, "data"))
+        self.take(whole)
+        with queries.History(self.history.store.path) as reader:
+            row, = reader._event_rows(self.day())
+        self.assertEqual((row[columns.index("origin")], row[columns.index("missing")]),
+                         (HTTP, ""))
+
+
+class TestWhichWayAnExportedReadingCame(DdsCase):
+    """Review finding 10.  The export called "http" whatever it could not look
+    up: the last readings of a day, which come inside the record it is closed
+    with, and all that is left of a day once its samples have expired."""
+
+    def closing(self):
+        return {"reason": "day_complete", "outcome": "complete", "final": {
+            "ts": self.farm.ms / 1000.0, "farm_min": self.farm.farm,
+            "grid": {"grid_draw_kw": 7.5, "energy": {"grid_import_kwh": 42.0}},
+            "tractors": {"tractor_1": {"soc_pct": 61.0}}}}
+
+    def export(self, metric="grid.draw_kw"):
+        with queries.History(self.history.store.path) as reader:
+            _, _, chunks = reader.export(self.farm.run_id, what="samples", fmt="json",
+                                         metric=metric)
+            body = json.loads("".join(chunks))
+        return [dict(zip(body["columns"], row)) for row in body["rows"]]
+
+    def counted(self):
+        with queries.History(self.history.store.path) as reader:
+            series, = reader.series(self.farm.run_id, metric="grid.draw_kw")["series"]
+        return series["origins"]
+
+    def expire(self):
+        """The day's samples go; what is left are its 15-minute summaries."""
+        run_pk = self.history.store.run(self.farm.run_id)["run_pk"]
+        self.assertTrue(Collector(self.history.store, settings.Settings()).finalize(run_pk))
+        self.history.store.drop_samples(run_pk)
+        self.assertEqual(self.draws(), [])
+
+    def test_a_day_told_over_dds_alone_says_so_before_and_after_its_samples_expire(self):
+        self.play(30)
+        self.take(self.wire.event("run.closed", **self.closing()))
+        rows = self.export()
+        self.assertEqual((len(rows), {r["origin"] for r in rows}), (31, {DDS}))
+        last = rows[-1]
+        self.assertEqual((last["quality"], last["value"], last["origin"]), ("final", 7.5, DDS))
+        self.assertTrue(last["dds_stream"] and last["dds_seq"], "the message it came in")
+        self.assertEqual(self.counted(), {DDS: 31})
+        self.expire()
+        rows = self.export()
+        self.assertGreaterEqual(len(rows), 4)
+        self.assertEqual({(r["quality"], r["origin"], r["dds_stream"]) for r in rows},
+                         {("summarised", DDS, None)})
+        self.assertEqual(self.counted(), {DDS: 31})
+
+    def test_the_mirror_alone_is_the_mirror_before_and_after(self):
+        self.play(30, http=True, dds=False)
+        self.history.take([self.farm.event("run.closed", **self.closing())], self.farm.ms)
+        self.assertEqual({(r["origin"], r["dds_stream"]) for r in self.export()}, {(HTTP, None)})
+        self.expire()
+        self.assertEqual({r["origin"] for r in self.export()}, {HTTP})
+        self.assertEqual(self.counted(), {HTTP: 31})
+
+    def test_a_day_that_changed_its_way_says_which_part_came_how(self):
+        self.play(20, http=True, dds=False)             # farm minutes 480 to 499: the mirror
+        self.play(20, http=True)                        # 500 to 519: ROS 2 was switched on
+        # (The mirror was quicker with minute 500; DDS has what came after it.)
+        self.assertEqual([r["origin"] for r in self.export()], [HTTP] * 21 + [DDS] * 19)
+        self.history.take([self.farm.close()], self.farm.ms)
+        self.expire()
+        rows = self.export()
+        # Quarters of an hour: all from the mirror, some of each, all over DDS.
+        by_quarter = {}
+        for row in rows:
+            by_quarter.setdefault(int(row["farm_min"] // 15), set()).add(row["origin"])
+        self.assertEqual(by_quarter, {32: {HTTP}, 33: {"mixed"}, 34: {DDS}})
+        self.assertEqual(self.counted(), {HTTP: 21, DDS: 19})
+
+    def test_the_last_readings_came_the_way_their_record_did(self):
+        """A day told over DDS, and its closing record over HTTP: too large for
+        one ROS 2 text, for instance."""
+        self.play(10)
+        self.history.take([self.farm.event("run.closed", **self.closing())], self.farm.ms)
+        rows = self.export()
+        self.assertEqual([r["origin"] for r in rows], [DDS] * 10 + [HTTP])
+        self.assertEqual((rows[-1]["quality"], rows[-1]["dds_stream"]), ("final", None))
+
+    def test_a_last_reading_stored_before_this_was_kept_is_told_by_its_record(self):
+        """They used to be stored without their source.  The record they came in
+        is still there, and says which way it came."""
+        self.play(10)
+        self.take(self.wire.event("run.closed", **self.closing()))
+        self.db.execute("UPDATE samples SET source = 0, seq = 0 WHERE quality & 4")
+        self.db.commit()
+        last = self.export()[-1]
+        self.assertEqual((last["quality"], last["origin"], last["dds_stream"]),
+                         ("final", DDS, None))
+        self.db.execute("DELETE FROM events")
+        self.db.commit()
+        self.assertEqual(self.export()[-1]["origin"], "unknown", "and without it nobody knows")
+
+    def test_summaries_made_before_this_was_kept_say_that_they_do_not_know(self):
+        self.play(30)
+        self.history.take([self.farm.close()], self.farm.ms)
+        self.expire()
+        self.db.execute("UPDATE rollups SET n_dds = NULL")
+        self.db.commit()
+        self.assertEqual({r["origin"] for r in self.export()}, {"unknown"})
+        self.assertEqual(self.counted(), {"unknown": 30})
+
+    def test_states_keep_the_message_each_change_came_in(self):
+        """Of a state the samples at which it changed are kept, and they still
+        name their source."""
+        self.play(5)
+        self.farm.drive("tractor_1", "T1")
+        self.play(5)
+        self.history.take([self.farm.close()], self.farm.ms)
+        self.expire()
+        rows = self.export(metric="motion.activity")
+        self.assertTrue(rows)
+        self.assertEqual({(r["origin"], bool(r["dds_stream"])) for r in rows}, {(DDS, True)})
+
+
 class TestValues(DdsCase):
     """A plain number from any ROS 2 node: a value, a time, and no farm day."""
     TOPIC = "/harvest/grid/draw_kw"
@@ -391,6 +884,35 @@ class TestValues(DdsCase):
             self.take(self.wire.value(self.TOPIC, 4.0))
         self.due(self.farm.ms + 4000)
         self.assertEqual((self.recordings(), len(self.draws())), ([], 6))
+
+    def test_each_of_the_two_forms_says_when_it_last_came_and_what_it_added(self):
+        """Review finding 8.  One time for both forms let the plain values stand
+        for the documents, of which the farm day is made."""
+        for _ in range(4):
+            self.take(self.grid())
+            self.take(self.wire.value(self.TOPIC, 4.0))
+        both = self.farm.ms + 30                        # grid() lets a second pass
+        status = self.intake.status()
+        self.assertEqual(status["forms"], {
+            "documents": {"received_ms": both, "stored_ms": both},
+            "values": {"received_ms": both, "stored_ms": None}})
+        self.assertEqual(status["runs"], [
+            {"run_id": self.farm.run_id, "form": "documents", "stored_ms": both}])
+        for _ in range(20):                             # the documents stay away
+            self.take(self.wire.value(self.TOPIC, 4.0))
+            self.due(self.farm.ms + 30)
+            self.farm.tick()
+        last = self.farm.ms - 1000 + 30
+        kept = last - 3000                              # a value waits for its document first
+        status = self.intake.status()
+        self.assertEqual(status["forms"], {
+            "documents": {"received_ms": both, "stored_ms": both},
+            "values": {"received_ms": last, "stored_ms": kept}})
+        self.assertEqual((status["received_ms"], status["stored_ms"]), (kept, kept),
+                         "of both forms together, as before")
+        self.assertEqual(
+            {run["form"]: (run["run_id"], run["stored_ms"]) for run in status["runs"]},
+            {"documents": (self.farm.run_id, both), "values": ("ros2-2026-06-01", kept)})
 
     def test_a_value_beside_the_documents_of_another_node_is_a_second_publisher(self):
         self.take(self.grid())
@@ -463,12 +985,17 @@ class TestRules(DdsCase):
                 "rejected": {}, "dds": {**self.intake.status(), "switched_off_ms":
                                         self.history.ingestor.origins.ros_off_ms}})
 
-    def run_for(self, cycles, http=True, dds=True, expected=True):
+    def run_for(self, cycles, http=True, dds=True, expected=True, desired=None):
+        """``desired``: what the switch says; by default what ``expected`` implies,
+        and a node that is switched off was stopped at that moment."""
+        desired = desired or ("on" if expected else "off")
+        stopped = self.farm.ms / 1000.0 if desired == "off" else None
         for _ in range(cycles):
             if http:            # the state of the integration keeps coming, whatever ROS does
                 health = integration_entity(
-                    "ros2", {"state": "disabled" if not expected else
-                             "delivering" if dds else "failed", "expected": expected},
+                    "ros2", {"state": "disabled" if desired == "off" else "unavailable"
+                             if not expected else "delivering" if dds else "failed",
+                             "expected": expected, "desired": desired, "disabled_unix": stopped},
                     self.farm.run, iso_from_epoch(self.farm.ms / 1000.0))
                 self.engine.observe(self.history.take([*self.farm.entities(), health],
                                                       self.farm.ms + 40))
@@ -500,6 +1027,44 @@ class TestRules(DdsCase):
         self.assertEqual([(a["rule"], a["state"]) for a in self.alerts()],
                          [("dds.interrupted", "resolved")])
 
+    def test_plain_values_that_go_on_do_not_hide_that_the_documents_stopped(self):
+        """Review finding 8.  A value on its own used to count as "a message
+        came", and the farm day went on without readings and without a word."""
+        self.run_for(10)
+        before = len(self.draws(self.farm.run_id))
+        for _ in range(40):
+            self.engine.observe(self.take(self.wire.value("/harvest/grid/draw_kw", 5.0)))
+            self.engine.observe(self.due(self.farm.ms + 30))
+            self.second()
+            self.farm.tick()
+        self.assertEqual(len(self.draws(self.farm.run_id)), before, "the farm day has a gap")
+        self.assertGreater(len(self.draws("ros2-2026-06-01")), 20, "and the values are kept")
+        alert, = self.alerts()
+        self.assertEqual((alert["rule"], alert["state"], alert["asset_id"]),
+                         ("dds.interrupted", "open", "dds"))
+        self.assertIn("Plain values still arrive", alert["detail"])
+        self.assertLess(alert["first_ms"], self.farm.started_ms + 12_000)
+        self.run_for(15)
+        self.assertEqual([(a["rule"], a["state"]) for a in self.alerts()],
+                         [("dds.interrupted", "resolved")])
+
+    def test_values_alone_are_judged_as_values(self):
+        """Nobody sends documents and there is no farm day: the silence that
+        counts is that of the values."""
+        for _ in range(10):
+            self.engine.observe(self.take(self.wire.value("/harvest/grid/draw_kw", 5.0)))
+            self.engine.observe(self.due(self.farm.ms + 30))
+            self.second()
+            self.farm.tick()
+        self.assertEqual(self.alerts(), [])
+        for _ in range(30):
+            self.engine.observe(self.due(self.farm.ms + 30))
+            self.second()
+            self.farm.tick()
+        alert, = self.alerts()
+        self.assertEqual((alert["rule"], alert["state"]), ("dds.interrupted", "open"))
+        self.assertNotIn("Plain values still arrive", alert["detail"])
+
     def test_what_arrives_first_after_an_outage_accuses_nobody(self):
         """The broker returns.  The first message may be the farm day or an event;
         the devices' own follow within a moment, or, from slow ones, in seconds."""
@@ -527,6 +1092,16 @@ class TestRules(DdsCase):
         self.assertEqual(self.alerts(), [])
         self.assertGreater(len(self.draws()), 40, "the mirror supplies the readings again")
 
+    def test_a_node_that_died_where_nothing_controls_it_is_an_interruption(self):
+        """Review finding 4: no controller and no heartbeat used to pass for
+        "switched off", and the mirror took over without a word."""
+        self.run_for(10)
+        before = len(self.draws())
+        self.run_for(40, dds=False, expected=False, desired="unknown")
+        alert, = self.alerts()
+        self.assertEqual((alert["rule"], alert["state"]), ("dds.interrupted", "open"))
+        self.assertEqual(len(self.draws()), before, "a gap, not another source")
+
     def test_lost_messages_are_a_note_on_the_data_and_not_on_a_machine(self):
         self.run_for(5)
         for _ in range(4):                              # four seconds that never arrive
@@ -535,6 +1110,43 @@ class TestRules(DdsCase):
         self.run_for(5)
         rows = self.alerts()
         self.assertEqual({(a["rule"], a["category"]) for a in rows}, {("dds.messages", "quality")})
+
+    def large_event(self):
+        """(outline over DDS, whole record over HTTP) of an event of about 20 kB."""
+        data = {"to": "missed", "name": "n" * 20_000}
+        outline = self.wire.event("task.missed", "T9", "tractor_1", **data)
+        self.farm.seq -= 1
+        return outline, self.farm.event("task.missed", "T9", "tractor_1", **data)
+
+    def test_a_large_event_whose_record_follows_is_no_alert(self):
+        self.run_for(5)
+        outline, whole = self.large_event()
+        self.engine.observe(self.take(outline))
+        self.run_for(3)                                 # the mirror needs a moment
+        self.engine.observe(self.take(whole))
+        self.run_for(60)
+        self.assertEqual(self.alerts("dds.messages"), [])
+        self.assertEqual(self.intake.status()["outlines"]["count"], 0)
+
+    def test_a_large_event_already_stored_whole_is_no_alert(self):
+        self.run_for(5)
+        outline, whole = self.large_event()
+        self.engine.observe(self.take(whole))
+        self.engine.observe(self.take(outline))
+        self.run_for(60)
+        self.assertEqual(self.alerts("dds.messages"), [])
+
+    def test_an_event_that_stays_an_outline_is_reported_as_that(self):
+        self.run_for(5)
+        outline, _ = self.large_event()
+        self.engine.observe(self.take(outline))
+        self.run_for(20)
+        self.assertEqual(self.alerts("dds.messages"), [], "its record may still come")
+        self.run_for(40)
+        alert, = self.alerts("dds.messages")
+        self.assertEqual((alert["title"], alert["rule_version"]),
+                         ("The details of 1 event did not arrive", 2))
+        self.assertIn("incomplete", alert["detail"])
 
     def test_a_second_publisher_is_named_by_its_topic(self):
         self.run_for(5)
@@ -553,6 +1165,12 @@ class TestRules(DdsCase):
         alert, = self.alerts()
         self.assertGreater(alert["detected_ms"], alert["first_ms"])
         self.assertLess(alert["detected_ms"] - alert["first_ms"], 20_000)
+
+
+def _document(entity):
+    """The message inside an entity the broker's DDS module wrote."""
+    attribute, = (v for k, v in entity.items() if k not in ("id", "type"))
+    return json.loads(attribute["value"]["data"])
 
 
 def _rounded(value):

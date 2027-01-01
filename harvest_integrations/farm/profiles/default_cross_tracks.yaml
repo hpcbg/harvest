@@ -1,0 +1,45 @@
+# Launch configuration · cross-tracks STUDY -- an optional layout, not a site.
+#
+# Merged over the launch configuration (config.yaml as this stack was started,
+# with the computer's own config.local.yaml), it changes ONE thing: two farm
+# tracks are drawn across the vine rows.  On the launch farm the rows run
+# east-west and the only ways from one lane to another are the headlands at
+# the field's edge: on the shipped 800 x 500 m farm a tractor drives up to
+# 1.8 km to a point a few hundred metres away.  Nothing else is touched: the
+# same tractors, chargers, tasks, tariff and energy inputs, and the "default"
+# profile itself stays exactly the launch configuration.
+#
+#   track_cross_yard   on the seam east of the service yard, where the blocks
+#                      beside the yard meet the big block (their rows end 4 m
+#                      apart there, which the trellis anchors close)
+#   track_cross_block  through the middle of the largest block
+#
+# The tracks are PLACED FROM THE FARM (farm.layout.cross_tracks, see
+# farm/layout.py), not given in metres, so they fit whatever farm is launched:
+# [77.5, 0, 87.5, 500] and [432.75, 0, 442.75, 500] on the shipped farm.
+#
+# WIDTH.  10 m, not the 8 m of the Pilot 6 tracks (which lie between blocks,
+# not through rows).  A row ends 0.5 m outside a drawn track and its end post
+# and anchor need 4.1 m of room, so a 10 m track leaves the route planner a
+# strip of 2.8 m to drive in.  An 8 m one leaves 0.8 m -- less than one of the
+# planner's 1 m cells (farms above 6 ha), so it is found only where a cell
+# centre happens to lie in it: centred on a whole metre such a track is drawn
+# and never used.
+#
+# COST.  2.3 % of the row length on the shipped farm (1.7 km of 74.7 km).
+# Whether a real parcel could give that up, and what building a track costs,
+# is not assessed -- hence "study".  One vehicle at a time: the strip is 2.8 m.
+#
+# Evaluation and numbers (of the shipped farm): docs/live-farm-simulation.md,
+# "Cross-tracks on the large farm"; scripts/evaluate_cross_track.py --track
+# says what a rectangle of one's own is worth.
+farm:
+  profile:
+    id: default_cross_tracks
+    label: Launch configuration · cross-tracks study
+    summary: Study layout. The launch farm with two 10 m cross-tracks through the vine rows; 2.3 % of the row length is given up on the shipped farm. Not a surveyed site.
+    study: true
+  layout:
+    cross_tracks:
+      - {id: track_cross_yard, name: Yard cross-track, at: yard_east, width_m: 10, surface: gravel}
+      - {id: track_cross_block, name: Block cross-track, at: block_middle, width_m: 10, surface: gravel}

@@ -1,0 +1,127 @@
+{
+ "schema": "harvest-dds-validation/1",
+ "at": "2027-01-01T03:49:07+00:00",
+ "passed": true,
+ "images": {
+  "fiware/orion-ld:1.13.0-PRE-1835": "fiware/orion-ld@sha256:947f2ed731910ed46e52de9d85fd767b20cc60de8cfe5818a5e69f14423119ab",
+  "eprosima/vulcanexus:jazzy-desktop": "eprosima/vulcanexus@sha256:f81742b65a07217f2e6dd70963fcae4f82f3526585ec3b89969a4d8640ee63d9",
+  "harvest4bc:ros2": "sha256:bba7151dfbc4f0585207a1e7ff3bed069d87b6cc273efba53ec77417973a38ec",
+  "mongo:7.0": "mongo@sha256:8ecb514b00bdcc0bde67ef4e6c330385377a9dc68e24ee94e28c07c891647348"
+ },
+ "broker": {
+  "orionld version": "post-v1.12.0",
+  "orion version": "1.15.0-next"
+ },
+ "broker_command": "[\"-dbhost\",\"mongodb\",\"-wip\",\"dds\",\"-mongocOnly\",\"-logLevel\",\"ERR\",\"-disableFileLog\"]",
+ "network": "a private Docker bridge network, UDP only; no host network, no host IPC, no privileges",
+ "domain": 91,
+ "docker": "29.9.2",
+ "revision": "d94fb3a with local changes",
+ "parts": {
+  "stack": {
+   "checks": [
+    {
+     "what": "The test stack starts",
+     "ok": true,
+     "detail": "project harvest-ddstest-6af29792"
+    }
+   ],
+   "facts": {},
+   "took_s": 12.4
+  },
+  "pictures": {
+   "checks": [
+    {
+     "what": "The broker's DDS topics name no picture, CameraInfo or transform",
+     "ok": true,
+     "detail": "21 topics"
+    },
+    {
+     "what": "Control: the broker asks this program for a topic that is mapped",
+     "ok": true,
+     "detail": "1 subscriber on /harvest/grid/pv_kw"
+    },
+    {
+     "what": "Nobody asks for a picture of 144 bytes, its CameraInfo or its transform, sent for 8 s beside the broker",
+     "ok": true,
+     "detail": {
+      "/harvest/tractors/tractor_1/camera/front/image_raw": 0,
+      "/harvest/tractors/tractor_1/camera/front/camera_info": 0,
+      "/tf": 0
+     }
+    },
+    {
+     "what": "Nor for 40 pictures of the real size, 921 600 bytes each",
+     "ok": true,
+     "detail": {
+      "/harvest/tractors/tractor_1/camera/front/image_raw": 0,
+      "/harvest/tractors/tractor_1/camera/front/camera_info": 0,
+      "/tf": 0
+     }
+    },
+    {
+     "what": "No entity of the broker grew by as much as 4 kB meanwhile",
+     "ok": true,
+     "detail": "35 entities, 22967 bytes in all"
+    },
+    {
+     "what": "The broker's DDS topics are the same afterwards",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "The broker kept running",
+     "ok": true,
+     "detail": []
+    }
+   ],
+   "facts": {
+    "pictures": {
+     "camera": "/harvest/tractors/tractor_1/camera/front",
+     "small": {
+      "pictured": "/harvest/tractors/tractor_1/camera/front",
+      "count": 40,
+      "bytes_each": 144,
+      "asked_for": {
+       "/harvest/tractors/tractor_1/camera/front/image_raw": 0,
+       "/harvest/tractors/tractor_1/camera/front/camera_info": 0,
+       "/tf": 0
+      },
+      "readers": {
+       "/harvest/tractors/tractor_1/camera/front/image_raw": [],
+       "/harvest/tractors/tractor_1/camera/front/camera_info": [],
+       "/tf": []
+      }
+     },
+     "real_size": {
+      "pictured": "/harvest/tractors/tractor_1/camera/front",
+      "count": 40,
+      "bytes_each": 921600,
+      "asked_for": {
+       "/harvest/tractors/tractor_1/camera/front/image_raw": 0,
+       "/harvest/tractors/tractor_1/camera/front/camera_info": 0,
+       "/tf": 0
+      },
+      "readers": {
+       "/harvest/tractors/tractor_1/camera/front/image_raw": [],
+       "/harvest/tractors/tractor_1/camera/front/camera_info": [],
+       "/tf": []
+      }
+     },
+     "entities": {
+      "before": {
+       "count": 35,
+       "bytes": 22659
+      },
+      "after": {
+       "count": 35,
+       "bytes": 22967
+      }
+     },
+     "how": "the publisher counts its subscribers (get_subscription_count) after every message and lists the readers of each topic at the end"
+    }
+   },
+   "took_s": 17.7
+  }
+ }
+}

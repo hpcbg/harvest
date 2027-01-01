@@ -253,7 +253,13 @@ export function eventList({get, destination, view, none, actions = () => [], cha
       h('span', {class: 't'}, a.title),
       h('span', {class: 'w'}, `${known(a.first_farm) && r && r.time_base === 'farm' ? farmText(a.first_farm) : utcText(a.first_ms) + ' UTC'} · ${lasted(a)} · `, h('b', {class: a.state}, a.state === 'open' ? 'open' : 'resolved')));
     if (!open) return h('li', {id}, head);
-    const facts = [['Observed', factOf(e.observed)], ['Threshold', factOf(e.threshold)], ['Duration', lasted(a)], ['Began', when(a.first_ms, a.first_farm)],
+    /* A statistical comparison shows what it was held against: the usual range, how many episodes of how many earlier days, and how far off. */
+    const base = (e.context || {}).baseline, day = ms => new Date(ms).toISOString().slice(0, 10);
+    const usual = !base ? [] : [['Usual range', base.expected_range ? `${num(base.expected_range[0])} to ${num(base.expected_range[1])} ${base.unit} (${base.of})` : 'none'],
+      ['Compared with', `${base.episodes} episodes of ${base.farm_days} earlier farm days${base.period && known(base.period.from_ms) ? `, ${day(base.period.from_ms)} to ${day(base.period.to_ms)}` : ''}`
+        + (Object.keys(base.left_out || {}).length ? `; left out: ${Object.entries(base.left_out).map(([why, n]) => `${n} ${why.replace(/_/g, ' ')}`).join(', ')}` : '')],
+      ['Deviation', `${num(e.context.deviation_spreads, 1)} spreads${known(e.context.deviation_pct) ? `, ${num(e.context.deviation_pct, 0)} %` : ''} (median and median absolute deviation)`]];
+    const facts = [['Observed', factOf(e.observed)], ['Threshold', factOf(e.threshold)], ...usual, ['Duration', lasted(a)], ['Began', when(a.first_ms, a.first_farm)],
       ['Noticed', known(a.seconds_to_detect) ? `${num(a.seconds_to_detect, 0)} s after it began` : 'time not recorded'], ['Last confirmed', when(a.last_ms, a.last_farm)],
       ['State', a.state === 'open' ? 'open' : `resolved${a.resolution && a.resolution !== 'cleared' ? ` (${nameOf(a.resolution).toLowerCase()})` : ''}`],
       ['Equipment', (who.length ? who : [a.asset_id]).map(nameOf).join(', ')], ['Occurrences', String(a.occurrences)],

@@ -63,6 +63,17 @@ ATTRIBUTE_OVERHEAD = 400
 #: A topic whose last part is ``status`` is never bridged (it is reserved for
 #: ROS 2 actions), and nothing says so.
 RESERVED_LEAF = "status"
+#: PICTURES NEVER GO TO THE BROKER.  A topic with one of these words as a part
+#: of its name is a raw sensor stream by ROS convention (image_transport,
+#: sensor_msgs, tf2), and ``mapping.py`` refuses it whatever message type its
+#: entry claims.  It is the fourth thing between a camera and Orion-LD, after
+#: the closed list below, the message types the broker can bridge at all
+#: (``MESSAGES``: numbers, words, switches) and the allowlist that keeps it from
+#: subscribing to anything unmapped.
+SENSOR_STREAM_PARTS = frozenset({
+    "camera", "camera_info", "image", "image_raw", "image_rect", "image_color",
+    "image_rect_color", "compressed", "compressedDepth", "theora", "depth", "points", "scan",
+    "tf", "tf_static"})
 
 # What an attribute holds, besides the name of a metric:
 OBSERVATION, EVENT, RUN, SENSORS, COMMAND, ACK = (
@@ -237,5 +248,5 @@ def asset_of(entity_type: str, local_id: str) -> str:
 
 __all__ = ["ACK", "BY_ATTRIBUTE", "COMMAND", "DEFAULT_FLEET", "DOCUMENTS", "ENTITY_TYPES", "EVENT",
            "Fleet", "HISTORY_TYPES", "MAX_ENTITY", "MAX_TEXT", "MESSAGES", "Mapped", "OBSERVATION",
-           "PLAIN", "RESERVED_LEAF", "RUN", "SENSORS", "TOPICS", "Topic", "URN", "asset_of",
-           "counterpart", "expand", "fleet_of", "ros_name"]
+           "PLAIN", "RESERVED_LEAF", "RUN", "SENSORS", "SENSOR_STREAM_PARTS", "TOPICS", "Topic",
+           "URN", "asset_of", "counterpart", "expand", "fleet_of", "ros_name"]

@@ -207,7 +207,7 @@ class DiagnosticsTest(unittest.TestCase):
     def rows(self, **over):
         facts = dict(reason=None, state=core.tractor_state(row(), T0), battery=None, missed=0,
                      session="launch:a", engine="mujoco", farm_time="08:05", now=T0 + 0.5,
-                     unsupported=["camera/front/image_raw"])
+                     camera_topics=["camera/front/image_raw"])
         return {r["name"].rsplit("/", 1)[1]: r for r in core.diagnostics("t1", **{**facts, **over})}
 
     def test_levels(self):
@@ -221,7 +221,46 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertEqual(self.rows()["motion"]["values"]["farm_time"], "08:05")
 
     def test_missing_cameras_are_said_to_be_missing(self):
-        self.assertIn("no engine supplies", self.rows()["cameras"]["message"])
+        cameras = self.rows()["cameras"]
+        self.assertIn("no running simulator reports camera topics", cameras["message"])
+        self.assertEqual((cameras["level"], cameras["values"]["topics"]),
+                         (core.OK, "camera/front/image_raw"))
+
+    def test_an_engine_without_a_renderer_says_why_and_that_is_no_fault(self):
+        cameras = self.rows(cameras={
+            "available": False, "reason": "no_renderer",
+            "detail": "This engine computes motion on the processor and renders nothing."})["cameras"]
+        self.assertEqual(cameras["level"], core.OK)
+        self.assertIn("renders nothing", cameras["message"])
+        self.assertEqual(cameras["values"]["reason"], "no_renderer")
+
+    @staticmethod
+    def isaac(**states):
+        return {"available": True, "mode": "on_demand", "rate_hz": 5.0, "sync": "reference_time",
+                "network": {"domain_id": "42", "scope": "loopback", "where": "Isaac Sim's node"},
+                "streams": {"t1": {name: {"state": state, "subscribers": int(state != "idle"),
+                                          "rate_hz": 5.0 if state == "publishing" else 0.0}
+                                   for name, state in states.items()}}}
+
+    def test_cameras_on_demand_say_who_is_served(self):
+        cameras = self.rows(cameras=self.isaac(front="publishing", rear="idle"))["cameras"]
+        self.assertEqual(cameras["level"], core.OK)
+        self.assertEqual(cameras["message"],
+                         "front publishing at 5.0 Hz; rear on demand, nobody subscribes.")
+        self.assertEqual((cameras["values"]["scope"], cameras["values"]["domain_id"],
+                          cameras["values"]["front_subscribers"], cameras["values"]["rear_subscribers"]),
+                         ("loopback", "42", "1", "0"))
+
+    def test_a_subscribed_camera_that_is_not_rendered_is_a_warning(self):
+        for state, words in (("refused", "more cameras are subscribed"),
+                             ("failed", "could not be rendered")):
+            cameras = self.rows(cameras=self.isaac(front="publishing", rear=state))["cameras"]
+            self.assertEqual(cameras["level"], core.WARN, state)
+            self.assertIn(words, cameras["message"])
+        # Another tractor's cameras are not this one's.
+        other = core.camera_status("t9", self.isaac(front="publishing"))
+        self.assertEqual(other[0], core.OK)
+        self.assertIn("no camera on this tractor", other[1])
 
 
 class NamesTest(unittest.TestCase):
@@ -240,7 +279,7 @@ class NamesTest(unittest.TestCase):
         for suffix, (kind, rate, stamp, meaning) in topics.PER_TRACTOR.items():
             self.assertRegex(kind, r"^[a-z_]+/msg/[A-Za-z]+$")
             self.assertTrue(stamp and meaning, suffix)
-        self.assertFalse(set(topics.PER_TRACTOR) & set(topics.UNSUPPORTED))
+        self.assertFalse(set(topics.PER_TRACTOR) & set(topics.CAMERA_TOPICS))
 
 
 class PublisherTest(unittest.TestCase):

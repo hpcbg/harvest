@@ -176,7 +176,10 @@ class OperatorAccess:
                                     # each recheck may run a short subprocess on the host
                                     "recheck": (0.1, 3.0),
                                     # each switch starts or stops one container
-                                    "ros": (0.2, 4.0)})
+                                    "ros": (0.2, 4.0),
+                                    # the charging policy: its switch, and one
+                                    # request for each tractor of a small fleet
+                                    "charging": (1.0, 10.0)})
 
     @property
     def sign_in_available(self) -> bool:

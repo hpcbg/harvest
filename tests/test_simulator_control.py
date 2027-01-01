@@ -4,6 +4,9 @@ The "simulator" here is tests/support/fake_simulator.py -- a TEST FIXTURE that
 the controller launches exactly as it would launch Isaac Sim.  Nothing in this
 file is evidence that Isaac Sim itself works.
 """
+import contextlib
+import fcntl
+import io
 import json
 import os
 import signal
@@ -429,6 +432,21 @@ class TestSocket(ControlCase):
         with self.assertRaises(client.ControllerUnavailable) as caught:
             client.request("status", path=Path(self.tmp.name) / "nowhere" / "c.sock")
         self.assertEqual(caught.exception.reason, "no_socket")
+
+    def test_a_directory_too_deep_for_a_unix_socket_is_named_as_the_reason(self):
+        deep = Path(self.tmp.name) / ("d" * 60) / ("e" * 60)
+        with self.assertRaises(controller.PathTooLong) as caught:
+            controller.ControllerServer(self.manager(), deep)
+        self.assertIn("HARVEST_CONTROL_DIR", str(caught.exception))
+        self.assertIn(str(controller.SOCKET_PATH_BYTES), str(caught.exception))
+        # ... and it holds no lock, so a shorter directory can be tried at once
+        with open(deep / "controller.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(controller.serve(self.manager(), deep), 2)
+        self.assertIn("cannot start", out.getvalue())
+        self.assertNotIn("Traceback", out.getvalue())
 
     def test_a_second_controller_refuses_and_a_restarted_one_reuses_the_path(self):
         with self.assertRaises(controller.AlreadyRunning):

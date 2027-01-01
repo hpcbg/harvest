@@ -1,0 +1,221 @@
+{
+  "schema": "harvest-rosbag-check/1",
+  "checked_unix": 1798780339.7,
+  "island": "project",
+  "what": "odometry, transforms, trailer joints, batteries and planned routes",
+  "recorded_beside": "harvest4bc-ros2-telemetry-1",
+  "image": "harvest4bc:ros2",
+  "live": {
+    "ros_domain_id": 67,
+    "rmw_implementation": "rmw_fastrtps_cpp",
+    "fastdds_builtin_transports": "UDPv4",
+    "harvest_dds_scope": "project"
+  },
+  "record_seconds": 20.0,
+  "bag_bytes": 722551,
+  "replay": {
+    "network": "none",
+    "ros_domain_id": 168,
+    "took_s": 30.8,
+    "why": "a replayed message is indistinguishable from a fresh one; without a network and in another domain it reaches no farm, bridge or broker"
+  },
+  "topics": {
+    "/harvest/tractors/tractor_1/battery_state": {
+      "type": "sensor_msgs/msg/BatteryState",
+      "recorded": 20,
+      "replayed": 20,
+      "identical": true,
+      "recorded_over_s": 19.0,
+      "first": {
+        "stamp_unix": 1798780289.655,
+        "frame_id": "tractor_1/base_link"
+      },
+      "last": {
+        "stamp_unix": 1798780308.657,
+        "frame_id": "tractor_1/base_link"
+      }
+    },
+    "/harvest/tractors/tractor_1/odom": {
+      "type": "nav_msgs/msg/Odometry",
+      "recorded": 97,
+      "replayed": 97,
+      "identical": true,
+      "recorded_over_s": 19.233,
+      "first": {
+        "stamp_unix": 1798780289.208,
+        "frame_id": "tractor_1/odom"
+      },
+      "last": {
+        "stamp_unix": 1798780308.482,
+        "frame_id": "tractor_1/odom"
+      }
+    },
+    "/harvest/tractors/tractor_1/path": {
+      "type": "nav_msgs/msg/Path",
+      "recorded": 3,
+      "replayed": 3,
+      "identical": true,
+      "recorded_over_s": 15.104,
+      "first": {
+        "stamp_unix": 1798780286.2986407,
+        "frame_id": "map"
+      },
+      "last": {
+        "stamp_unix": 1798780304.1300063,
+        "frame_id": "map"
+      }
+    },
+    "/harvest/tractors/tractor_2/battery_state": {
+      "type": "sensor_msgs/msg/BatteryState",
+      "recorded": 20,
+      "replayed": 20,
+      "identical": true,
+      "recorded_over_s": 19.0,
+      "first": {
+        "stamp_unix": 1798780289.656,
+        "frame_id": "tractor_2/base_link"
+      },
+      "last": {
+        "stamp_unix": 1798780308.658,
+        "frame_id": "tractor_2/base_link"
+      }
+    },
+    "/harvest/tractors/tractor_2/odom": {
+      "type": "nav_msgs/msg/Odometry",
+      "recorded": 97,
+      "replayed": 97,
+      "identical": true,
+      "recorded_over_s": 19.233,
+      "first": {
+        "stamp_unix": 1798780289.208,
+        "frame_id": "tractor_2/odom"
+      },
+      "last": {
+        "stamp_unix": 1798780308.482,
+        "frame_id": "tractor_2/odom"
+      }
+    },
+    "/harvest/tractors/tractor_2/path": {
+      "type": "nav_msgs/msg/Path",
+      "recorded": 1,
+      "replayed": 1,
+      "identical": true,
+      "recorded_over_s": 0.0,
+      "first": {
+        "stamp_unix": 1798780286.298753,
+        "frame_id": "map"
+      },
+      "last": {
+        "stamp_unix": 1798780286.298753,
+        "frame_id": "map"
+      }
+    },
+    "/harvest/tractors/tractor_3/battery_state": {
+      "type": "sensor_msgs/msg/BatteryState",
+      "recorded": 20,
+      "replayed": 20,
+      "identical": true,
+      "recorded_over_s": 19.0,
+      "first": {
+        "stamp_unix": 1798780289.657,
+        "frame_id": "tractor_3/base_link"
+      },
+      "last": {
+        "stamp_unix": 1798780308.659,
+        "frame_id": "tractor_3/base_link"
+      }
+    },
+    "/harvest/tractors/tractor_3/joint_states": {
+      "type": "sensor_msgs/msg/JointState",
+      "recorded": 97,
+      "replayed": 97,
+      "identical": true,
+      "recorded_over_s": 19.233,
+      "first": {
+        "stamp_unix": 1798780289.208
+      },
+      "last": {
+        "stamp_unix": 1798780308.482
+      }
+    },
+    "/harvest/tractors/tractor_3/odom": {
+      "type": "nav_msgs/msg/Odometry",
+      "recorded": 97,
+      "replayed": 97,
+      "identical": true,
+      "recorded_over_s": 19.233,
+      "first": {
+        "stamp_unix": 1798780289.208,
+        "frame_id": "tractor_3/odom"
+      },
+      "last": {
+        "stamp_unix": 1798780308.482,
+        "frame_id": "tractor_3/odom"
+      }
+    },
+    "/harvest/tractors/tractor_3/path": {
+      "type": "nav_msgs/msg/Path",
+      "recorded": 75,
+      "replayed": 75,
+      "identical": true,
+      "recorded_over_s": 19.51,
+      "first": {
+        "stamp_unix": 1798780289.0038712,
+        "frame_id": "map"
+      },
+      "last": {
+        "stamp_unix": 1798780308.5369613,
+        "frame_id": "map"
+      }
+    },
+    "/tf": {
+      "type": "tf2_msgs/msg/TFMessage",
+      "recorded": 291,
+      "replayed": 291,
+      "identical": true,
+      "recorded_over_s": 19.233,
+      "first": {
+        "stamp_unix": 1798780289.208,
+        "frames": [
+          "tractor_1/odom -> tractor_1/base_link"
+        ]
+      },
+      "last": {
+        "stamp_unix": 1798780308.482,
+        "frames": [
+          "tractor_3/odom -> tractor_3/base_link",
+          "tractor_3/odom -> tractor_3/trailer_link"
+        ]
+      }
+    },
+    "/tf_static": {
+      "type": "tf2_msgs/msg/TFMessage",
+      "recorded": 1,
+      "replayed": 1,
+      "identical": true,
+      "recorded_over_s": 0.0,
+      "first": {
+        "stamp_unix": 1798779823.503,
+        "frames": [
+          "map -> tractor_1/odom",
+          "map -> tractor_2/odom",
+          "map -> tractor_3/odom"
+        ]
+      },
+      "last": {
+        "stamp_unix": 1798779823.503,
+        "frames": [
+          "map -> tractor_1/odom",
+          "map -> tractor_2/odom",
+          "map -> tractor_3/odom"
+        ]
+      }
+    }
+  },
+  "messages_recorded": 819,
+  "messages_replayed": 819,
+  "complete_and_identical": true,
+  "play_status": 0,
+  "cameras": {},
+  "cameras_synchronised": null
+}

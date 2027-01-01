@@ -15,7 +15,9 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 import server
+from harvest_integrations import motion, simstate
 from harvest_integrations.control import access, client, service
+from harvest_integrations.simulators.isaac import contract
 from harvest_integrations.visualization import camera as rig
 from tests.test_live_tasks import CFG, FakeRuntime
 from harvest_integrations.tasks import LiveTaskService
@@ -350,6 +352,109 @@ class TestNotConfigured(ApiCase):
         self.assertEqual(self.controller.calls, [])
         with urllib.request.urlopen(self.base + "/") as reply:
             self.assertIn('<meta name="harvest-landing" content="ops">', reply.read().decode())
+
+
+class TestIsaacLaunchIdentity(ApiCase):
+    """Isaac Sim reports through its ROS 2 bridge.  What an earlier launch
+    measured, and what arrives after a newer frame, is refused at the door,
+    before a task is touched (review finding 6, docs/phase4-handoff.md 18).
+
+    The frames are built the way the simulator and the bridge build them
+    (simulators/isaac/contract.py); the door and the task service are real."""
+
+    def setUp(self):
+        super().setUp()
+        self.launch = "launch01"
+        scripted = self.controller.status
+        self.controller.process = "running"
+        self.controller.status = lambda: {**scripted(), "engine": "isaac",
+                                          "launch_id": self.launch}
+        self.runtime = FakeRuntime()
+        self.service = LiveTaskService(CFG, self.runtime, tick_period_s=3600.0)
+        self.addCleanup(self.service.stop)
+        self.service.tick()
+        self.tractor, self.task = next(iter(self.service.document()["assignments"].items()))
+        saved = (server._TASK_SERVICE, server._SIM_STATE, server._MOTION)
+        server._TASK_SERVICE, server._SIM_STATE = self.service, simstate.SimStateStore()
+        server._MOTION = motion.MotionTracker()
+        self.addCleanup(lambda: (setattr(server, "_TASK_SERVICE", saved[0]),
+                                 setattr(server, "_SIM_STATE", saved[1]),
+                                 setattr(server, "_MOTION", saved[2])))
+        self.first = contract.Speaker("process-1", launch_id="launch01")
+
+    @classmethod
+    def tearDownClass(cls):
+        if server._FLEET_RUNTIME is not None:
+            server._FLEET_RUNTIME.close()
+            server._FLEET_RUNTIME = None
+
+    def frame(self, speaker, **physical):
+        """One telemetry message of the simulator, as the bridge hands it on."""
+        location = next(r["location"] for r in self.service.document()["tasks"]
+                        if r["id"] == self.task)
+        row = {"kind": "tractor", "pose": location, "task_id": self.task, "at_task": False,
+               "task_progress_pct": 0.0, "task_complete": False, **physical}
+        return contract.progress_report(contract.telemetry_message(
+            {"kind": "isaac", "state": "running"}, {self.tractor: row}, "fp", {}, speaker))
+
+    def send(self, report):
+        self.control.controller_status(max_age_s=0.0)       # the door asks the controller anew
+        time.sleep(0.01)
+        code, body, _ = self.call("/api/tasks/progress", report,
+                                  {"Content-Type": "application/json"}, "POST")
+        self.service.tick()
+        return body.get("accepted", code == 200 and "reason" not in body), body.get("reason")
+
+    def state(self):
+        return next(r["state"] for r in self.service.document()["tasks"] if r["id"] == self.task)
+
+    def test_the_frames_say_who_sent_them_and_in_which_order(self):
+        one, two = self.frame(self.first), self.frame(self.first)
+        self.assertEqual([(f["launch_id"], f["session_id"], f["seq"]) for f in (one, two)],
+                         [("launch01", "process-1", 1), ("launch01", "process-1", 2)])
+
+    def test_the_current_launch_is_heard(self):
+        self.assertEqual(self.send(self.frame(self.first, at_task=True)), (True, None))
+        self.assertEqual(self.state(), "active")
+
+    def test_a_frame_of_the_launch_before_does_not_touch_a_task(self):
+        held_up = self.frame(self.first, at_task=True, task_progress_pct=100.0,
+                             task_complete=True)
+        self.launch = "launch02"                            # Isaac Sim was started again
+        time.sleep(0.6)                                     # the controller is asked again
+        self.assertEqual(self.send(held_up), (False, "stale_session"))
+        self.assertEqual(self.state(), "assigned", "nothing of it reached the task")
+        second = contract.Speaker("process-2", launch_id="launch02")
+        self.assertEqual(self.send(self.frame(second)), (True, None))
+        self.assertEqual(self.send(held_up), (False, "stale_session"))
+        self.assertEqual(self.state(), "assigned")
+
+    def test_a_frame_without_a_launch_is_not_this_launch(self):
+        nameless = contract.Speaker("process-9", launch_id="")
+        self.assertEqual(self.send(self.frame(nameless, at_task=True)), (False, "stale_session"))
+        self.assertEqual(self.state(), "assigned")
+
+    def test_two_frames_that_arrive_the_wrong_way_round(self):
+        arrival = self.frame(self.first, at_task=True)
+        done = self.frame(self.first, at_task=True, task_progress_pct=100.0, task_complete=True)
+        later = self.frame(self.first, at_task=True, task_progress_pct=100.0, task_complete=True)
+        self.assertEqual(self.send(done), (True, None))
+        self.assertEqual(self.send(arrival), (False, "out_of_order"))
+        self.assertEqual(self.send(done), (False, "out_of_order"), "nor the same one twice")
+        self.assertEqual(self.send(later), (True, None))
+        self.assertEqual(server._SIM_STATE.document(
+            simstate.expectation(self.controller.status()), True)["refused"],
+            {"out_of_order": 2})
+
+    def test_the_older_of_two_reversed_frames_changes_nothing(self):
+        """The newer frame says the tractor has left; the older, arriving after
+        it, says the work is complete."""
+        complete = self.frame(self.first, at_task=True, task_progress_pct=100.0,
+                              task_complete=True)
+        left = self.frame(self.first, at_task=False)
+        self.assertEqual(self.send(left), (True, None))
+        self.assertEqual(self.send(complete), (False, "out_of_order"))
+        self.assertEqual(self.state(), "assigned")
 
 
 class TestLanding(ApiCase):

@@ -1,0 +1,146 @@
+{
+ "schema": "harvest-isaac-ros-cameras-outlier/1",
+ "what": "One picture whose frame did not fit the camera the renderer used, as Isaac Sim's own publisher described it (Isaac Sim 6.0.1, isolated stack, pilot farm, one subscriber on tractor_2's front camera while the tractor drove).  It was sent: this is the publisher BEFORE frames like it were withheld.",
+ "captured_utc": "2027-01-01T05:31Z",
+ "pictures_sent": 128,
+ "tf_check": {
+  "frames": 128,
+  "metres": {
+   "last": 0.0,
+   "max": 0.05524
+  },
+  "degrees": {
+   "last": 0.0,
+   "max": 0.0039
+  },
+  "tolerance": {
+   "metres": 0.005,
+   "degrees": 0.05
+  },
+  "outside": 1,
+  "recent_outside": [
+   {
+    "stamp": 1798781430.834,
+    "tractor": "tractor_2",
+    "camera": "front",
+    "metres": 0.05524,
+    "degrees": 0.0039,
+    "lag_steps": 1,
+    "speed_mps": 3.314,
+    "step_s": 0.01667,
+    "other_steps_m_deg": {
+     "-2": [
+      0.05537,
+      0.0034
+     ],
+     "-1": [
+      0.0,
+      0.0
+     ],
+     "0": [
+      0.05524,
+      0.0039
+     ],
+     "1": [
+      0.11032,
+      0.0084
+     ]
+    }
+   }
+  ],
+  "against": "the camera the renderer used for the frame (CameraParams)"
+ },
+ "sync": {
+  "mode": "reference_time",
+  "reference_time": 128,
+  "newest_step": 0,
+  "lag_steps": {
+   "last": 2.0,
+   "max": 2.0
+  },
+  "lag_s": {
+   "last": 0.0241,
+   "max": 0.0318
+  }
+ },
+ "reading": {
+  "the_joined_step": "offset 0: the step the frame's reference time named; 55.24 mm from the renderer's camera",
+  "the_step_before": "offset -1: 0.0 mm and 0.0 degrees from the renderer's camera",
+  "one_step_of_this_tractor": "3.314 m/s x 1/60 s = 55.2 mm",
+  "conclusion": "the frame named the step after the one its camera stood at: the renderer's annotators of one frame were one frame apart"
+ },
+ "what_the_stages_said_afterwards": {
+  "simulator_state.sensors.ros_cameras": {
+   "schema": "harvest-ros-cameras/1",
+   "available": true,
+   "reason": null,
+   "mode": "on_demand",
+   "encoding": "rgb8",
+   "qos": "reliable, volatile, keep last 1",
+   "tf": "full",
+   "rate_hz": 5.0,
+   "network": {
+    "domain_id": "67",
+    "scope": "loopback",
+    "rmw": "rmw_fastrtps_cpp",
+    "where": "Isaac Sim's own ROS 2 node, on the host"
+   },
+   "rendering": 0,
+   "sync": "reference_time",
+   "tf_check": {
+    "frames": 128,
+    "max_m": 0.05524,
+    "max_deg": 0.0039,
+    "outside": 1,
+    "tolerance_m": 0.005,
+    "tolerance_deg": 0.05
+   },
+   "streams": {
+    "tractor_1": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": null
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": null
+     }
+    },
+    "tractor_2": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 5.02,
+      "last_stamp_unix": 1798781431.821
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": null
+     }
+    },
+    "tractor_3": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": null
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": null
+     }
+    }
+   }
+  },
+  "diagnostics.fact": "ROS 2 cameras: on demand \u2014 none of 6 subscribed, so nothing is rendered for ROS 2 (ROS domain 67, for programs on this computer). Pictures stay on ROS 2; FIWARE gets none."
+ },
+ "since": "A frame like this is withheld and the frame after it is sent (harvest_integrations/simulators/isaac/ros_cameras.py, WITHHOLD_FRAMES); tests/test_isaac_ros_cameras.py, test_a_frame_that_names_another_step_is_not_sent."
+}

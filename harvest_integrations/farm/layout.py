@@ -57,6 +57,14 @@ DESIGN_DEFAULTS: Dict[str, Any] = {
 #: Clearance kept free around every point a vehicle is sent to.
 GOAL_CLEARANCE_M = 2.2
 
+#: How wide a track ACROSS vine rows is when nothing else is said.  A row ends
+#: 0.5 m outside a drawn track and its end post and anchor need 4.1 m of room
+#: (routes.py), so 10 m leaves the route planner a strip of 2.8 m -- more than
+#: one of its cells on any farm.  An 8 m track leaves 0.8 m, which the 1 m
+#: cells of a farm above 6 ha find only where a cell centre happens to lie in
+#: it (scripts/evaluate_cross_track.py, "widths").
+CROSS_TRACK_WIDTH_M = 10.0
+
 
 def _r(value: float, digits: int = 3) -> float:
     return round(float(value), digits)
@@ -80,6 +88,37 @@ def _overlap(a: Rect, b: Rect, margin: float = 0.0) -> bool:
 def _clip(rect: Rect, bounds: Rect) -> Rect:
     return (max(rect[0], bounds[0]), max(rect[1], bounds[1]),
             min(rect[2], bounds[2]), min(rect[3], bounds[3]))
+
+
+def _cross_track_rect(entry: Dict[str, Any], bounds: Rect, yard: Rect,
+                      parcels: Sequence[Dict[str, Any]], gap: float) -> Optional[Rect]:
+    """Where a track across the rows lies on THIS farm.  The rows run east-west,
+    so it runs north-south, from headland to headland.
+
+    ``at: yard_east``     on the seam east of the service yard, where the blocks
+                          beside the yard meet the block east of it
+    ``at: block_middle``  through the middle of a block: the one ``block``
+                          names, else the largest
+
+    None when it cannot be placed (an unknown place or block) or does not fit on
+    the farm at its full width: such a track is not drawn.
+    """
+    width = float(entry.get("width_m") or CROSS_TRACK_WIDTH_M)
+    at = str(entry.get("at") or "block_middle")
+    if width <= 0.0:
+        return None
+    if at == "yard_east":
+        centre = yard[2] + gap
+    elif at == "block_middle":
+        pool = [p for p in parcels if not entry.get("block") or p["id"] == str(entry["block"])]
+        if not pool:
+            return None
+        block = max(pool, key=lambda p: (p["rect"][2] - p["rect"][0]) * (p["rect"][3] - p["rect"][1]))
+        centre = (block["rect"][0] + block["rect"][2]) / 2.0
+    else:
+        return None
+    rect = (centre - width / 2.0, bounds[1], centre + width / 2.0, bounds[3])
+    return rect if rect[0] >= bounds[0] and rect[2] <= bounds[2] else None
 
 
 def _xy(entry: Any, default: Tuple[float, float]) -> Tuple[float, float]:
@@ -154,9 +193,12 @@ def build_layout(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     tracks: List[Dict[str, Any]] = []
     for index, entry in enumerate(spec.get("tracks") or []):
+        rect = _clip(_rect(entry["rect"]), bounds)
+        if rect[2] <= rect[0] or rect[3] <= rect[1]:
+            continue                       # a rectangle that lies outside this farm
         tracks.append({"id": str(entry.get("id") or f"track_{index + 1}"),
                        "name": str(entry.get("name") or "Farm track"),
-                       "rect": [_r(v) for v in _clip(_rect(entry["rect"]), bounds)],
+                       "rect": [_r(v) for v in rect],
                        "surface": str(entry.get("surface") or "gravel")})
 
     # ---- parcels: explicit, else what is left of the interior around the yard
@@ -192,6 +234,18 @@ def build_layout(cfg: Dict[str, Any]) -> Dict[str, Any]:
                                 "rect": rect, "agrivoltaic_rows": [],
                                 "row_spacing_m": float(design["row_spacing_m"])})
         parcel_basis = "derived: the field interior around the service yard"
+
+    # ---- cross-tracks: tracks ACROSS the rows, placed from the farm itself ----
+    # ``tracks`` above are rectangles in metres.  These say WHERE on the farm
+    # they belong, so an overlay that asks for them fits whatever farm it is
+    # merged over (farm/profiles/default_cross_tracks.yaml).
+    for index, entry in enumerate(spec.get("cross_tracks") or []):
+        rect = _cross_track_rect(entry, bounds, yard, parcels, track_w)
+        if rect is not None:
+            tracks.append({"id": str(entry.get("id") or f"track_cross_{index + 1}"),
+                           "name": str(entry.get("name") or "Cross track"),
+                           "rect": [_r(v) for v in rect],
+                           "surface": str(entry.get("surface") or "gravel")})
 
     keep_out = [(yard, 1.0)] + [(_rect(t["rect"]), 0.5) for t in tracks]
     clearings: List[Dict[str, Any]] = []

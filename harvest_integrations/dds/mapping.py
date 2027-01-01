@@ -56,6 +56,12 @@ def problems_of(rows: Iterable[Mapped]) -> List[str]:
         entry, target = row.entry, (row.entity_id, row.entry.attribute)
         if entry.message not in manifest.MESSAGES:
             out.append(f"{row.topic}: {entry.message} cannot be bridged to an attribute")
+        # By the name as it is written in the manifest: a tractor may be called
+        # anything, a topic of ours may not be a picture's.
+        stream = sorted(manifest.SENSOR_STREAM_PARTS & set(entry.name.split("/")))
+        if stream:
+            out.append(f"{row.topic}: '{stream[0]}' names a raw sensor stream; pictures and "
+                       "other sensor data stay on ROS 2 and are never mapped to the broker")
         if not _TOPIC.fullmatch(row.topic):
             out.append(f"{row.topic}: not a ROS 2 topic name")
         elif row.topic.rsplit("/", 1)[-1] == manifest.RESERVED_LEAF:

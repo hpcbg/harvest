@@ -31,6 +31,8 @@ from .manager import SOCKET_NAME, VERSION, SimulatorManager, default_control_dir
 
 REQUEST_LIMIT_BYTES = 4096
 _LOG = "[harvest-control]"
+# sockaddr_un.sun_path holds 108 bytes on Linux, the closing zero included.
+SOCKET_PATH_BYTES = 107
 
 
 def _peer_uid(sock: socket.socket) -> Optional[int]:
@@ -142,6 +144,9 @@ class ControllerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServe
             self._instance_lock.close()
             raise AlreadyRunning() from None
         self.socket_path = self.directory / SOCKET_NAME
+        if len(os.fsencode(str(self.socket_path))) > SOCKET_PATH_BYTES:
+            self._instance_lock.close()        # bind() would say only "path too long"
+            raise PathTooLong(self.socket_path)
         try:                                   # ours to remove: we hold the lock
             self.socket_path.unlink()
         except OSError:
@@ -169,6 +174,16 @@ class AlreadyRunning(Exception):
     pass
 
 
+class PathTooLong(Exception):
+    """The control directory is too deep for a Unix socket (107 bytes on Linux)."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(
+            f"the socket path {path} has {len(os.fsencode(str(path)))} bytes and a Unix "
+            f"socket takes at most {SOCKET_PATH_BYTES}; give HARVEST_CONTROL_DIR a "
+            f"shorter directory")
+
+
 def serve(manager: SimulatorManager, directory: Optional[Path] = None) -> int:
     directory = Path(directory) if directory else default_control_dir()
     try:
@@ -176,6 +191,9 @@ def serve(manager: SimulatorManager, directory: Optional[Path] = None) -> int:
     except AlreadyRunning:
         print(f"{_LOG} a controller is already serving {directory}", flush=True)
         return 0
+    except PathTooLong as exc:
+        print(f"{_LOG} cannot start: {exc}", flush=True)
+        return 2
     stop = threading.Event()
 
     def _terminate(_signum, _frame):
@@ -196,4 +214,4 @@ def serve(manager: SimulatorManager, directory: Optional[Path] = None) -> int:
     return 0
 
 
-__all__ = ["AlreadyRunning", "ControllerServer", "dispatch", "serve"]
+__all__ = ["AlreadyRunning", "ControllerServer", "PathTooLong", "dispatch", "serve"]

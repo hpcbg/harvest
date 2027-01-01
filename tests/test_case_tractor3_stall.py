@@ -3,6 +3,11 @@
 Nothing is injected: the real scheduler, engine, layout, recorder, mirror, history
 and rules get there by themselves, in virtual time.  What the recorded day did is
 in docs/evidence/tractor3-stall.json; the played one has to agree with it.
+
+The engine is the one of that day: a tractor without room to couple its trailer
+stood where it was.  Since Phase 4B it pulls out alone and couples where the
+trailer fits, so the same days are played once more on the engine as it is --
+and are finished.
 """
 import json
 import unittest
@@ -11,7 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 from scripts import reproduce_tractor3_stall as case
 
 EVIDENCE = json.loads((case.REPO / "docs/evidence/tractor3-stall.json").read_text(encoding="utf-8"))
-STUCK = ("recorded", "shortest", "first_day", "one_day", "other_farm")
+STUCK = case.STUCK
 CONTROLS = ("not_charged", "devices_first", "no_trailer")
 
 
@@ -22,6 +27,7 @@ class TestTractor3(unittest.TestCase):
     def setUpClass(cls):
         with ProcessPoolExecutor(4) as pool:
             cls.day = dict(zip(case.CASES, pool.map(case.play, case.CASES)))
+            cls.today = dict(zip(STUCK, pool.map(case.play_today, STUCK)))
 
     def test_the_recorded_day_happens_again(self):
         live, played = EVIDENCE["live"], self.day["recorded"]
@@ -90,6 +96,24 @@ class TestTractor3(unittest.TestCase):
                 self.assertTrue(day["next_run_continues_it"])
                 self.assertEqual((day["headline"]["tasks_done"]["value"],
                                   day["headline"]["tasks_done"]["of"]), (5, 6))
+
+    def test_on_the_engine_as_it_is_now_the_same_days_are_finished(self):
+        """Phase 4B: without room to couple where it stands, the tractor pulls
+        out of the bay alone and couples where the trailer fits."""
+        self.assertEqual({day["engine"] for day in self.day.values()}, {"recorded"})
+        for name in STUCK:
+            with self.subTest(name):
+                day = self.today[name]
+                self.assertEqual(day["engine"], "today")
+                self.assertEqual((len(day["completed"]), day["missed"], day["alerts"]),
+                                 (6, [], []))
+                self.assertIn(case.TASK, day["completed"])
+                self.assertEqual(day["blocked_episodes"], [])
+                self.assertEqual((day["closed"]["closed_reason"], day["closed"]["outcome"]),
+                                 ("next_day", "complete"))
+                self.assertEqual(day["closed"]["unfinished"], [])
+                self.assertEqual((day["headline"]["tasks_done"]["value"],
+                                  day["headline"]["tasks_done"]["of"]), (6, 6))
 
 
 if __name__ == "__main__":

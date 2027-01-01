@@ -127,6 +127,13 @@ METRICS: Tuple[Metric, ...] = (
     _m("motion.distance_to_task_m", _MOTION, "distanceToTaskM", "gauge", "MTR",
        "Distance to the target"),
     _m("motion.seq", _MOTION, "engineSeq", "counter", None, "Engine report number"),
+    _m("motion.intent", _MOTION, "intent", "state", None, "Intent",
+       "What HARVEST means it to do: idle, travel, work, charge, wait or stopped. Absent "
+       "where the source does not say."),
+    _m("motion.wait_reason", _MOTION, "waitReason", "state", None, "Reason for standing still",
+       "Why it stands still on purpose; \"none\" while it does not wait."),
+    _m("motion.wait_until_min", _MOTION, "waitUntilMin", "gauge", "MIN", "End of the wait",
+       "Farm minute at which the wait is due to end; only where HARVEST itself has set one."),
     # -- the engine and the task board -------------------------------------------------
     _m("engine.connected", _ENGINE, "connected", "flag", None, "Simulator connected"),
     _m("engine.steps_per_s", _ENGINE, "stepsPerS", "gauge", None, "Simulation steps per second",

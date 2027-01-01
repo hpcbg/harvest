@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional
 from ..codec import snapshot_from_dict
 from ..fiware import entities as mapper
 from . import manifest
-from .observations import Producer
+from .observations import MAX_BYTES, Producer, wire_bytes
 
 STRING, FLOAT32 = manifest.STRING, manifest.FLOAT32
 #: The task board and the engine's status change slowly.
@@ -57,6 +57,9 @@ class FarmReader:
         self.last_error = ""
         self._slow: Dict[str, Any] = {}
         self._slow_at = float("-inf")
+        self._slow_day: Any = None                          # the farm day they were read in
+        #: Parts left out because they were read under another farm day.
+        self.left_out: Counter = Counter()
         self._cursor: Optional[str] = None
         self._told: Dict[str, float] = {}                   # device -> its last reading's time
         self._closed: set = set()
@@ -90,11 +93,14 @@ class FarmReader:
     def _documents(self) -> List[Outgoing]:
         live = self._live() or {}
         now = self._now()
-        if now - self._slow_at >= SLOW_EVERY_S:
-            self._slow_at = now
+        run = self.snapshot.get("run")
+        day = _day(run)
+        if now - self._slow_at >= SLOW_EVERY_S or day != self._slow_day:
+            # What is remembered of the task board and of the engines is that of
+            # the day it was read in: another day asks again.
+            self._slow_at, self._slow_day = now, day
             self._slow = {"tasks": self._ask("/api/tasks"),
                           "integrations": self._ask("/api/integrations/status")}
-        run = self.snapshot.get("run")
         out = [Outgoing(topic, STRING, text, manifest.RUN) for topic, text in self._runs(live)]
         out.extend(Outgoing(topic, STRING, text, manifest.OBSERVATION) for topic, text in
                    self.producer.observations(self._entities(live, run), run))
@@ -103,17 +109,45 @@ class FarmReader:
         return out
 
     def _entities(self, live: Dict[str, Any], run: Optional[Dict[str, Any]]) -> Iterable[Dict[str, Any]]:
+        """What this cycle has to say about the farm day ``run``, the one the
+        snapshot was read under.  The other documents were read after it, the
+        task board and the engines up to ``SLOW_EVERY_S`` before: a part that
+        names another day, or another simulator session, is left out of this
+        cycle (``mapper.same_farm_day``) and read again for the next.  Every
+        message carries ONE farm day for all its readings, so nothing of
+        another day may be among them."""
         stamp = mapper.iso_from_epoch(self._now())
+        # A reading keeps the time it was made: what is remembered was read then.
+        read_at = mapper.iso_from_epoch(self._slow_at)
         board = self._slow.get("tasks")
         board = board if board and "counts" in board else None
+        if not mapper.read_in(run, board):
+            board = self._leave_out("tasks")
         entities = mapper.snapshot_to_entities(
             snapshot_from_dict(self.snapshot), stamp, run, (board or {}).get("assignments"))
+        if board is None and self._slow.get("tasks"):
+            # Which task a tractor has, only the board says: not known this time
+            # is not "none".
+            for entity in entities:
+                entity.pop("currentTask", None)
         motion = live.get("motion") or {}
+        if motion.get("tractors") and not (
+                mapper.read_in(run, live) and mapper.of_session(run, motion.get("session"))):
+            motion = self._leave_out("motion") or {}
         entities.extend(mapper.motion_entities(motion, run, stamp))
-        entities.extend(mapper.running_engines(self._slow.get("integrations"), motion, run)[0])
+        engines, names = mapper.running_engines(self._slow.get("integrations"), motion, run,
+                                                read_at)
+        if len(engines) < len(names):
+            self._leave_out("engines")
+        entities.extend(engines)
         if board is not None:
-            entities.append(mapper.task_board_entity(board, stamp, board.get("run", run)))
+            entities.append(mapper.task_board_entity(board, read_at, run))
         return entities
+
+    def _leave_out(self, part: str) -> None:
+        self.left_out[part] += 1
+        self._slow_at = float("-inf")           # ask again next time, whatever the hour
+        return None
 
     # -- farm days and events ------------------------------------------------------------
     def _live(self) -> Optional[Dict[str, Any]]:
@@ -157,6 +191,12 @@ class FarmReader:
                 value = grid.get(key)
                 if metric == "grid.tariff":
                     if isinstance(value, str) and value:
+                        # A text is measured like a document: the broker passes
+                        # on whatever it is handed, and one that is too long
+                        # for it is not handed over.
+                        if wire_bytes(value) > MAX_BYTES:
+                            self.producer.oversized += 1
+                            continue
                         out.append(Outgoing(_PLAIN[metric].name, STRING, value, metric))
                 elif _is_number(value):
                     out.append(Outgoing(_PLAIN[metric].name, FLOAT32, float(value), metric))
@@ -173,7 +213,9 @@ class FarmReader:
         return {"stream": self.producer.stream, "period_s": self.period_s,
                 "documents": dict(self.producer.sent), "published": dict(self.published),
                 "too_large": self.producer.oversized, "errors": dict(self.errors),
-                "last_error": self.last_error or None}
+                "last_error": self.last_error or None,
+                # Parts of a cycle that were read under another farm day.
+                "left_out": dict(self.left_out)}
 
 
 _PLAIN = {t.content: t for t in manifest.TOPICS if "." in t.content}
@@ -183,6 +225,11 @@ _GRID_VALUES = (("grid_draw_kw", "grid.draw_kw"), ("pv_kw", "grid.pv_kw"),
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _day(run: Any) -> Any:
+    """What tells one farm day from another: its id and its simulator session."""
+    return (run.get("run_id"), run.get("session_id")) if isinstance(run, dict) else None
 
 
 __all__ = ["FLOAT32", "FarmReader", "Outgoing", "STRING"]

@@ -1,0 +1,369 @@
+{
+ "schema": "harvest-monitoring-live/1",
+ "what": "Live farm days on an isolated test stack (own Compose project, ports and ROS domain; simulated devices only), one per engine, with the monitoring of Phase 4B: what HARVEST said each tractor was meant to do, once a second from GET /api/runs/live, and every alert the history raised for the day.  On the MuJoCo and the Isaac Sim day the return-to-charge policy was switched on after the tasks, one tractor was sent to charge by an operator while both chargers were taken, and one charge was ended by an operator.",
+ "stack": {
+  "profile": "pilot6_grid",
+  "tractors": 3,
+  "chargers": 2,
+  "grid_cap_kw": 10.5,
+  "farm_minutes_per_s": 1.0,
+  "history_over": "DDS (Fast DDS to Orion-LD), HTTP mirror beside it"
+ },
+ "days": {
+  "lightweight": {
+   "started_utc": "2027-01-01T05:03:42Z",
+   "watched_s": 300.0,
+   "samples": 300,
+   "farm_days_seen": 1,
+   "tractor_rows": 900,
+   "rows_without_intent": 0,
+   "rows_by_intent_reason_and_engine_activity": {
+    "idle/none/idle": 667,
+    "travel/none/travelling": 176,
+    "work/none/working": 54,
+    "travel/none/idle": 3
+   },
+   "rows_waiting_in_the_charger_queue": 0,
+   "longest_standstill_while_meant_to_travel_s": 0.0,
+   "alerts_by_rule": {},
+   "stall_alerts": 0,
+   "alerts_that_are_not_information": 0,
+   "wait_until_seen": []
+  },
+  "mujoco": {
+   "started_utc": "2027-01-01T05:10:15Z",
+   "watched_s": 960.0,
+   "samples": 960,
+   "farm_days_seen": 2,
+   "tractor_rows": 2880,
+   "rows_without_intent": 0,
+   "rows_by_intent_reason_and_engine_activity": {
+    "idle/none/idle": 977,
+    "charge/charging/charging": 817,
+    "travel/none/travelling": 505,
+    "charge/charging/idle": 365,
+    "wait/charger_queue/idle": 141,
+    "work/none/working": 57,
+    "travel/none/idle": 8,
+    "charge/charger_power/idle": 7,
+    "charge/charger_power/travelling": 3
+   },
+   "rows_waiting_in_the_charger_queue": 141,
+   "longest_standstill_while_meant_to_travel_s": 0.0,
+   "alerts_by_rule": {
+    "charging.supply_limited": {
+     "severity": "info",
+     "shown_in": "analytics",
+     "alerts": 2
+    }
+   },
+   "stall_alerts": 0,
+   "alerts_that_are_not_information": 0,
+   "wait_until_seen": [
+    {
+     "tractor": "tractor_3",
+     "farm_min": 808.0,
+     "wait_until_min": 813.0,
+     "why": "charger_power"
+    },
+    {
+     "tractor": "tractor_3",
+     "farm_min": 809.0,
+     "wait_until_min": 813.0,
+     "why": "charger_power"
+    },
+    {
+     "tractor": "tractor_2",
+     "farm_min": 846.0,
+     "wait_until_min": 851.0,
+     "why": "charger_power"
+    },
+    {
+     "tractor": "tractor_2",
+     "farm_min": 847.0,
+     "wait_until_min": 851.0,
+     "why": "charger_power"
+    },
+    {
+     "tractor": "tractor_1",
+     "farm_min": 972.0,
+     "wait_until_min": 977.0,
+     "why": "charger_power"
+    }
+   ]
+  },
+  "isaac": {
+   "started_utc": "2027-01-01T05:28:25Z",
+   "watched_s": 840.0,
+   "samples": 840,
+   "farm_days_seen": 1,
+   "tractor_rows": 2520,
+   "rows_without_intent": 0,
+   "rows_by_intent_reason_and_engine_activity": {
+    "idle/none/idle": 1236,
+    "charge/charging/charging": 774,
+    "travel/none/travelling": 261,
+    "wait/charger_queue/idle": 145,
+    "work/none/working": 63,
+    "charge/charging/idle": 19,
+    "travel/none/idle": 18,
+    "charge/charger_power/idle": 4
+   },
+   "rows_waiting_in_the_charger_queue": 145,
+   "longest_standstill_while_meant_to_travel_s": 1.0,
+   "alerts_by_rule": {
+    "charging.supply_limited": {
+     "severity": "info",
+     "shown_in": "analytics",
+     "alerts": 1
+    }
+   },
+   "stall_alerts": 0,
+   "alerts_that_are_not_information": 0,
+   "wait_until_seen": [
+    {
+     "tractor": "tractor_3",
+     "farm_min": 907.0,
+     "wait_until_min": 912.0,
+     "why": "charger_power"
+    },
+    {
+     "tractor": "tractor_2",
+     "farm_min": 930.0,
+     "wait_until_min": 935.0,
+     "why": "charger_power"
+    },
+    {
+     "tractor": "tractor_1",
+     "farm_min": 1065.0,
+     "wait_until_min": 1070.0,
+     "why": "charger_power"
+    }
+   ]
+  }
+ },
+ "recorded_days_as_the_baselines_see_them": {
+  "what": "The baseline extractors run, read only, over the history of this stack: the statistical rules stay silent until five comparable completed days exist.",
+  "days": [
+   {
+    "run": "0d554909",
+    "engine": "isaac",
+    "state": "closed",
+    "minutes": 15.9,
+    "coverage_pct": 99.9,
+    "alerts": [],
+    "travel_pace_farm_min_per_100_m": [
+     27.012,
+     27.234,
+     24.127,
+     31.07,
+     45.424,
+     44.267
+    ],
+    "device_days_with_delay_readings": 6
+   },
+   {
+    "run": "3a4d7888",
+    "engine": "isaac",
+    "state": "closed",
+    "minutes": 12.9,
+    "coverage_pct": 99.8,
+    "alerts": [],
+    "travel_pace_farm_min_per_100_m": [
+     92.701,
+     54.186,
+     79.223,
+     48.193,
+     103.371,
+     56.32
+    ],
+    "device_days_with_delay_readings": 6
+   },
+   {
+    "run": "6d126d17",
+    "engine": "isaac",
+    "state": "closed",
+    "minutes": 15.9,
+    "coverage_pct": 99.8,
+    "alerts": [],
+    "travel_pace_farm_min_per_100_m": [
+     68.586,
+     76.505,
+     60.808,
+     81.403,
+     117.412,
+     118.647
+    ],
+    "device_days_with_delay_readings": 6
+   },
+   {
+    "run": "6d89e619",
+    "engine": "isaac",
+    "state": "closed",
+    "minutes": 4.9,
+    "coverage_pct": 99.9,
+    "alerts": [],
+    "travel_pace_farm_min_per_100_m": [
+     102.201,
+     84.871,
+     81.846,
+     69.93,
+     120.862,
+     92.63
+    ],
+    "device_days_with_delay_readings": 6
+   },
+   {
+    "run": "5a398cea",
+    "engine": "lightweight",
+    "state": "closed",
+    "minutes": 5.1,
+    "coverage_pct": 99.8,
+    "alerts": [],
+    "travel_pace_farm_min_per_100_m": [
+     25.175,
+     25.253,
+     25.719,
+     25.349,
+     46.047,
+     45.799
+    ],
+    "device_days_with_delay_readings": 6
+   },
+   {
+    "run": "dae0d08c",
+    "engine": "mujoco",
+    "state": "closed",
+    "minutes": 16.0,
+    "coverage_pct": 100.0,
+    "alerts": [
+     "charging.supply_limited"
+    ],
+    "travel_pace_farm_min_per_100_m": [
+     49.316,
+     59.272,
+     48.259,
+     67.177,
+     68.787,
+     64.93
+    ],
+    "device_days_with_delay_readings": 6
+   },
+   {
+    "run": "2a4b3a29",
+    "engine": "mujoco",
+    "state": "closed",
+    "minutes": 0.2,
+    "coverage_pct": 89.4,
+    "alerts": [],
+    "travel_pace_farm_min_per_100_m": [],
+    "device_days_with_delay_readings": 0
+   },
+   {
+    "run": "cdd1208d",
+    "engine": "isaac",
+    "state": "closed",
+    "minutes": 14.1,
+    "coverage_pct": 99.9,
+    "alerts": [
+     "charging.supply_limited"
+    ],
+    "travel_pace_farm_min_per_100_m": [
+     29.269,
+     32.17,
+     25.282,
+     35.616,
+     53.419,
+     46.761
+    ],
+    "device_days_with_delay_readings": 6
+   }
+  ],
+  "baselines": {
+   "isaac:travel_pace:fleet": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 24 from 4.",
+    "episodes": 24,
+    "runs": 4,
+    "excluded": {}
+   },
+   "isaac:reading_delay:devices": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 24 from 4.",
+    "episodes": 24,
+    "runs": 4,
+    "excluded": {}
+   },
+   "isaac:reading_delay:engine": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 12 from 4.",
+    "episodes": 12,
+    "runs": 4,
+    "excluded": {}
+   },
+   "isaac:charger_power:charger_1|full": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 0 from 0.",
+    "episodes": 0,
+    "runs": 0,
+    "excluded": {}
+   },
+   "mujoco:travel_pace:fleet": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 6 from 1.",
+    "episodes": 6,
+    "runs": 1,
+    "excluded": {}
+   },
+   "mujoco:reading_delay:devices": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 6 from 1.",
+    "episodes": 6,
+    "runs": 1,
+    "excluded": {}
+   },
+   "mujoco:reading_delay:engine": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 3 from 1.",
+    "episodes": 3,
+    "runs": 1,
+    "excluded": {}
+   },
+   "mujoco:charger_power:charger_1|full": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 0 from 0.",
+    "episodes": 0,
+    "runs": 0,
+    "excluded": {}
+   },
+   "lightweight:travel_pace:fleet": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 0 from 0.",
+    "episodes": 0,
+    "runs": 0,
+    "excluded": {}
+   },
+   "lightweight:reading_delay:devices": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 0 from 0.",
+    "episodes": 0,
+    "runs": 0,
+    "excluded": {}
+   },
+   "lightweight:reading_delay:engine": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 0 from 0.",
+    "episodes": 0,
+    "runs": 0,
+    "excluded": {}
+   },
+   "lightweight:charger_power:charger_1|full": {
+    "usable": false,
+    "reason": "A baseline needs 20 comparable episodes from 5 completed farm days; there are 0 from 0.",
+    "episodes": 0,
+    "runs": 0,
+    "excluded": {}
+   }
+  }
+ }
+}

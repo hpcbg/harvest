@@ -48,8 +48,12 @@ export function createDiagnostics(places, host) {
   function ddsText(dds) {
     const topics = (dds && dds.topics) || [], sum = name => topics.reduce((n, t) => n + (t[name] || 0), 0);
     if (!topics.length) return 'none. Without ROS 2 the HTTP mirror fills the history.';
-    return `${num(sum('received'), 0)} received on ${topics.length} topics, last ${ageText((now() - dds.received_ms) / 1000)}. ${num(sum('missing'), 0)} missing${sum('withheld') ? `, ${num(sum('withheld'), 0)} held back as too large` : ''}${sum('duplicates') ? `, ${num(sum('duplicates'), 0)} delivered again and counted once` : ''}.`;
+    /* Documents and plain values have a subscription each; one that fails alone is named. */
+    const readBack = Object.entries(dds.forms || {}).filter(([, form]) => form && form.mode === 'polling').map(([name]) => name === 'documents' ? 'the documents' : 'the plain values');
+    return `${num(sum('received'), 0)} received on ${topics.length} topics, last ${ageText((now() - dds.received_ms) / 1000)}. ${num(sum('missing'), 0)} missing${sum('withheld') ? `, ${num(sum('withheld'), 0)} held back as too large` : ''}${sum('duplicates') ? `, ${num(sum('duplicates'), 0)} delivered again and counted once` : ''}.${readBack.length ? ` The broker does not notify the history of ${readBack.join(' and ')}: they are read back every second, and what came in between two readings counts as missing.` : ''}`;
   }
+  /* Its subscriptions keep going to another address: more than one move, and not long ago. */
+  const contested = sub => (sub.taken || 0) > (sub.count || 1) && known(sub.taken_ms) && now() - sub.taken_ms < 120000;
   function renderNow() {
     if (!D.health) {
       ui.nowNote.textContent = '';
@@ -63,7 +67,7 @@ export function createDiagnostics(places, host) {
       ['History service', pill(c.running ? 'running' : 'silent', c.running ? 'healthy' : 'failed'), c.running ? (known(c.last_write_ms) ? `last write ${ageText((now() - c.last_write_ms) / 1000)}` : 'nothing written since it started') : `last heard ${ageText(c.age_s)}. Nothing new is being recorded; what was stored before stays readable.`],
       ['Context broker', pill(broker.reachable ? 'reachable' : 'silent', broker.reachable ? 'healthy' : 'failed'), broker.reachable ? `${c.mode === 'notifications' ? 'notifies the history of every update' : 'is asked at intervals'}${known((c.lag_ms || {}).median) ? `, delay ${num(c.lag_ms.median, 0)} ms` : ''}`
         : known(broker.since_ms) ? `has not answered since ${utcText(broker.since_ms)} UTC. The stored history is complete up to then, and the farm itself is not affected.` : 'has not answered yet'],
-      ['Subscriptions', pill(sub.state || 'none', sub.state === 'active' ? 'healthy' : 'unknown'), sub.resumed ? `resumed ${plural(sub.resumed, 'time')}` : `${sub.count || 1} of Orion-LD, checked regularly`],
+      ['Subscriptions', contested(sub) ? pill('contested', 'failed') : pill(sub.state || 'none', sub.state === 'active' ? 'healthy' : 'unknown'), contested(sub) ? `taken back ${plural(sub.taken, 'time')} from another receiver (${sub.other_endpoint}), last ${ageText((now() - sub.taken_ms) / 1000)}. Two histories use one broker and interrupt each other: give each its own broker, or stop one.` : sub.resumed ? `resumed ${plural(sub.resumed, 'time')}` : `${sub.count || 1} of Orion-LD, checked regularly`],
       ['Messages over DDS', null, ddsText(c.dds)],
       ['Dropped or rejected', null, `${plural(dropped, 'batch', 'batches')}, ${plural(refused, 'reading')}${lost ? `, ${plural(lost, 'task event')} never arrived` : ''}`],
       ['Rules', broken.length ? pill('failed', 'failed') : null, `${rule.catalog ? rule.catalog.filter(r => r.enabled).length : 0} active${(rule.problems || []).length ? `, ${plural(rule.problems.length, 'setting')} ignored` : ''}${broken.length ? `. ${broken.map(f => `"${f.title}"`).join(', ')} stopped with an error and watch${broken.length > 1 ? '' : 'es'} nothing. The history service's log has the details.` : ''}`],

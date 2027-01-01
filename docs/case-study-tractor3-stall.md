@@ -6,6 +6,11 @@ itself: the farm day could not end. This document keeps the case so that anybody
 
 No real tractor, charger or implement was involved.
 
+**Since Phase 4B the cause is removed.** A tractor that has no room to couple its trailer where
+it stands now pulls out alone and couples where the trailer fits, so the same days are finished
+([section 10](#10-after-phase-4b)). The case is kept as it was recorded, and the program below
+still plays it: on the engine as it was on that day, and then on the engine as it is now.
+
 **In short**
 
 | | |
@@ -212,7 +217,9 @@ curl -X POST http://localhost:8765/api/fleet/command -H 'Content-Type: applicati
 ```
 
 Click *Run another farm day*. At 09:00 the tractor is given `task_003` and stops; the alert appears in
-Analytics about 46 s later.
+Analytics about 46 s later. **This holds for HARVEST as it was on 2026-12-31.** Since Phase 4B the
+tractor pulls out and the day goes on, so the live dashboard no longer shows the stall; the program
+above still does, on the engine as it was.
 
 **Evidence:** [`evidence/tractor3-stall.json`](evidence/tractor3-stall.json) holds the recorded
 readings, events and alert, the six repeats, the live closing at midnight, and the results of every
@@ -233,6 +240,9 @@ Any one of these would have prevented the recorded stall: drive to free ground b
 trailer tasks only to tractors that are not at a charger; reset the devices first. Only the first two
 remove the cause.
 
+Since then (Phase 4B), the first of the three was changed, and with it the cause is gone: see
+[section 10](#10-after-phase-4b). The other two are as they were.
+
 ## 9. Limits of this study
 
 - One kind of stall, in a simulation. It says nothing about how often real tractors stop, or why.
@@ -240,3 +250,31 @@ remove the cause.
   odometer, and perhaps nothing else.
 - The detection times hold for readings every 1 or 2 s. A slower source adds its own period.
 - Six live repeats show that the time is stable. They are too few for a statement about rare delays.
+
+## 10. After Phase 4B
+
+The stall was a property of every engine of that day: a tractor with no room to couple its trailer
+where it stood, stood. Now it pulls out along its route, alone, and couples where the trailer fits
+with 0.3 m to spare; it gives up only after 25 m (`COUPLE_REACH_M` in
+[`farm/trailer.py`](../harvest_integrations/farm/trailer.py)). In MuJoCo, where a bay is left
+backwards, the trailer is coupled at the bay's gate
+([charging bays in MuJoCo](live-farm-simulation.md#charging-bays-in-mujoco)).
+
+The recorded day is therefore played twice:
+
+| | Engine as recorded (no pulling out) | Engine as it is now |
+| --- | --- | --- |
+| The recorded day, and the four other days in which the tractor stood | 5 of 6 tasks, closed at midnight as `work_unfinished` | 6 of 6 tasks, closed as `next_day` (complete) |
+| Lasting stops | one, to the end of the day | none |
+| Alerts | one, 45 to 47 s after it stood | none |
+
+"As recorded" is one number: how far a tractor may pull out to couple, which was none. Everything
+else in the replay is today's code, so the monitoring is still checked against a real stall: one
+alert, with the measured reason, inside the same 45 to 49 s. The results of both engines are in
+[`evidence/tractor3-stall-after-4b.json`](evidence/tractor3-stall-after-4b.json); the evidence of
+the recorded day itself, [`evidence/tractor3-stall.json`](evidence/tractor3-stall.json), is
+unchanged.
+
+What this does not show: that no tractor can stand for another reason. Two tractors that meet can
+still block each other, and a tractor whose battery is empty stops where it is
+([return to charge](live-farm-simulation.md#return-to-charge) prevents the second, while it is on).

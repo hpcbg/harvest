@@ -24,6 +24,7 @@ The decision layer only ever calls three methods, so the control logic validated
 | Command | Effect |
 |---|---|
 | `Command.request_charge(tractor_id)` | Dock a tractor and start drawing power |
+| `Command.request_charge(tractor_id, charger_id)` | The same at a named charger (`"value": "charger_2"` on the wire). A charger that is taken is waited for; it is not exchanged for another one |
 | `Command.release_charge(tractor_id)` | Stop charging / undock |
 | `Command.set_charger_level(charger_id, level)` | `OFF` / `HALF` (~50 % rated) / `FULL` |
 | `Command.assign_task(tractor_id, task_id)` | Begin a new farm task |
@@ -186,6 +187,43 @@ starts no background fleet):
 The same JSON schema (`harvest_integrations/codec.py`) is used on the FIWARE
 command entity and the ROS topics, so the three transports cannot drift apart.
 
+### Return to charge
+
+The policy that sends simulated tractors back to a charger
+([what it does](live-farm-simulation.md#return-to-charge)) is read and steered here.
+It is shipped switched off.
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/charging` | `harvest-charging/1.0`: `enabled`, `active` and `inactive_reason`, the `settings` in use, every tractor (`state`, `mode`, `need`, `charger`, `reason`, `return_at_pct`, `queue_position`), every charger (`occupied_by`, `kept_for`, `being_left_by`), the `queue`, the last 60 `events` and the tasks that wait to be continued |
+| `POST /api/charging` | `{"enabled": true}` switches it. `{"settings": {"reserve_pct": 12}}` changes settings while the farm runs: all of them or, if one value is wrong, none. `{"tractor": "tractor_2", "action": "charge", "charger": "charger_1"}` is for one tractor; actions are `charge`, `release`, `manual` and `auto` |
+| `GET /api/tasks`, `GET /api/tasks/goals` | carry it too: the first as the Live Farm page shows it (`charging`), the second as the places the engine is to drive to |
+
+```bash
+curl -s http://localhost:8765/api/charging | python3 -m json.tool | head -30
+curl -s -X POST http://localhost:8765/api/charging -H 'Content-Type: application/json' \
+     -d '{"enabled": true}'
+curl -s -X POST http://localhost:8765/api/charging -H 'Content-Type: application/json' \
+     -d '{"tractor": "tractor_3", "action": "manual"}'
+```
+
+A request is answered `200` with `accepted: true` and the new document, or `400` with
+`accepted: false` and the `reason` in words. Nothing moves at once: the policy acts at its next
+look at the farm, once a second. Nothing is written to a file, so a restart begins with the
+configuration (`integrations.charging_policy`) or `HARVEST_AUTO_CHARGE` again.
+
+**Who may ask.** Like `/api/fleet/command`, `POST /api/charging` asks for no sign-in: who reaches
+the port is decided by where the launcher published it (this computer only, in the default
+mode). A browser that says the request comes from another site is refused (`403`), and a
+cross-origin preflight is given no permission. The Live Farm page itself sends
+`POST /api/simulator/charging`, which needs an operator like every other action on that page.
+
+**It stays in the simulation.** With real field devices as the fleet the policy reports
+`active: false` and commands nothing, unless `allow_field_devices: true` is configured. What it
+decides reaches the devices as ordinary `request_charge` and `release_charge` commands, so the
+command ledger, FIWARE and ROS 2 see them like anybody else's. Each decision is also an event of
+the run (`charging.<name>`, [analytics.md](analytics.md)).
+
 ### Device / protocol abstraction (Modbus, OPC-UA)
 
 `harvest_integrations/devices` adapts TEMPO's `CellIO` pattern: the single
@@ -213,6 +251,10 @@ Modbus holding registers, tractor BMS as OPC-UA nodes — so a charge request
 written over OPC-UA becomes charger power on the Modbus side within a tick.
 The simulated tractor takes the request back itself when it is full and is given a
 task ([batteries](live-farm-simulation.md#tractor-batteries)).
+A charge at a named charger is one more writable node of the tractor, `Charge_Target`
+(the charger's number, 0 for "the first free one"), written before `Charge_Request`. It
+is optional: a device server without it is not asked, and takes the first free charger as
+before.
 Register/node maps are documented in
 `harvest_integrations/simulators/modbus_server.py` and `opcua_server.py`.
 
@@ -232,7 +274,7 @@ entities (SAREF-aligned, documented in `harvest_integrations/fiware/entities.py`
 | `urn:ngsi-ld:EnergyConsumer:<id>` | name, shed state, power |
 | `urn:ngsi-ld:FarmEnergySystem:main` | grid draw/cap, PV, tariff, price |
 | `urn:ngsi-ld:FarmCommand:main` | **inbound**: `command` attr; `lastNonce`/`lastResult` write-back |
-| `urn:ngsi-ld:TractorMotion:<id>` | speed, odometer, activity, whether it is blocked and why, as the running engine reported it |
+| `urn:ngsi-ld:TractorMotion:<id>` | speed, odometer, activity, whether it is blocked and why, as the running engine reported it; and what HARVEST means it to do and why it stands still (`intent`, `waitReason`, `waitUntilMin`, see [analytics.md](analytics.md#waiting-or-stalled)) |
 | `urn:ngsi-ld:FarmTaskBoard:main` | the day's tasks by state, who works on what |
 | `urn:ngsi-ld:FarmRun:<run id>`, `FarmEvent:<event id>`, `FarmEventStream:<id>` | the farm day the data belong to, and its task events, each once and numbered |
 | `urn:ngsi-ld:IntegrationHealth:<name>` | whether an integration is wanted, and whether it works |
@@ -257,6 +299,37 @@ that survives broker-cannot-reach-daemon topologies), forwards it to
 `POST /api/fleet/command`, and writes the acks back into `lastResult`.
 Each nonce is executed once, however often and on whichever way it arrives, so
 give every command a new one.  The broker never touches HARVEST state directly.
+
+**One command, one effect.**  A broker, a bridge or a client that tries again
+can deliver a command twice, and "start charging" twice may also be meant
+twice.  So the sender names it:
+
+```bash
+curl -X POST http://localhost:8765/api/fleet/command -H 'Content-Type: application/json' \
+  -d '{"command_id": "shed-2026-06-01-a", "commands": [{"type": "shed_load", "target_id": "workshop_tools"}]}'
+curl "http://localhost:8765/api/fleet/command?command_id=shed-2026-06-01-a"   # what became of it
+```
+
+| Answer | `state` | Meaning |
+| --- | --- | --- |
+| 200 | `done` | carried out now, or before (`"duplicate": true`, with the first answer) |
+| 400 | `rejected` | not a command, or not a name (1 to 128 characters of `A-Z a-z 0-9 _ . : -`). Nothing was done |
+| 409 | `conflict` | the name was used for another command. Nothing was done |
+| 409 | `failed`, `indeterminate` | a repetition of a command whose first delivery ended with an error, or during which HARVEST stopped. What it did is not known, and it is **not tried again** under this name |
+| 500 | `failed` | the fleet raised an error just now |
+| 503 | `executing`, `unavailable` | still being carried out, or the record cannot be written. Nothing was done by this request; send it again under the same name |
+
+HARVEST writes the name down before it touches the fleet.  The record is kept
+in `commands.sqlite3` under `HARVEST_STATE_DIR` (set in the containers) and
+survives a restart: the newest 5,000 names, for 30 days.  Without that folder it
+lives as long as the process, and `GET /api/fleet/command` says which
+(`durable`).  A command without `command_id` is carried out as often as it is
+sent, as before.
+
+A `FarmCommand` is named by its nonce (`fiware:<nonce>`).  One **without a
+nonce is refused**, and `lastResult` says why.  If HARVEST does not answer, the
+daemon offers the command again under the same name for 60 s and then stops;
+the acknowledgement to the broker is repeated on its own, without the fleet.
 
 ### ROS 2 topics
 

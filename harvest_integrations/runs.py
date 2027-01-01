@@ -82,6 +82,8 @@ _KIND_BY_STATE = {
 EVENT_KINDS = tuple(sorted(set(_KIND_BY_STATE.values()) | {
     "task.reassigned", "run.started", "run.updated", "run.held", "run.resumed",
     "run.work_completed", "run.closed"}))
+#: Besides those, a run holds what was noted in it (:meth:`RunRecorder.note`):
+#: ``charging.<name>`` for what the charging policy did (charging.EVENTS).
 
 
 class EventOutbox:
@@ -291,7 +293,13 @@ def run_config(cfg: Dict[str, Any], tasks: Iterable[Any] = (),
     cost it nothing.  The device says itself which model it keeps and with which
     parameters: it reads its configuration at every start of an engine, HARVEST
     only when it starts.  A run from before that has no ``energy_model`` at all.
+
+    ``energy_calibration`` is there only when a calibration of the consumption
+    model has a say (energy_calibration.py): it changes a number, or it was
+    written down and refused.  The numbers themselves are in ``energy_model``;
+    this says where they come from and what was claimed for them.
     """
+    from harvest_integrations.energy_calibration import Calibration, REFUSED   # noqa: PLC0415
     tasks = list(tasks)
     model = (cfg.get("tractors") or {}).get("model") or {}
     fleet = [t for t in (cfg.get("tractors") or {}).get("fleet") or [] if t.get("enabled", True)]
@@ -306,7 +314,15 @@ def run_config(cfg: Dict[str, Any], tasks: Iterable[Any] = (),
                       "intervals": [[str(i.get("start")), str(i.get("end"))]
                                     for i in row.get("intervals") or []]}
                for name, row in ((cfg.get("tariffs") or {}).get("energy_periods") or {}).items()}
+    calibration = Calibration.from_model(model)
+    named = {}
+    if calibration.changes or calibration.state == REFUSED:
+        document = calibration.document()
+        named = {"energy_calibration": {key: document[key] for key in (
+            "state", "pto_load_factor", "driving_kwh_per_km", "idle_kwh_per_h", "source",
+            "validation", "fitted_on", "problems")}}
     return {
+        **named,
         "tractors": [str(t["id"]) for t in fleet],
         "battery_capacity_kwh": _number(model.get("battery_capacity_kwh")),
         "battery_voltage_v": _number(model.get("battery_voltage_v")),
@@ -321,6 +337,10 @@ def run_config(cfg: Dict[str, Any], tasks: Iterable[Any] = (),
         "grid_cap_kw": _number((cfg.get("grid") or {}).get("max_power_kw")),
         "off_grid": bool(settings.get("off_grid", False)),
         "pv_peak_kw": _number((cfg.get("pv") or {}).get("farm_fixed_peak_kw")),
+        # The plan's hourly shape of the PV output (hour -> share of the peak),
+        # hours without any left out.  What "expected" means in the history.
+        "pv_profile": {str(int(hour)): float(share) for hour, share in sorted(
+            ((cfg.get("pv") or {}).get("profile") or {}).items()) if _number(share)},
         "storage_kwh": _number((cfg.get("storage") or {}).get("capacity_kwh")),
         "tariffs": tariffs,
         "tasks_total": len(task_rows),
@@ -596,6 +616,21 @@ class RunRecorder:
             self.outbox.append(kind, run_id=run_id, ts=now, farm_min=farm_min, subject=task_id,
                                tractor_id=tractor, data=data)
 
+    def note(self, kind: str, *, tractor_id: Optional[str] = None,
+             subject: Optional[str] = None, clock_min: Optional[float] = None,
+             data: Optional[Dict[str, Any]] = None) -> None:
+        """Something that happened in the open run and is no change of a task: a
+        tractor that was sent back to charge.  Nothing while no run is open."""
+        with self._lock:
+            if self._run is None:
+                return
+            farm_min = self._run.get("farm_min")
+            if clock_min is not None:
+                farm_min = self.farm_minute(clock_min)     # on this run's own axis
+            self.outbox.append(kind, run_id=self._run["run_id"], ts=self._now(),
+                               farm_min=farm_min, subject=subject, tractor_id=tractor_id,
+                               data=data)
+
     def _on_axis(self, row: Dict[str, Any], name: str) -> Optional[float]:
         """A time of the scheduler's day, on the clock of this run."""
         value = row.get(name)
@@ -666,13 +701,15 @@ class RunRecorder:
             return dict(self._run) if self._run is not None else None
 
     def identity(self) -> Optional[Dict[str, Any]]:
-        """The short form attached to every snapshot: which run, and whether
-        the day is really running."""
+        """The short form attached to every snapshot: which run, in which
+        simulator session, and whether the day is really running.  Whoever reads
+        several documents joins them by this (fiware/entities.same_farm_day)."""
         with self._lock:
             if self._run is None:
                 return None
             return {"run_id": self._run["run_id"], "state": self._run["state"],
-                    "farm_min": self._run["farm_min"]}
+                    "farm_min": self._run["farm_min"],
+                    "session_id": self._run.get("session_id")}
 
     def farm_minute(self, clock_min: Any) -> Optional[float]:
         """A clock reading on the open run's own axis (changes nothing)."""

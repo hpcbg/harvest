@@ -1,5 +1,5 @@
 """
-HARVEST <-> simulator wire contract (schema ``harvest-sim/1.2``).
+HARVEST <-> simulator wire contract (schema ``harvest-sim/1.3``).
 
 One pure-stdlib module imported by *both* ends of the simulation channel --
 the ROS 2 Isaac bridge (container), the GPU-free stub simulator (container)
@@ -49,6 +49,7 @@ weigh and no queue to sort, because the simulator does not schedule -- see
 Telemetry (simulator -> bridge), published periodically::
 
     {"schema": "harvest-sim/1.1", "kind": "telemetry", "ts": ...,
+     "launch_id": str|null, "session_id": str, "seq": int,       # 1.3, see below
      "simulator": {"kind": "isaac"|"stub", "state": "starting"|"running"|"error",
                    "version": str, "started_ts": float, "detail": str},
      "scene_fingerprint": str,       # acknowledges the applied scene
@@ -80,6 +81,16 @@ to the tractor (``farm/trailer.py`` ``telemetry``)::
 It is computed ONCE per simulation step by the engine and carried unchanged
 to every viewer; no viewer derives, eases or delays a trailer pose of its own.
 
+``launch_id``, ``session_id`` and ``seq`` (1.3, :class:`Speaker`) say WHO is
+speaking and in which order.  ``launch_id`` is the id HARVEST's controller gave
+the launch it started (``HARVEST_LAUNCH_ID``), null for a simulator somebody
+started by hand; ``session_id`` is new with every simulator process; ``seq``
+rises by one with every telemetry message of that process.  The bridge hands
+all three on with the tractors' progress, and HARVEST refuses a message of an
+earlier launch or process, and one that is older than one it already took
+(``harvest_integrations/simstate.py``): a frame that was held up somewhere
+must not move a task that a newer simulator is working on.
+
 Both simulators fill the fields above.  The Isaac backend adds measured
 physical detail the stand-in has no notion of -- ``speed_mps``,
 ``distance_to_charger_m``, ``destination``, ``driveable`` -- and its
@@ -99,10 +110,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
+import uuid
 from typing import Any, Dict, List, Optional
 
-SCHEMA_VERSION = "harvest-sim/1.2"
+from ... import sensor_streams          # standard library only, like this module
+
+SCHEMA_VERSION = "harvest-sim/1.3"
+#: Where a simulator that HARVEST launched finds the id of its launch.
+LAUNCH_ID_ENV = "HARVEST_LAUNCH_ID"
 
 # Topic names.  harvest_ros.topics defines the same strings for the bridge
 # side; tests/test_isaac_contract.py asserts they stay identical.  Neither
@@ -146,7 +163,13 @@ ACTIVITIES = ("idle", "travelling", "working", "charging")
 
 def activity(*, task_id: Optional[str], at_task: bool, charging: bool,
              moving: bool) -> str:
-    """One word for what a tractor is busy with.  See ACTIVITIES."""
+    """One word for what a tractor is busy with.  See ACTIVITIES.
+
+    It names the ERRAND, not the motion: a tractor with a task that stands
+    still away from it is "travelling" here.  It may be waiting, or it may be
+    stuck, and an engine cannot know which -- HARVEST says it beside the motion
+    (harvest_integrations/intent.py: intent and wait reason), and whoever needs
+    to know whether the tractor moves reads its speed."""
     if charging:
         return "charging"
     if task_id:
@@ -285,6 +308,18 @@ def goals_from_snapshot(scene: Dict[str, Any],
     and it left a full tractor parked on a pad while HARVEST believed it was on
     its way to a task.
 
+    THE CHARGING POLICY (charging.py) adds three goals of its own, and only
+    while it is switched on.  They are in ``task_goals["charging"]``, per
+    tractor: ``returning`` (drive to the charger that is kept for it -- the charge
+    itself is asked for only when it stands there), ``queued`` (wait at its
+    waiting place) and ``leaving`` (make room at a charger: drive to its waiting
+    place).  All three are sent as activity ``charging``, the kind every engine
+    already drives to a place without a task for; ``charging`` itself stays false
+    until the devices deliver power, and ``purpose`` says which of the three it
+    is.  A task HARVEST's scheduler has assigned comes before ``returning`` and
+    ``queued`` (the policy takes the task away first when it means it); leaving
+    a bay comes before staying on a charger the tractor was just released from.
+
     ``task_goals`` is the document from ``GET /api/tasks/goals``.  Absent (no
     task service), behaviour is exactly as before: the task layer is additive.
     """
@@ -308,6 +343,8 @@ def goals_from_snapshot(scene: Dict[str, Any],
     tractor_task = {str(k): str(v) for k, v in
                     ((task_goals or {}).get("assignments") or {}).items()}
     default_radius = float((task_goals or {}).get("work_radius_m", 6.0))
+    # tractor id -> what the charging policy wants of it (see above).
+    policy = (task_goals or {}).get("charging") or {}
 
     goals: Dict[str, Any] = {}
     for t in snapshot.get("tractors", []):
@@ -321,15 +358,35 @@ def goals_from_snapshot(scene: Dict[str, Any],
         # charger winning on occupancy alone, a full tractor sat on the pad while
         # HARVEST believed it was driving to task_002.
         charging_now = bool(t.get("charging"))
+        wanted = policy.get(tid) if isinstance(policy.get(tid), dict) else None
+        if wanted is not None and not (isinstance(wanted.get("target"), (list, tuple))
+                                       and len(wanted["target"]) >= 2):
+            wanted = None
+        purpose = None
+        docked_charger = assigned.get(tid)
         if (t.get("energy_use") or {}).get("exhausted"):
-            charger_id, task = None, None
-        if charger_id and charger_id in charger_pose and (
+            charger_id, task, wanted = None, None, None
+        if wanted is not None and wanted.get("state") == "leaving" and not task:
+            # Released from its charger a moment ago: the devices may still show
+            # it there, and it must not be held on the pad it is told to leave.
+            target = [float(wanted["target"][0]), float(wanted["target"][1])]
+            activity_kind, task_id, purpose = "charging", None, "leaving"
+            docked_charger = None
+        elif charger_id and charger_id in charger_pose and (
                 charging_now or not task):
             target = charger_pose[charger_id]
             activity_kind, task_id, task = "charging", None, None
         elif task and task.get("location"):
             target = [float(task["location"][0]), float(task["location"][1])]
             activity_kind = "task"
+        elif wanted is not None and wanted.get("state") in ("returning", "queued"):
+            target = [float(wanted["target"][0]), float(wanted["target"][1])]
+            activity_kind, task_id, task = "charging", None, None
+            purpose = str(wanted["state"])
+            # The charger that is kept for it: the engines call it docked there,
+            # and MuJoCo drives into its bay along the bay's axis.
+            docked_charger = (str(wanted["charger"])
+                              if wanted.get("charger") in charger_pose else None)
         else:
             task_id, task, activity_kind = None, None, "idle"
             if t.get("position"):
@@ -339,7 +396,9 @@ def goals_from_snapshot(scene: Dict[str, Any],
         goals[tid] = {
             "target": [float(target[0]), float(target[1])],
             "charging": charging_now,
-            "docked_charger": assigned.get(tid),
+            "docked_charger": docked_charger,
+            # Only from the charging policy: returning | queued | leaving.
+            **({"purpose": purpose} if purpose else {}),
             "soc_pct": float(t.get("soc_pct", 0.0)),
             "activity": activity_kind,
             "task_id": task_id,
@@ -372,14 +431,103 @@ def command_message(scene: Dict[str, Any], derived: Dict[str, Any],
     }
 
 
+class Speaker:
+    """Who sends the telemetry: one simulator process, numbering its messages.
+
+    ``session_id``: the process's own id (the one its camera preview goes by,
+    where it has one), so that two processes of one launch are told apart too.
+    """
+
+    def __init__(self, session_id: Optional[str] = None, launch_id: Optional[str] = None):
+        self.launch_id = (launch_id if launch_id is not None
+                          else os.environ.get(LAUNCH_ID_ENV, "")) or None
+        self.session_id = str(session_id or uuid.uuid4().hex)
+        self.seq = 0
+
+    def next(self) -> Dict[str, Any]:
+        self.seq += 1
+        return {"launch_id": self.launch_id, "session_id": self.session_id, "seq": self.seq}
+
+
 def telemetry_message(simulator: Dict[str, Any], entities: Dict[str, Any],
-                      fingerprint: str, stats: Dict[str, Any]) -> Dict[str, Any]:
+                      fingerprint: str, stats: Dict[str, Any],
+                      speaker: Optional[Speaker] = None) -> Dict[str, Any]:
     return {
         "schema": SCHEMA_VERSION,
         "kind": "telemetry",
         "ts": time.time(),
+        **(speaker.next() if speaker is not None else {}),
         "simulator": simulator,
         "scene_fingerprint": fingerprint,
         "entities": entities,
         "stats": stats,
     }
+
+
+def progress_report(telemetry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The body of ``POST /api/tasks/progress`` for one telemetry message, or
+    None when no tractor is in it.
+
+    Only the physical fields are handed on, and only for tractors: the
+    simulator has no standing to say anything about a task beyond what its
+    bodies did, and HARVEST ignores a report about a task it did not assign.
+    With them goes who measured it and in which order (:func:`reporter_of`),
+    and what the simulator says about its camera topics on ROS 2
+    (``sensors.ros_cameras``: states and counts, never a picture).
+    """
+    tractors: Dict[str, Any] = {}
+    routes: Dict[str, Any] = {}
+    for entity_id, row in (telemetry.get("entities") or {}).items():
+        if not isinstance(row, dict) or row.get("kind") != "tractor":
+            continue
+        if isinstance(row.get("route"), dict):
+            routes[entity_id] = row["route"]
+        tractors[entity_id] = {
+            "pose": row.get("pose"),
+            # Measured motion, for the browser views (never a goal echoed).
+            "heading_deg": row.get("heading_deg"),
+            "speed_mps": row.get("speed_mps"),
+            "moving": row.get("moving"),
+            "docked": row.get("docked"),
+            "charging": row.get("charging"),
+            "physical_state": row.get("physical_state"),
+            "task_id": row.get("task_id"),
+            "at_task": bool(row.get("at_task")),
+            "transit_progress_pct": row.get("transit_progress_pct", 0.0),
+            "task_progress_pct": row.get("task_progress_pct", 0.0),
+            "task_complete": bool(row.get("task_complete")),
+            "distance_to_task_m": row.get("distance_to_target_m"),
+            "activity": row.get("activity"),
+            # harvest-sim/1.2 (additive): passed through as measured.
+            "blocked": bool(row.get("blocked")),
+            "blocked_reason": row.get("blocked_reason"),
+            "yaw_rate_dps": row.get("yaw_rate_dps"),
+            "implement": row.get("implement"),
+            "state_ts": row.get("state_ts"),
+            "trailer": row.get("trailer"),
+        }
+    if not tractors:
+        return None
+    simulator = telemetry.get("simulator") or {}
+    report: Dict[str, Any] = {"kind": simulator.get("kind") or "unknown", "tractors": tractors,
+                              "routes": routes, **reporter_of(telemetry)}
+    if isinstance(telemetry.get("ts"), (int, float)):
+        report["ts"] = telemetry["ts"]           # when the simulator measured it
+    cameras = sensor_streams.from_isaac(simulator.get("ros_cameras"))
+    if cameras is not None:                      # a simulator from before says nothing
+        report["sensors"] = {sensor_streams.KEY: cameras}
+    return report
+
+
+def reporter_of(telemetry: Dict[str, Any]) -> Dict[str, Any]:
+    """The part of a telemetry message that says who sent it and in which
+    order, as it is handed on with a progress report.  Only what is there and
+    of the right kind: a simulator from before 1.3 says none of it."""
+    out: Dict[str, Any] = {}
+    for key in ("launch_id", "session_id"):
+        if isinstance(telemetry.get(key), str) and telemetry[key]:
+            out[key] = telemetry[key][:120]
+    seq = telemetry.get("seq")
+    if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0:
+        out["seq"] = seq
+    return out

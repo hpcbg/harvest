@@ -284,23 +284,29 @@ def downsample(samples: Sequence[Sample], max_points: int,
     return out
 
 
-def rollup(samples: Sequence[Sample], timeline: Timeline, width_min: float
-           ) -> List[Dict[str, Any]]:
+def rollup(samples: Sequence[Sample], timeline: Timeline, width_min: float,
+           over_dds: Optional[Sequence[bool]] = None) -> List[Dict[str, Any]]:
     """Summaries of ``width_min`` minutes of the run's clock.
 
     An interval that crosses a boundary is split there, along the straight line
     between its samples, so the buckets' integrals add up to the whole.
+
+    ``over_dds``: for each sample, whether it came over DDS.  Each summary then
+    says of how many of its samples that is true (``n_dds``); without it,
+    ``n_dds`` is None, which means "not known".
     """
     buckets: Dict[int, Dict[str, Any]] = {}
 
     def at(index: int) -> Dict[str, Any]:
         return buckets.setdefault(index, {"bucket": index, "samples": [], "covered_min": 0.0,
-                                          "integral": 0.0})
+                                          "integral": 0.0, "n_dds": 0})
 
-    for sample in samples:
+    for number, sample in enumerate(samples):
         where = timeline.position(sample)
         if where is not None:
-            at(math.floor(where / width_min))["samples"].append(sample)
+            row = at(math.floor(where / width_min))
+            row["samples"].append(sample)
+            row["n_dds"] += bool(over_dds[number]) if over_dds is not None else 0
     for a, b, minutes in timeline.intervals(samples):
         x0, x1 = timeline.position(a), timeline.position(b)
         if minutes <= 0.0 or x0 is None or x1 is None:
@@ -326,6 +332,8 @@ def rollup(samples: Sequence[Sample], timeline: Timeline, width_min: float
         row.update(n=len(inside), vmin=low[2], vmax=high[2], vfirst=first[2], vlast=last[2],
                    ms_min=low[0], ms_max=high[0], ms_first=first[0], ms_last=last[0],
                    farm_min=low[1], farm_max=high[1], farm_first=first[1], farm_last=last[1])
+        if over_dds is None:
+            row["n_dds"] = None
         out.append(row)
     return out
 

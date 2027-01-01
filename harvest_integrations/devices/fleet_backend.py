@@ -135,6 +135,9 @@ class DeviceFleetInterface(FleetInterface):
         self._tractor_ids: List[str] = [
             ep.device_id for ep in endpoints if ep.kind == "tractor"
         ]
+        self._charger_ids: List[str] = [
+            ep.device_id for ep in endpoints if ep.kind == "charger"
+        ]
 
     # -- FleetInterface -------------------------------------------------------
     def snapshot(self) -> FleetSnapshot:
@@ -270,7 +273,9 @@ class DeviceFleetInterface(FleetInterface):
             elif cmd.type == CommandType.RESTORE_LOAD:
                 self._write(cmd.target_id, "shed", 0)
             elif cmd.type == CommandType.REQUEST_CHARGE:
+                note = self._name_charger(cmd)
                 self._write(cmd.target_id, "charge_request", 1)
+                return CommandAck(cmd, True, note)
             elif cmd.type == CommandType.RELEASE_CHARGE:
                 self._write(cmd.target_id, "charge_request", 0)
             elif cmd.type == CommandType.V2L_START:
@@ -285,6 +290,29 @@ class DeviceFleetInterface(FleetInterface):
             return CommandAck(cmd, True)
         except Exception as exc:
             return CommandAck(cmd, False, str(exc))
+
+    def _name_charger(self, cmd: Command) -> str:
+        """Tells a tractor which charger it is asked to take, BEFORE the request:
+        its number in the list of chargers from 1, and 0 when none was named (so
+        that an earlier choice does not stay).  Returns what to say about it.
+
+        Only a tractor that has the point can be told (the bundled simulator).
+        Any other takes the request as before, and the answer says so.
+        """
+        wanted = None if cmd.value in (None, "") else str(cmd.value)
+        if wanted is not None and wanted not in self._charger_ids:
+            raise KeyError(f"Unknown charger id {wanted!r}")
+        endpoint = self._endpoints.get(cmd.target_id)
+        unable = (f"{cmd.target_id} cannot be told a charger: it takes the first free one"
+                  if wanted else "")
+        if endpoint is None or "charge_target" not in endpoint.points:
+            return unable
+        try:
+            self._write(cmd.target_id, "charge_target",
+                        self._charger_ids.index(wanted) + 1 if wanted else 0)
+        except LookupError:
+            return unable                   # an older simulator, without that node
+        return f"at {wanted}" if wanted else ""
 
     def _write(self, device_id: str, point: str, value: float) -> None:
         io = self._ios.get(device_id)

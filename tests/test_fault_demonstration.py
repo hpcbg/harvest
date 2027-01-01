@@ -56,8 +56,40 @@ class TestOneDay(unittest.TestCase):
     def test_every_episode_has_one_alert_and_nothing_else_is_alarmed(self):
         self.assertEqual(Counter(a["rule"] for a in self.alerts), {
             "charging.no_delivery": 1, "fiware.degraded": 1, "telemetry.stale": 1,
-            "battery.constant": 1}, [(a["rule"], a["asset_id"], a["title"]) for a in self.alerts])
+            "battery.constant": 1,
+            # Not an alarm: the fixture's small grid connection, told as information.
+            "charging.supply_limited": 2},
+            [(a["rule"], a["asset_id"], a["title"]) for a in self.alerts])
         self.assertEqual({a["occurrences"] for a in self.alerts}, {1})
+        self.assertEqual({a["rule"] for a in self.alerts if a["severity"] != "info"},
+                         {"charging.no_delivery", "fiware.degraded", "telemetry.stale"})
+
+    def test_a_limited_supply_is_told_as_information(self):
+        """The fixture's grid connection carries 10.5 kW, the farm's loads take
+        5.4 of them: every charge of this day gets less than it asks for.  That
+        is said once for each stretch of it, with the chargers it concerns, and
+        it is no fault: while charger 1 is dead nothing is held back, because
+        nothing is asked for."""
+        first, second = sorted((a for a in self.alerts if a["rule"] == "charging.supply_limited"),
+                               key=lambda a: a["first_farm"])
+        for alert in (first, second):
+            self.assertEqual((alert["severity"], alert["category"], alert["asset_id"]),
+                             ("info", "operational", "grid"))
+            self.assertIn("held back by the supply", alert["title"])
+        start = DEAD_CHARGERS[0][1]
+        self.assertEqual(first["state"], "resolved")
+        self.assertAlmostEqual(first["first_farm"], 490, delta=4)
+        self.assertAlmostEqual(first["resolved_farm"], start, delta=4)
+        self.assertEqual([(c["charger"], c["tractor"], c["why"])
+                          for c in first["evidence"]["context"]["chargers"]],
+                         [("charger_1", "tractor_3", "reduced_by_supply")])
+        self.assertAlmostEqual(first["evidence"]["observed"]["value"], 1.5, delta=0.1)
+        # From the second request on, until the day's end -- the half hour with
+        # charger 2 switched off included, since charger 1 still gets too little.
+        self.assertAlmostEqual(second["first_farm"], 600, delta=4)
+        self.assertEqual(second["state"], "open")
+        self.assertEqual({c["why"] for c in second["evidence"]["context"]["chargers"]},
+                         {"reduced_by_supply"})
 
     def test_the_dead_charger(self):
         name, start, end = DEAD_CHARGERS[0]

@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from .. import sensor_streams
+
 
 class SimulatorAdapter:
     """Capabilities, validation, start, goals, state, health and stop."""
@@ -36,7 +38,14 @@ class SimulatorAdapter:
         """Static facts about this engine: what it can execute and report."""
         return {"engine": self.engine_id, "motion_model": self.motion_model,
                 "motion_label": self.motion_label, "contacts": False,
-                "views": ["browser3d", "map"], "camera": "browser"}
+                "views": ["browser3d", "map"], "camera": "browser",
+                # A CPU engine computes motion and renders nothing.  The pictures
+                # an operator sees are drawn by the browser from the reported
+                # poses: they are no sensor reading, and nothing of them goes to
+                # ROS 2.  Said here, so that nobody has to infer it from a topic
+                # that never appears.
+                "renderer": None,
+                "ros_cameras": sensor_streams.unavailable(sensor_streams.NO_RENDERER)}
 
     def validate(self, layout: Dict[str, Any], scene: Dict[str, Any]) -> List[str]:
         """Problems that make this farm unrunnable on this engine ([] = fine)."""

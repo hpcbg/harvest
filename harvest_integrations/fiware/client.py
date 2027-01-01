@@ -196,6 +196,17 @@ class ContextBrokerClient:
         return out
 
     def patch_attrs(self, entity_id: str, attrs: Dict[str, Any]) -> None:
+        """Write attributes of one entity.
+
+        Measured like a batch (:func:`upsert_entities`): the broker notifies the
+        whole entity after a PATCH too, so what is too large for one
+        notification is not sent, and the caller is told (status 413, which no
+        broker answered: nothing reached it)."""
+        size = _size(attrs)
+        if size > MAX_ENTITY_BYTES:
+            raise ContextBrokerError(
+                f"PATCH {entity_id} not sent: {size} bytes, and Orion-LD dies when it has to "
+                f"notify more than {MAX_NOTIFICATION_BYTES}", status=413)
         self._request("PATCH", f"/ngsi-ld/v1/entities/{entity_id}/attrs", attrs)
 
     # -- subscriptions --------------------------------------------------------

@@ -169,6 +169,148 @@ Mission 63 (config.yaml as committed):
 Measured energy with the configured capacity reproduces the SOC decrease to
 −1.5 pts, so the gap is in the consumption parameters, not the capacity.
 
+### Why the model is 37 % high
+
+Every powered interval is in exactly one regime, and the model charges each
+regime by its own term.  So the difference can be split without judgement: the
+parts add up to the whole, and there is no remainder.  The KPI document carries
+the split as `discrepancy`, and the second finding says it in one sentence.
+
+| Regime (mission 63) | Time | Model | Measured | Difference | Share of the +7.44 kWh | Mean power, model vs measured |
+|---|---|---|---|---|---|---|
+| PTO on, moving | 2.19 h | 23.28 kWh | 16.16 kWh | +7.13 kWh | +96 % | 10.62 vs 7.37 kW |
+| PTO on, standing | 0.31 h | 3.10 kWh | 1.71 kWh | +1.39 kWh | +19 % | 10.0 vs 5.52 kW |
+| Moving, PTO off | 0.36 h | 0.50 kWh | 1.44 kWh | −0.94 kWh | −13 % | 1.38 vs 3.98 kW |
+| Standing, PTO off | 1.63 h | 0.49 kWh | 0.62 kWh | −0.13 kWh | −2 % | 0.30 vs 0.38 kW |
+| **All powered time** | 4.50 h | 27.37 kWh | 19.93 kWh | **+7.44 kWh** | 100 % | 6.08 vs 4.43 kW |
+
+What this says:
+
+* **The PTO term is the whole of it, and more.**  The model charges the
+  configured `pto_power_kw` (10 kW, the rating) for every hour in which the PTO
+  is on, and the driving on top.  Measured with the PTO on, *traction included*,
+  the battery gave 7.37 kW while moving and 5.52 kW while standing.  That term
+  alone is 8.51 kWh too high: 114 % of the difference.
+* **The other two terms are too low and hide part of it.**  Driving with the
+  PTO off cost 1.44 kWh per km, not 0.5 — but over 1.0 km in 0.36 h, at
+  2.8 km/h: too little for a conclusion, and a field pace that says nothing
+  about transit at 10 km/h.  Standing cost 0.38 kW against 0.3 (0.87 kW with the
+  drive engaged, almost nothing without).  Together −1.07 kWh.
+* `+8.51 − 0.94 − 0.13 = +7.44 kWh`.
+* **Not part of the 37 %:** both sides cover powered time only.  The simulated
+  farm also bills standing day and night; over the 42.9 h in which the real
+  tractor was switched off that would be 28.7 SOC points against at most 5
+  measured.  This is a difference of structure, not of a parameter
+  ([live-farm-simulation.md](live-farm-simulation.md), battery section).
+
+### Calibrating the consumption model
+
+A correction that follows from a measured mission is written **apart from the
+nominal values**, in `tractors.model.calibration`.  As shipped the block is
+switched off and neutral, and `config.yaml` stays that way: a fitted block
+belongs in `config.local.yaml` (or a `HARVEST_CONFIG_PROFILE` overlay), and
+nothing in HARVEST ever writes one.
+
+```yaml
+tractors:
+  model:
+    calibration:
+      enabled: true
+      pto_load_factor: 0.66        # x each task's pto_power_kw
+      driving_kwh_per_km: null     # in place of the nominal value (null: keep it)
+      idle_kwh_per_h: null         # in place of the nominal value
+      source: mission 63, pto form; held-out days 9.5 % (worst -18 %)
+      fitted_on: [7253fbc8…]       # sha256 of the telemetry it was fitted to
+      validation: within_mission   # none | within_mission | independent
+```
+
+**What reads it.**  One module decides whether a block counts
+(`harvest_integrations/energy_calibration.py`), and everything that turns the
+three parameters into energy reads them through it: the tasks and the tractor
+model of a simulated day (`main.build_simulation_config`, so Operations and
+Live Farm alike), the batteries of the simulated devices, the cost of the way
+back to a charger, and this comparison.  A block that cannot be read as a
+whole — a number outside its range (`pto_load_factor` 0.05–2, the two rates
+0–10), a word for a number, a key that does not exist — is **not applied at
+all**: the nominal values stay, and the reason is said.
+
+**Where it shows.**  A calibration that changes a number, or that was written
+down and refused, is named with the results: a `[config]` line when a day is
+built, `meta.energy_calibration` of a simulated day, `energy_calibration` in
+`/api/tasks` and in the configuration facts of every recorded run, and a line
+under *Simulated batteries* on the Diagnostics tab — which also says when the
+device simulator does not follow it (an image from before the calibration goes
+on with the nominal rates: stop HARVEST and start it again).  Runs with and
+without a calibration differ in their energy model and are not offered as
+comparable.
+
+**The comparison above is never replaced.**  The KPI document always compares
+the *nominal* model.  A calibration that is switched on gets a block of its own
+(`calibrated_model`) and a finding, which say whether the file in hand is one
+the calibration was fitted to (by checksum, `fitted_on`).  If it is, the
+agreement is labelled **in sample**: the fit, not a validation.
+
+#### Making one, and what it is worth
+
+```bash
+python -m harvest_integrations.telemetry.calibration telemetry/telemetria_mision_63.csv
+python -m harvest_integrations.telemetry.calibration <csv> --json fit.json
+python -m harvest_integrations.telemetry.calibration <csv> --check <another mission.csv>
+```
+
+It prints a report and a block, and applies nothing.  Each number is the ratio
+that reproduces its own regime — no least squares, no optimiser, nothing tuned
+until a total agrees:
+
+| Number | How it is made | Mission 63 |
+|---|---|---|
+| `idle_kwh_per_h` | energy / hours, standing with the PTO off | 0.381 |
+| `driving_kwh_per_km` | energy / km, moving with the PTO off | 1.44 |
+| PTO draw | (energy with the PTO on − `driving_kwh_per_km` × km driven with the PTO on) / hours with the PTO on | see below |
+| `pto_load_factor` | PTO draw / configured `pto_power_kw` | see below |
+
+Two forms: **`pto`** fits the factor alone and keeps the nominal driving and
+standing (one number, 2.5 h of data behind it); **`full`** fits all three.
+
+How far a fit goes is three different things, and the report keeps them apart:
+
+| | `pto` (factor 0.66, 6.60 kW) | `full` (factor 0.558, 1.44 kWh/km, 0.381 kWh/h) | Nominal |
+|---|---|---|---|
+| **In sample** — the fit applied to the data it was made from | −5.4 % | 0.0 % *by construction* | +37.4 % |
+| **Held out, by day** — fitted to two days, applied to the third; energy-weighted error | 9.5 % | 9.6 % | 37.4 % |
+| … each day left out | −18.0 %, +6.2 %, −5.2 % | −12.5 %, +12.8 %, −1.4 % | +22.8 %, +46.6 %, +39.0 % |
+| **Held out, by block** of powered time (6 blocks) | 10.4 % | 8.4 % | 37.9 % |
+| **Independent** — a mission that had no part in the fit | none exists | none exists | — |
+
+* The in-sample figure is **evidence of nothing**.  For `full` it is zero
+  whatever the data are.
+* Held out, a calibration fitted to two days predicts the third to about 10 %
+  of its energy, and to within 18 % on the worst day, where the nominal model is
+  23–47 % high.  The PTO draw itself moves between 6.35 and 6.97 kW from one
+  pair of days to the other.  This is **stability inside one mission** — the
+  same tractor, implement, field and week as the fit — and **not an independent
+  validation**.  `validation: within_mission` claims exactly that much.
+* Three numbers are no better than one on a day they have not seen (9.6 %
+  against 9.5 %), and the cost per km rests on 0.36 h at walking pace.  So the
+  report recommends **`pto`**.  The rules are fixed: no form whose regimes are
+  shorter than 0.5 h or 1 km; three numbers only if they are more than
+  2 points better held out; and **no form at all that, held out, is not better
+  than the nominal model** (the thin extract under `tests/fixtures/` gets
+  "none").
+* One internal cross-check: the PTO draw net of the measured driving cost,
+  5.58 kW, agrees to 1.2 % with the mean power with the PTO on while standing,
+  5.52 kW.  That supports adding PTO and driving as the model does.  It comes
+  from the same mission and is not a second one.
+* `--check` applies the fit, unchanged, to another mission and only then
+  allows `validation: independent`.  It refuses the file the fit was made from
+  and a file that carries the same mission number.  Until a second mission is
+  recorded, **the model is not independently validated, calibrated or not.**
+
+What no calibration mends: the factor is applied to every task that uses the
+PTO, whatever the implement; standing is billed day and night; slopes, soil and
+load are not in the model.  Evidence:
+[`evidence/energy-calibration-4b.json`](evidence/energy-calibration-4b.json).
+
 ### Findings, proposals, limitations
 
 * **Findings** are fixed rules over those numbers (agreement bands ±10 % /
@@ -179,6 +321,9 @@ Measured energy with the configured capacity reproduces the SOC decrease to
   `idle_kwh_per_h`, `driving_kwh_per_km` at very low confidence …) are shown
   for review with their basis and confidence.  **Nothing writes
   `config.yaml`**; applying them would be an in-sample fit to the one mission.
+  They are single regime means; the 7.14 kW holds traction, so charging it
+  *and* the driving counts the traction twice.  The consistent sets, and what
+  they are worth, come from the calibration command above.
 * **Limitations** travel with every export: one mission only; no GPS; no
   charging-state stream and no charging cycle; SOC in whole percent; AWS live
   ingestion not implemented; no direct control of the real ZETRABOT;

@@ -104,14 +104,17 @@ class TestViewerRules(unittest.TestCase):
         self.assertIn("liveUrl('api/simulator/'+action)", post)
         self.assertIn("X-HARVEST-CSRF", post)
         self.assertEqual(sorted(set(re.findall(r"simPost\('([a-z-]+)'", code))),
-                         ["camera", "onboard", "recheck", "restart-day", "session", "start", "stop"])
+                         ["camera", "charging", "onboard", "recheck", "restart-day", "session",
+                          "start", "stop"])
         # Nothing that runs by itself -- opening, polling, rendering, leaving,
         # timers -- can reach it.  Only handlers of explicit user actions do.
         senders = ("simPost(", "fvNativeAsk(", "fvNativeToggle(", "fvOnboardPick(", "fvResetClick(",
                    "simRecheck(", "simStart(", "simNewDay(", "simSignIn(", "camSend(",
                    "camPreset(", "camSelect(", "camNudge(", "camFlush(",
                    "simStop(", "simStopClick(", "simStartWith(", "camPan(", "camPanKey(",
-                   "camFocusAt(")
+                   "camFocusAt(",
+                   # Return to charge: the switch, and a request for one tractor
+                   "chgAsk(", "chgSwitch(", "chgTractor(")
         passive = ("startLiveFarm", "stopLiveFarm", "liveSuspend", "liveResume",
                    "livePollStatus", "livePollTasks", "liveApply", "liveTick", "liveRetry",
                    "liveStartStream", "liveStartSnapshots", "simPoll", "simApply",
@@ -121,7 +124,7 @@ class TestViewerRules(unittest.TestCase):
                    "fvInit", "fvSync", "fvMount", "fvSetView", "fvRefresh", "fvRenderBars",
                    "fvCamSelect", "fvReset", "fvSelect", "fvChoice", "fvFlags", "fvOverlays",
                    "fvLowCost", "fvRenderSel", "fvRenderList", "fvOnboard", "fvNativeStart",
-                   "fvNativeStop", "fvRenderCamSelect")
+                   "fvNativeStop", "fvRenderCamSelect", "liveRenderCharging")
         for name in passive:
             body = self._function(OURS, name)
             body = body.split("{", 1)[1]

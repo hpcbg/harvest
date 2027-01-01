@@ -23,8 +23,13 @@ The farm behind it is simulated; no real tractor, charger or meter was involved.
   DDS, for up to 15 s; and a write over HTTP to a mapped attribute in the first milliseconds after a start
   ends it ([section 12](#12-more-about-this-broker-version)). HARVEST does neither by itself.
 
+- Camera pictures never reach the broker. Isaac Sim publishes them on ROS 2 since Phase 4B; the broker
+  asks for no picture, CameraInfo or transform, even when they are published on its own network
+  ([section 11](#11-large-sensor-streams), measured on 2027-01-01).
+
 The evidence behind the tables, as the tool wrote it, is in
-[`evidence/dds-fiware-validation.json`](evidence/dds-fiware-validation.json).
+[`evidence/dds-fiware-validation.json`](evidence/dds-fiware-validation.json); that of section 11 in
+[`evidence/dds-pictures-4b.json`](evidence/dds-pictures-4b.json).
 
 ## 1. The architecture under test
 
@@ -77,6 +82,7 @@ python3 scripts/validate_dds.py                       # every part, about 5 minu
 python3 scripts/validate_dds.py --parallel            # a stack for each part, about 2 minutes;
                                                       # latency alone, when the others have gone
 python3 scripts/validate_dds.py native outage         # only some parts
+python3 scripts/validate_dds.py pictures              # section 11 alone, about 40 s
 python3 scripts/validate_dds.py --report result.json  # and keep the evidence
 ```
 
@@ -351,13 +357,31 @@ test stack; HARVEST's real command path (`FarmCommand`, over HTTP) was not used.
 | Older than 30 s | refused, `expired` |
 | Broker restarted | nothing is delivered again |
 | Written while the receiver is away | published once, and not delivered when the receiver is back |
-| The same command repeated by its sender | refused, `issued_before_start`: a receiver that has restarted cannot know whether it carried it out before |
-| Signed anew under the same id | carried out, once |
 
 The broker checks nobody's rights, and it may deliver a command more than once or not at all. All of it has
 to be settled by the two ends, as here: the receiver checks the signature and remembers the ids, the sender
 repeats a command **under the same id** until it has the answer. A `PATCH` with a plain value instead of
 `{"data": …}` does not reach ROS 2.
+
+**Across a restart of the receiver** (Phase 4B, [stored run](evidence/dds-command-validation-4b.json), 18 of
+18 checks, 31 December 2026). In Phase 4A the receiver remembered its ids in memory. After a restart it
+refused the old envelope (`issued_before_start`) but carried out the same id when it was signed anew: the
+promise "an id is carried out once" ended with the process. Now the receiver keeps what it did in a small
+file (`HARVEST_DDS_SANDBOX_LEDGER`), and the sender writes one unchanged envelope until it is answered.
+
+| Checked | Result |
+| --- | --- |
+| The answer says whether the record outlives the node | `durable: true`, and from when it can vouch (`vouches_from`) |
+| Node restarted; the envelope of before, and the same id signed anew | `duplicate` twice, with the time it was carried out; the lamp of the new node switched 0 times |
+| The command it missed while it was away, written again **unchanged** | `executed` once, then `duplicate`: a node that knows what it did knows what it did not |
+| First delivery lost; the sender writes the same envelope once a second | `executed` after 4 writes and 3.1 s, switched once |
+| A node **without** a ledger file, restarted | `indeterminate`, `issued_before_start`: neither carried out nor called new |
+| A ledger that was just created | vouches 5 s after its start, the tolerance for the two clocks; an existing one at once |
+| The farm's own `FarmCommand` | never written |
+
+`indeterminate` is an answer of its own: the sender's program ends with 2, not with 0 or 1, and whoever
+sent the command decides. What is not promised: a ledger remembers the last 1,000 commands, and a **new**
+envelope under an id older than that is a new command.
 
 ### Seen is not yet reached (part `reach`)
 
@@ -395,13 +419,44 @@ none is inferred from the one before it.
 
 ## 11. Large sensor streams
 
-Images were published on ROS 2 beside the mapped topics to see whether they reach the broker:
-640 × 480 RGB, 921,600 bytes each, about 18 per second. The subscriber received 393 of 393. The
-broker did not take part (0.08 % CPU, 23 MiB) and created no entity for the topic. Without the
-mapping's allowlist it would collect unmapped topics in an entity `urn:ngsi-ld:dds:default`.
+A camera picture is 921,600 bytes (640 × 480, `rgb8`). One of them in a notification would be fifteen
+times the size at which this broker version ends ([section 7](#7-the-two-size-limits-of-this-broker)),
+so pictures must not get near it. Three things keep them away, and the third is measured:
 
-HARVEST's engines do not publish camera images on ROS 2 yet. The broker's description of a tractor's
-sensors says so: `"state": "not_published"`, with the reason.
+1. **The mapping is a closed list.** The broker's DDS configuration is written from
+   [`manifest.py`](../harvest_integrations/dds/manifest.py), and its allowlist holds the mapped topics
+   only. Without an allowlist the broker would collect every topic it sees in an entity
+   `urn:ngsi-ld:dds:default`.
+2. **A name rule.** A mapping whose topic name says that it is a raw sensor stream (`image_raw`,
+   `camera_info`, `tf`, `points`, …) is refused when the configuration is written
+   (`tests/test_dds_farm.py`).
+3. **The broker does not ask** (part `pictures`). In DDS a publisher sends to whoever subscribed. An
+   independent program publishes a camera the way Isaac Sim does – `image_raw`, `camera_info` and
+   `/tf` with one stamp – **on the broker's own network and domain**, and counts its subscribers after
+   every message:
+
+| Check | Result |
+| --- | --- |
+| The broker's list of DDS topics (`GET /ngsi-ld/ex/v1/dds/topics`) names no picture, CameraInfo or transform | 21 topics, none of them |
+| Control: the same program is asked for a topic that is mapped (`/harvest/grid/pv_kw`) | 1 subscriber: the broker |
+| 40 pictures of 144 bytes with CameraInfo and `/tf`, 8 s | 0 subscribers on each of the three topics |
+| 40 pictures of the real size, 921,600 bytes | 0 subscribers; nothing is sent to anybody |
+| The broker's entities before and after | 35 and 35; 22,659 and 22,967 bytes in all, no entity grew by 4 kB |
+| The broker's list of DDS topics afterwards | unchanged |
+| The broker | kept running |
+
+The small pictures come first on purpose: had the broker asked for them, the run would have ended
+there, before a picture of a size that could harm it was sent.
+
+In a HARVEST launch the pictures are not even on that network: Isaac Sim's own ROS 2 node publishes them
+on the computer's loopback, the broker listens on the stack's Docker network
+([Camera images](ros2-integration.md#camera-images-isaac-sim)). With a real Isaac Sim session and six
+cameras publishing, the broker's topic list was the same 19 topics as before, and the largest of its 81
+entities had 4,107 bytes: the description of a tractor's sensors, which says `publishing` instead of
+carrying a picture.
+
+An earlier measurement (2026-12-31): 640 × 480 pictures at about 18 a second beside the mapped topics;
+the subscriber received 393 of 393, the broker took no part (0.08 % CPU, 23 MiB).
 
 ## 12. More about this broker version
 

@@ -18,6 +18,11 @@ It is the formula that the comparison with the real tractor uses
 parameters of the active farm profile (tractors.model).  It is an ESTIMATE from
 configured values, not a measurement.
 
+A CALIBRATION that is switched on (tractors.model.calibration, read by
+energy_calibration.py) replaces the kWh per km and per hour of standing here; its
+PTO factor is already in the PTO power that HARVEST names with each task.  None
+is switched on as shipped.
+
 WHICH LOADS CAN COEXIST.  Driving and PTO work add up, because the kWh per km
 hold no PTO work.  Standby is what is left when neither runs, so it never adds to
 them.  Charging and V2L go on whatever the tractor does.
@@ -41,6 +46,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Deque, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from ..activity import HELD, NONE, Totals, read
+from ..energy_calibration import Calibration
 
 #: Which balance this is.  A reading from before it has none, and never fell by
 #: driving or work: whoever judges stored readings has to know (analytics/rules.py).
@@ -81,6 +87,9 @@ class EnergyModel(NamedTuple):
                 value = math.nan
             valid = value >= 0.0 and (name != "charging_efficiency" or 0.0 < value <= 1.0)
             out[name] = value if valid and math.isfinite(value) else default
+        calibration = Calibration.from_model(given)
+        out["driving_kwh_per_km"] = calibration.driving(out["driving_kwh_per_km"])
+        out["idle_kwh_per_h"] = calibration.idle(out["idle_kwh_per_h"])
         return cls(**out)
 
 

@@ -110,6 +110,35 @@ class TestDelivery(CollectorCase):
         self.assertEqual(self.orion.subscriptions[SUBSCRIPTION_ID]["notification"]["endpoint"][
             "uri"], self.watch.notify_url)
 
+    def test_two_histories_on_one_broker_are_named_not_only_suffered(self):
+        """The ids are fixed, so that there is exactly one of each however often
+        the collector starts.  A second collector on the same broker takes them
+        away every time it looks, and the first takes them back (review, lower
+        priority).  Which of the two is notified changes every few seconds; what
+        is new is that both say why."""
+        inbox = Inbox()
+        other = BrokerWatch(ContextBrokerClient(self.orion.url, timeout_s=2), inbox,
+                            Receiver(inbox, "another-key"), key="another-key",
+                            notify_url="http://127.0.0.1:1/notify")
+        self.watch.ensure_subscription()
+        self.assertEqual(self.collector.status()["subscription"]["taken"], 0)
+        for _ in range(3):
+            other.ensure_subscription()
+            self.watch.ensure_subscription()
+        told = self.collector.status()["subscription"]
+        self.assertEqual(told["taken"], 3 * len(SUBSCRIPTIONS))
+        self.assertEqual(told["other_endpoint"], "http://127.0.0.1:1/notify")
+        self.assertIsNotNone(told["taken_ms"])
+        self.assertEqual(other.taken, 3 * len(SUBSCRIPTIONS))
+        self.assertNotIn("another-key", json.dumps(told))
+
+    def test_a_subscription_changed_in_another_way_is_no_second_history(self):
+        self.watch.ensure_subscription()
+        self.orion.subscriptions[SUBSCRIPTION_ID]["entities"] = [{"type": "Other"}]
+        self.watch.ensure_subscription()
+        told = self.collector.status()["subscription"]
+        self.assertEqual((told["taken"], told["other_endpoint"]), (0, None))
+
     def test_a_paused_subscription_is_resumed(self):
         self.watch.step()
         port = self.port
@@ -302,6 +331,38 @@ class TestRuns(CollectorCase):
         self.drain()
         self.collector.count_events()
         self.assertEqual(self.collector.events_lost, 0)
+
+    def test_what_the_charging_policy_did_is_kept_and_leaves_no_hole(self):
+        """Events are numbered at their source, so one that the history refuses
+        is a missing number: an event reported as lost.  What the charging
+        policy does (charging.py) stands between the task events of its run."""
+        self.watch.step()
+        self.cycle()
+        why = "battery 10.9 % falls by 0.38 % a farm minute and reaches the return level"
+        self.mirror.upsert_entities([
+            self.farm.event("task.started", "T1", "tractor_1"),
+            self.farm.event("charging.needs_charge", None, "tractor_1", reason=why),
+            self.farm.event("charging.returning", "charger_1", "tractor_1", reason=why),
+            self.farm.event("task.deferred", "T1"),
+            self.farm.delivered(4)])
+        self.drain()
+        self.collector.count_events()
+        self.assertEqual(self.collector.events_lost, 0)
+        rows = [tuple(r) for r in self.store.db.execute(
+            "SELECT kind, subject, tractor_id FROM events WHERE run_id = ? ORDER BY seq",
+            (self.farm.run_id,))]
+        self.assertEqual(rows, [("task.started", "T1", "tractor_1"),
+                                ("charging.needs_charge", None, "tractor_1"),
+                                ("charging.returning", "charger_1", "tractor_1"),
+                                ("task.deferred", "T1", None)])
+        kept = self.store.db.execute(
+            "SELECT data FROM events WHERE kind = 'charging.returning'").fetchone()[0]
+        self.assertIn(why, kept)
+        # A kind of no known family is refused as before, and is then a known loss.
+        self.mirror.upsert_entities([self.farm.event("weather.rain"), self.farm.delivered(5)])
+        self.drain()
+        self.collector.count_events()
+        self.assertEqual(self.collector.events_lost, 1)
 
 
 class TestAccess(CollectorCase):

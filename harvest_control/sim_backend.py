@@ -196,7 +196,16 @@ class SimulationFleetInterface(FleetInterface):
                     return CommandAck(c, False, "tractor offline")
                 if t.charging:
                     return CommandAck(c, True, "already charging")
-                free = next((ch for ch in sim.chargers if ch.occupied_by is None), None)
+                if c.value:
+                    # A charger was named: that one, or none.
+                    named = next((ch for ch in sim.chargers if ch.id == str(c.value)), None)
+                    if named is None:
+                        return CommandAck(c, False, f"unknown charger {c.value}")
+                    if named.occupied_by is not None:
+                        return CommandAck(c, False, f"{named.id} is taken")
+                    free = named
+                else:
+                    free = next((ch for ch in sim.chargers if ch.occupied_by is None), None)
                 if free is None:
                     return CommandAck(c, False, "no free charger")
                 free.occupied_by = t.id

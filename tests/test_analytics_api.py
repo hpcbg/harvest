@@ -398,12 +398,15 @@ class TestOnePlaceForEveryAlert(unittest.TestCase):
 
     #: The whole policy, written out: rule -> place.
     POLICY = {
-        "analytics": {"charging.no_delivery", "grid.offgrid_import", "grid.over_cap",
-                      "tractor.stalled", "task.missed", "battery.empty", "battery.inconsistent"},
+        "analytics": {"charging.no_delivery", "charging.supply_limited", "grid.offgrid_import",
+                      "grid.over_cap", "pv.below_expected", "tractor.stalled", "task.missed",
+                      "battery.empty", "battery.inconsistent",
+                      "stat.charger_power", "stat.travel_pace"},
         "communication": {"fiware.degraded", "history.dropped", "dds.interrupted", "dds.messages",
                           "ros.degraded", "events.lost"},
-        "data_quality": {"telemetry.stale", "telemetry.frozen", "assignment.conflict",
-                         "charger.occupancy", "battery.constant"}}
+        "data_quality": {"telemetry.stale", "telemetry.delayed", "telemetry.frozen",
+                         "assignment.conflict", "charger.occupancy", "battery.constant",
+                         "power.balance", "stat.reading_delay"}}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

@@ -35,6 +35,7 @@ class FakeFarm:
         self.rate = 1.0                                 # farm minutes per second
         self.started_ms, self.farm_start = start_ms, farm_min
         self.run_id = run_id or str(uuid.uuid4())
+        self.session_id = "launch:test"                 # the simulator session of the day
         self.state, self.closed = "active", {}
         self.stream, self.seq = uuid.uuid4().hex, 0
         self.config = {"tractors": ["tractor_1", "tractor_2"], "tasks_total": 2,
@@ -65,7 +66,7 @@ class FakeFarm:
         return {"run_id": self.run_id, "state": self.state, "farm_min": self.farm,
                 "farm_id": self.farm_id, "farm_name": "Test farm", "profile": self.profile,
                 "engine": self.engine, "backend": "devices", "source_kind": self.source_kind,
-                "time_base": "farm", "session_id": "launch:test", "day": "2026-06-01",
+                "time_base": "farm", "session_id": self.session_id, "day": "2026-06-01",
                 "day_serial": 1, "segment": 0, "reason": "launch",
                 "started_unix": self.started_ms / 1000.0, "farm_start_min": self.farm_start,
                 "config": self.config, "config_hash": "cfg", **self.closed}

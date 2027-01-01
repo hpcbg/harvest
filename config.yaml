@@ -80,6 +80,21 @@ tractors:
     charging_efficiency: 0.95
     driving_kwh_per_km: 0.5
     idle_kwh_per_h: 0.3
+    # A calibration of the three consumption values above, kept apart from them
+    # (docs/telemetry.md, "Calibrating the consumption model"). As shipped it is
+    # switched off and neutral: the nominal values count. Put a fitted block in
+    # config.local.yaml, never here; HARVEST never writes one.
+    #   python -m harvest_integrations.telemetry.calibration <mission.csv>
+    # prints a block and says what it is worth: a fit to one mission is not a
+    # validation of the model.
+    calibration:
+      enabled: false
+      pto_load_factor: 1.0        # x each task's pto_power_kw
+      driving_kwh_per_km: null    # in place of the value above
+      idle_kwh_per_h: null        # in place of the value above
+      source: ''                  # where the numbers come from
+      fitted_on: []               # sha256 of the telemetry they were fitted to
+      validation: none            # none | within_mission | independent
   fleet:
   - id: tractor_1
     initial_soc_percent: 80
@@ -494,6 +509,39 @@ integrations:
     aws:
       adapter: ""          # iot-core | timestream | s3 | rest (none functional yet)
       region: ""
+  # Automatic return to charge for the SIMULATED fleet of the live farm
+  # (docs/live-farm-simulation.md, "Return to charge").  It decides WHEN a
+  # tractor goes to charge, to WHICH charger and in what order; which tractor
+  # does which task stays with HARVEST's scheduler.
+  # OFF as shipped: it changes what a farm day does, and every experiment that
+  # was recorded so far was made without it.  Switch it on here, with
+  # HARVEST_AUTO_CHARGE=1, with POST /api/charging, or on the Live Farm page.
+  charging_policy:
+    enabled: false
+    # A tractor goes back so that it ARRIVES with this much (percent of the
+    # battery).  What the way costs is added to it: straight-line metres to the
+    # nearest charger x trip_margin x tractors.model.driving_kwh_per_km.
+    reserve_pct: 10.0
+    trip_margin: 2.0             # the way is longer than the straight line
+    # Below this a tractor without a task gets none before it has charged
+    # (0: no such rule; a task in hand is worked on down to the level above).
+    no_new_work_below_pct: 25.0
+    # A tractor with nothing to do charges below this when a charger is free
+    # and nobody waits; the scheduler may still give it work (0: no top-ups).
+    top_up_below_pct: 60.0
+    resume_at_pct: 50.0          # a tractor that HAD to charge may work again from here
+    yield_at_pct: 80.0           # a charging tractor gives its charger to a waiting one from here
+    selection: nearest           # nearest | first (the order of charging.stations)
+    queue: need                  # need (the lowest battery first) | fifo (who waited longest)
+    arrive_radius_m: 2.0         # "at the charger": the simulator's pose within this, standing still
+    clear_radius_m: 6.0          # a tractor that leaves a bay has left it at this distance
+    # After a person ended a charge: no top-up of that tractor for this long
+    # (farm minutes).  At the return level it is sent back regardless.
+    release_hold_min: 30.0
+    # Real field devices are never sent anywhere by this policy unless this is true.
+    allow_field_devices: false
+    # Where a tractor waits for a charger, if not at its home position:
+    # waiting: {tractor_1: [78.0, 30.0]}
 
 # FIWARE Analytics (docs/analytics.md): how long the history is kept, and the
 # limits of the alert rules.  Read when the history service starts.  Everything

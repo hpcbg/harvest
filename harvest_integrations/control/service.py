@@ -259,6 +259,9 @@ class SimulatorControl:
                     {"id": e["id"], "label": e["label"], "available": e["available"],
                      "motion": e.get("motion"), "message": e.get("message"),
                      "version": e.get("version"), "views": e.get("views"),
+                     # Whether it renders, and so whether the onboard cameras
+                     # can be on ROS 2 with it: a sentence, said before a start.
+                     "renders": e.get("renders"), "ros_cameras": e.get("ros_cameras"),
                      # Why not, what to do about it and which environment was
                      # checked -- sentences and labels, never a path.
                      "reason": e.get("reason"), "repair": e.get("repair"),

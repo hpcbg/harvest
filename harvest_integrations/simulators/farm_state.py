@@ -50,6 +50,8 @@ class TractorSim:
     pos: Tuple[float, float] = (50.0, 50.0)
     available: bool = True
     charge_request: bool = False
+    #: The charger it was asked to take.  None: the first free one, as before.
+    charge_target: Optional[str] = None
     v2l_kw: float = 0.0
     docked_charger: Optional[str] = None
     #: What HARVEST says the tractor did.  Without it the battery pays for nothing.
@@ -281,7 +283,9 @@ class FarmState:
             code for lo, hi, code in _TARIFF_WINDOWS if lo <= hour < hi
         )
 
-        # Docking: requesting tractors take the first free charger.
+        # Docking: requesting tractors take the charger they were told to take,
+        # when it is free, and the first free one when they were told none.  A
+        # tractor that was told a charger which is taken waits for that one.
         docked_ids = {c.docked for c in self.chargers if c.docked}
         for t in self.tractors:
             t.leave()
@@ -293,7 +297,9 @@ class FarmState:
                 t.docked_charger = None
             elif (t.docked_charger is None and t.available
                   and (t.charge_request or t.v2l_kw > 0) and t.id not in docked_ids):
-                free = next((c for c in self.chargers if c.docked is None), None)
+                free = next((c for c in self.chargers if c.docked is None and (
+                    t.charge_target is None or not t.charge_request
+                    or c.id == t.charge_target)), None)
                 if free is not None:
                     free.docked = t.id
                     t.docked_charger = free.id

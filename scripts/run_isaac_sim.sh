@@ -42,6 +42,16 @@
 #                                      /dev/shm/harvest-preview-<uid>, or /tmp/...)
 # It needs Pillow in ISAAC's Python, which Isaac Sim 6.0.1 bundles.
 #
+# THE ONBOARD CAMERAS ON ROS 2 are ON by default and cost nothing until somebody
+# subscribes: /harvest/tractors/<id>/camera/{front,rear}/{image_raw,camera_info}
+# with their frames on /tf and /tf_static, on Isaac's ROS 2 network (this
+# computer's loopback unless HARVEST_DDS_SCOPE=lan).  Never sent to the broker.
+#   HARVEST_ISAAC_ROS_CAMERAS=0          switch them off
+#   HARVEST_ISAAC_ROS_CAMERA_HZ=5        0.5 .. 30 pictures a second per camera
+#   HARVEST_ISAAC_ROS_CAMERA_STREAMS=6   1 .. 16 cameras rendered at once
+#   HARVEST_ISAAC_ROS_TF=full            full | cameras (leave <id>/odom ->
+#                                        <id>/base_link to another node) | off
+#
 # WHY THIS SCRIPT SCRUBS THE ROS ENVIRONMENT (WISEPACK finding, measured):
 # Isaac Sim ships its OWN ROS 2 build compiled against its own Python ABI.  If
 # the calling shell has sourced /opt/ros/<distro>, PYTHONPATH carries a second,
@@ -51,9 +61,12 @@
 # Isaac's own setup_ros_env.sh is sourced to put them back.  ROS_DOMAIN_ID is
 # the one ROS variable deliberately kept and passed through.
 #
-# Exit codes: 0 ok | 3 no Isaac Sim | 4 bad robot model | 5 self-test failed
-#             6 streaming unavailable/port busy | 7 cannot create runtime dir
-#             8 bad view mode | 9 bad preview setting
+# Exit codes: 0 ok | 3 no Isaac Sim | 6 streaming unavailable/port busy
+#             7 cannot create runtime dir | 8 bad view mode | 9 bad DDS scope
+#             1 the app itself failed.  It ends with 4 (bad robot model), 5 (a
+#               self-test or a recording failed) or 9 (bad preview or camera
+#               setting), and Isaac's python.sh turns every one of them into 1;
+#               the reason is in the last lines it printed.
 # ----------------------------------------------------------------------------
 set -u   # no -e: vendor scripts are sourced below and must not abort us
 
@@ -84,6 +97,10 @@ load_local_env() {
       HARVEST_ISAAC_PREVIEW_QUALITY)[ -n "${HARVEST_ISAAC_PREVIEW_QUALITY:-}" ]|| export HARVEST_ISAAC_PREVIEW_QUALITY="$value" ;;
       HARVEST_ISAAC_PREVIEW_SIZE)[ -n "${HARVEST_ISAAC_PREVIEW_SIZE:-}" ]|| export HARVEST_ISAAC_PREVIEW_SIZE="$value" ;;
       HARVEST_ISAAC_PREVIEW_DIR)[ -n "${HARVEST_ISAAC_PREVIEW_DIR:-}" ]|| export HARVEST_ISAAC_PREVIEW_DIR="$value" ;;
+      HARVEST_ISAAC_ROS_CAMERAS)[ -n "${HARVEST_ISAAC_ROS_CAMERAS:-}" ]|| export HARVEST_ISAAC_ROS_CAMERAS="$value" ;;
+      HARVEST_ISAAC_ROS_CAMERA_HZ)[ -n "${HARVEST_ISAAC_ROS_CAMERA_HZ:-}" ]|| export HARVEST_ISAAC_ROS_CAMERA_HZ="$value" ;;
+      HARVEST_ISAAC_ROS_CAMERA_STREAMS)[ -n "${HARVEST_ISAAC_ROS_CAMERA_STREAMS:-}" ]|| export HARVEST_ISAAC_ROS_CAMERA_STREAMS="$value" ;;
+      HARVEST_ISAAC_ROS_TF)     [ -n "${HARVEST_ISAAC_ROS_TF:-}" ]     || export HARVEST_ISAAC_ROS_TF="$value" ;;
     esac
   done < "$file"
 }
@@ -411,6 +428,12 @@ if [ "$PREVIEW" != "0" ]; then
   echo "$LOG  preview dir   : $HARVEST_ISAAC_PREVIEW_DIR"
 else
   echo "$LOG  browser view  : disabled (HARVEST_ISAAC_PREVIEW=0)"
+fi
+if [ "${HARVEST_ISAAC_ROS_CAMERAS:-1}" = "0" ]; then
+  echo "$LOG  ROS 2 cameras : disabled (HARVEST_ISAAC_ROS_CAMERAS=0)"
+else
+  echo "$LOG  ROS 2 cameras : on demand, ${HARVEST_ISAAC_ROS_CAMERA_HZ:-5} Hz, rendered only while subscribed"
+  echo "$LOG                  /harvest/tractors/<id>/camera/{front,rear}/image_raw (domain $ROS_DOMAIN_ID, $DDS_SCOPE)"
 fi
 echo "$LOG ----------------------------------------------------------------"
 

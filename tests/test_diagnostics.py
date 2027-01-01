@@ -254,6 +254,35 @@ class TestCrossProtocolDemo(_EnvGuard):
         self.assertIn("paused", demo.status()["summary"])
         self.assertEqual(demo.status()["steps"], [], "no command was given")
 
+    def test_with_every_charger_taken_it_says_so_and_asks_for_nothing(self):
+        demo, asked = diag.CrossProtocolDemo(), []
+        snapshot = self.runtime.snapshot()
+        for charger, tractor in zip(snapshot.chargers, snapshot.tractors):
+            charger.occupied_by = tractor.id
+        self.runtime.snapshot = lambda: snapshot
+        self.runtime.submit = lambda commands: asked.extend(commands) or []
+        demo._run(self.runtime)
+        status = demo.status()
+        self.assertEqual(status["state"], "failed")
+        self.assertIn("no charger is free", status["summary"])
+        self.assertIn(f"{snapshot.chargers[0].id}: {snapshot.tractors[0].id}", status["summary"])
+        self.assertEqual((status["steps"], asked), ([], []))
+
+    def test_a_charge_that_is_not_seen_is_explained_from_the_last_reading(self):
+        snapshot = self.runtime.snapshot()
+        tractor, charger = snapshot.tractors[0].id, snapshot.chargers[0]
+        why = diag.CrossProtocolDemo._why_no_charge(snapshot, tractor)
+        self.assertIn(f"no charger took {tractor} on", why)
+        self.assertIn(f"{charger.id}: free", why)
+        charger.occupied_by, charger.power_kw = tractor, 0.0
+        snapshot.grid.energy = {"unmet_charging_kw": 6.6}
+        why = diag.CrossProtocolDemo._why_no_charge(snapshot, tractor)
+        self.assertIn(f"{tractor} is on {charger.id}, which delivers no power", why)
+        self.assertIn("6.60 kW of charging demand is not served", why)
+        snapshot.grid.energy = None
+        self.assertTrue(diag.CrossProtocolDemo._why_no_charge(snapshot, tractor)
+                        .endswith("delivers no power"))
+
     def test_demo_passes_on_sim_backend(self):
         demo = diag.CrossProtocolDemo()
         self.assertTrue(demo.start(self.runtime))

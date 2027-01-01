@@ -5,7 +5,10 @@ As of 2026-12-31, branch `feature/ros2-fiware-analytics`.
 - **Sections 1 to 16** are the record of Phase 4A, committed as `705bb04`. Where a later change made a
   statement wrong, a note says so.
 - **[Section 17](#17-phase-4a1-batteries-that-react-farm-events-apart-from-technical-ones)** is
-  Phase 4A.1, the follow-up on top of that commit. It is in the working tree and **not committed**.
+  Phase 4A.1, the follow-up on top of that commit (committed as `d94fb3a`).
+- **Sections 18 to 20** are Phase 4B, on top of `d94fb3a`: the independent review (18), simulated
+  tractor operations (19), camera pictures on ROS 2, RViz2, rosbag2 and monitoring (20). They are in
+  the working tree, **not committed and not staged**.
 
 This document is for whoever continues. It says what exists, why it is built that way, what was
 measured, what is still wrong, and what comes next. Details that have a manual of their own are linked:
@@ -35,6 +38,9 @@ measured, what is still wrong, and what comes next. Details that have a manual o
 15. [Next: Phase 4B](#15-next-phase-4b)
 16. [Advice for the next agent](#16-advice-for-the-next-agent)
 17. [Phase 4A.1: batteries that react, farm events apart from technical ones](#17-phase-4a1-batteries-that-react-farm-events-apart-from-technical-ones)
+18. [Phase 4B, part 1: the independent review](#18-phase-4b-part-1-the-independent-review)
+19. [Phase 4B, part 2: simulated tractor operations](#19-phase-4b-part-2-simulated-tractor-operations)
+20. [Phase 4B, part 3: camera pictures on ROS 2, RViz2 and rosbag2, monitoring](#20-phase-4b-part-3-camera-pictures-on-ros-2-rviz2-and-rosbag2-monitoring)
 
 ## 1. Where it stands
 
@@ -61,7 +67,8 @@ Phase 4A is implemented and was run end to end with all three engines, Isaac Sim
 - When the broker is away longer than the publishers keep their messages, or when the history service
   is down, readings are lost. The loss is counted, shown and never filled in.
 - Neither the broker nor DDS checks who writes. Both are therefore open to this computer only.
-- Camera images are not on ROS 2 yet.
+- Camera images are not on ROS 2 yet. *Since Phase 4B Isaac Sim publishes its front and rear cameras
+  on its own ROS 2 network, on demand ([section 20](#camera-pictures-on-ros-2-isaac-sim)).*
 
 **From when is history available?** From the first start of this version on your computer; nothing
 earlier exists. Diagnostics shows that moment ("History since"). The history of the test
@@ -498,11 +505,15 @@ The ones that decide most:
 | A server restarted under a running engine starts at 2026-06-01 again | the rest of the day is a run of its own with that label |
 | "Run another farm day" directly after a start | leaves a run of zero length |
 | The answer to `restart-day` shows `engine_error` for a moment | cosmetic (`control/manager.py`) |
-| A `FarmCommand` without a nonce | is carried out again every 2 s while it stands in the broker |
+| A `FarmCommand` without a nonce | was carried out again every 2 s while it stood in the broker. Refused since Phase 4B ([section 18](#one-command-one-effect)) |
 | Isaac Sim's ROS 2 channel stays after Isaac has stopped | until another engine starts or HARVEST stops. It accepts fleet commands from this computer |
-| On the `default` farm, tractors in MuJoCo block each other or stand at a charger's cabinet | tasks stay undone; the monitoring reports it |
+| On the `default` farm, tractors in MuJoCo block each other or stand at a charger's cabinet | tasks stay undone; the monitoring reports it. The way into and out of a charging bay was mended in Phase 4B and measured on the Pilot 6 farm ([section 19](#the-charging-bays-in-mujoco)); nothing coordinates traffic yet |
 
 ## 15. Next: Phase 4B
+
+*Items 1 to 4 were done in Phase 4B, see
+[section 20](#20-phase-4b-part-3-camera-pictures-on-ros-2-rviz2-and-rosbag2-monitoring); item 6 in
+[section 18](#18-phase-4b-part-1-the-independent-review). Items 5 and 7 are open.*
 
 In the order I would take them.
 
@@ -790,3 +801,431 @@ Not fixed here, each for a decision or a phase of its own.
 
 `harvest_integrations/` is left out where a path begins with `simulators/`, `devices/`, `analytics/` or a file
 name of that folder.
+
+## 18. Phase 4B, part 1: the independent review
+
+An independent review of Phase 4A listed ten defects and four smaller notes. It was made by reading the
+code at `fd8a4b4`. Here each was checked against the code as it stands (`d94fb3a`), shown by a test that
+fails on that code, and then fixed. **All ten were confirmed.** Nothing was tried on a live fleet and no
+broker was ended on purpose: where the real broker dies, the stand-in of the tests
+(`tests/support/fake_orion.py`) counts a notification above the limit.
+
+### The ten findings
+
+| | Reported | What the tests showed on `d94fb3a` | Now |
+| --- | --- | --- | --- |
+| 1 | A farm command can act twice | A `FarmCommand` without a nonce was carried out at every poll. A lost answer, an acknowledgement the broker did not take before a restart, and an old command that came again after another one each carried it out a second time | The sender names a command. HARVEST writes the name down **before** it touches the fleet and answers every repetition from that record ([below](#one-command-one-effect)) |
+| 2 | Readings double when DDS takes over from the HTTP mirror | The first metric of an observation the mirror had told was refused, its siblings were stored beside the mirror's | Who owns the readings of an asset is kept as stretches of time, per farm day, asset and kind of reading. One reading has one owner, whichever way was heard first |
+| 3 | An event too large for DDS displaces the complete record | The outline that travels over DDS took the place of the whole record; the summary of the day lost its details | An outline is stored as one (`events.incomplete`). The whole record fills it in by its event id, in either order and however often, and the summary says that details are missing until they come |
+| 4 | A publisher that failed passes for "ROS 2 switched off" | No controller, no heartbeat, or any exit code of the stop counted as "off", and the mirror took the farm day over unseen | "Off" is what Docker confirms after a stop that was asked for, with its time (`desired`, `disabledAt`). A node that only fell silent is an interruption, and the mirror does not step in |
+| 5 | Readings of two farm days mix at a run transition | One cycle reads HARVEST four times, the task board and the engines every other second. A day that ended in between got the other day's figures, over DDS and over HTTP | Every document names its farm day **and** simulator session. A part read under another day is left out of that cycle, counted (`left_out`) and read again |
+| 6 | A relaunched Isaac Sim is not told from the one before | A frame of the launch before changed a task; two frames in the wrong order were both applied | Contract `harvest-sim/1.3`: every frame carries `launch_id`, `session_id` and a rising `seq`. HARVEST hears the launch its controller named, and the newer of two frames |
+| 7 | Reconciliation discards messages that came earlier | In the order 3, 1, 2, 3 the numbers 1 and 2 were thrown away as old, also after a restart of the collector | The numbers seen are kept as ranges with their holes. A late number fills its hole; what lies between an early number and the first one heard is a loss and counted as that |
+| 8 | A subscription that fails alone is not noticed | Documents and plain values shared one "last heard". While plain values went on, `dds.interrupted` was *closed* and health said `recorded` for a farm day that got no readings | Each of the two forms has its own subscription, its own reception and storage time and its own read-back. Health knows the state `degraded` and names the form and the topic ([below](#two-forms-over-dds)) |
+| 9 | The sandbox promises more than it keeps | After a restart of the receiver a command under the same id was carried out again; the sender wrote once and did not repeat | One signed envelope is written until it is answered. The receiver keeps what it did in a ledger, and says `indeterminate` where it cannot know ([below](#the-way-back-the-sandbox-command)) |
+| 10 | Exports call everything "http" that they cannot look up | A day told over DDS alone was exported as `http` once its samples had expired, and its closing readings always | The export says `dds`, `http`, `mixed` or `unknown`. Summaries count how many of their readings came over DDS; older ones say that they do not know |
+
+### One command, one effect
+
+- `POST /api/fleet/command` takes `"command_id"`, a name the sender chooses. The first delivery is carried
+  out, every later one gets the first answer back with `"duplicate": true` and touches nothing. The same
+  name with other contents is refused (409). A command whose outcome is not known, because the fleet
+  raised an error or HARVEST stopped half way, is **never tried a second time** under that name.
+- `GET /api/fleet/command?command_id=…` says what became of a name; without a name, the state of the ledger.
+- With `HARVEST_STATE_DIR` the ledger is `commands.sqlite3` there and survives a restart. If it cannot be
+  written, a named command is refused rather than carried out unrecorded.
+- A `FarmCommand` is named by its nonce (`fiware:<nonce>`). One **without a nonce is refused**, with the
+  reason in `lastResult`; it used to be carried out again every 2 s. The answer to the broker is repeated
+  on its own until it is taken, without touching the fleet.
+- A command without `command_id`, sent to the API directly, behaves as before: as often as it is sent.
+
+### Two forms over DDS
+
+What HARVEST's node publishes comes in two forms: numbered **documents** (readings, the farm day, events),
+which the history is built from, and **plain values** beside them. The broker notifies the history of each
+through a subscription of its own, and either can fail alone.
+
+- The collector now reads back only the form that is not notified, and says for each form when it last
+  came, when it last added something, and whether it is notified or read back.
+- `dds.interrupted` (version 2) judges the form the farm day is made of. Plain values that go on no longer
+  close it.
+- Health has a sixth state, `degraded`: samples arrive and are recorded, but one form is only read back
+  (after 12 s), or one topic is fresh in the broker and several numbers behind in the history. The topic is
+  named. Diagnostics shows it as failed.
+
+### The way back: the sandbox command
+
+Only in test stacks, as before. What changed is what is promised.
+
+- `python -m harvest_integrations.dds --lamp on` writes **the same signed envelope** once a second until
+  it is answered or no longer good (`--wait`, `--every`). It ends with 0 when the command was carried out,
+  now or by an earlier try, with 1 when it was refused, and with **2 when nobody knows**.
+- The receiver answers `executed`, `duplicate`, `refused` or `indeterminate`. With
+  `HARVEST_DDS_SANDBOX_LEDGER=<file>` it remembers across a restart. Without it, a restarted receiver
+  answers `indeterminate` to every command signed before it started, instead of carrying it out again.
+- A new envelope under an id the ledger has forgotten (more than 1,000 commands later) is a new command.
+
+### Changes somebody else may notice
+
+| What | Before | Now |
+| --- | --- | --- |
+| Simulator contract | `harvest-sim/1.2` | `harvest-sim/1.3`: `launch_id`, `session_id`, `seq`. A simulator that says none of them is heard as before where no controller named a launch; where one did, it is not that launch |
+| History database | schema 3 | schema 5 (`events.incomplete`, `rollups.n_dds`). It is migrated when the collector starts; an older HARVEST cannot read it afterwards |
+| Stored summaries | version 6 | version 7, worked out again by themselves |
+| Export of samples | `origin`: `http` or `dds` | also `mixed` and `unknown`; a new column `missing` for events |
+| `GET /api/analytics/health`, `collector.dds` | one time for all | `forms`, `runs`, and per form `mode`, `polling_since_ms`, `resumed` |
+| `collector.subscription` | `created`, `resumed` | also `taken`, `taken_ms`, `other_endpoint` |
+| DDS health (`GET /api/diagnostics`, `dds`) | five states | `degraded`, with `behind` and `concerns` |
+| ROS 2 switch (`IntegrationHealth` in the broker) | `expected` | also `desired`, and `disabledAt` once a stop is confirmed |
+
+### The four smaller notes
+
+| Note | Verdict | What was done |
+| --- | --- | --- |
+| The plain tariff text is published without the size check of the documents | confirmed, not reachable with the farms as configured (a tariff is one word) | measured like a document; one that is too long is left out and counted as `too_large` |
+| An HTTP `PATCH` is not measured | confirmed, not reachable today: both callers write bounded texts | `patch_attrs` refuses what no notification could carry, before it is sent (status 413) |
+| The collector's subscription ids are fixed | **kept on purpose**: fixed ids are what makes "exactly one of each, however often it starts" possible; ids per instance would leave dead subscriptions behind | two collectors on one broker take the subscriptions from each other every 10 s. That is now counted and named, in `collector.subscription` and in Diagnostics ("contested") |
+| One place for all size checks | **not moved** | there are two measures, one per way into the broker: `observations.wire_bytes` for every text over DDS, `client._size` for every write over HTTP. Each is now used by every writer of its way |
+
+### Deferred, with the reason
+
+- **A farm day's own document** has the same weakness as the closing event had: for a very large farm its
+  `config` part alone could exceed one text. The farms that exist are far from it. Not changed.
+- **More than 200 holes** per publisher and topic are no longer followed one by one (finding 7): the
+  oldest are counted as lost for good.
+- **`behind`** judges only a topic whose publisher the history already knows. A topic of an unknown
+  publisher is reported by the rules for lost messages and second publishers instead.
+- Times of "last stored" are not taken back when a database transaction fails afterwards (as before).
+
+### How it was checked
+
+- For each finding the new tests fail on `d94fb3a` and pass now. Counted for the last three: finding 8,
+  2 failures and 4 errors of 7; finding 9, a command carried out twice after a restart, and 22 errors of
+  the new interface; finding 10, 4 failures and 1 error of 7.
+- `python3 scripts/validate_dds.py command --domain 67` on an isolated stack with the real broker and
+  real nodes: 18 of 18 checks. Among them: a command lost on its first delivery was carried out once after
+  4 writes and 3.1 s; after a restart of the receiver both the old envelope and the same id signed anew
+  were answered `duplicate`, with the lamp untouched; a receiver without a ledger file answered
+  `indeterminate`.
+- The parts `limits`, `sizes` and `early` of that script end the test broker on purpose and were **not**
+  run in this phase. Their results of Phase 4A stand.
+
+## 19. Phase 4B, part 2: simulated tractor operations
+
+Four things were asked for and are done: a policy that sends simulated tractors back to charge, the
+charging bays in MuJoCo, the gap between the estimated and the measured consumption with an optional
+calibration, and an evaluation of cross-tracks on the large farm. Everything is **off or optional as
+shipped**: a farm that changes nothing behaves as at `d94fb3a`, except where a defect was mended
+(listed [below](#defects-found-on-the-way-and-mended)).
+
+### Return to charge
+
+- [`harvest_integrations/charging.py`](../harvest_integrations/charging.py) (`harvest-charging/1.0`),
+  described in [live-farm-simulation.md](live-farm-simulation.md#return-to-charge). It decides when a
+  tractor goes back (reserve plus the cost of the way, with a margin), to which charger (`nearest` or
+  `first`), who waits (`need` or `fifo`), and when a tractor may work again. The scheduler still
+  decides which tractor does which task; an interrupted task goes back to it as deferred and keeps
+  its progress, so only the rest is done.
+- **Shipped switched off.** On: the page (*Return to charge → Switch on*), `HARVEST_AUTO_CHARGE=1`,
+  `integrations.charging_policy.enabled`, or `POST /api/charging`. A person can leave a tractor alone
+  (*manual*), send it to a charger, or end a charge; ending the charge of a tractor at its return level
+  is refused with the reason. It is not active for real field devices unless
+  `allow_field_devices: true` is set.
+- Its decisions are farm events (`charging.*`), kept apart from technical alerts as in Phase 4A.1.
+  **A history service that was started before this update refuses them**: restart it before the
+  policy is switched on.
+- Measured on whole farm days (Pilot 6 farm, Lightweight, virtual time) and in MuJoCo with physics:
+  [`evidence/charging-operations-4b.json`](evidence/charging-operations-4b.json),
+  `scripts/measure_charging.py`. The reserve is kept: a mower at 10 kW sent back at 10.9 % stands at
+  its charger with 10.4 %; three tractors on two chargers queue without anyone running empty.
+
+### The charging bays in MuJoCo
+
+The overshoot and the stuck departure were three things together: the tractor turned on the pad, slid
+on spinning tyres, and had no room to couple a trailer where it stood. The controller now enters a bay
+along its own axis through a gate, calms the wheels, keeps a parked tractor parked, and leaves a bay
+backwards before it turns or couples. Before and after, same run: touching the cabinet (0.11 m into
+it) against 1.29 m clear; 573° of turning on the pad against 6°; blocked for good against out after
+31 s with the trailer coupled 4.4 m out of the bay
+([table](live-farm-simulation.md#charging-bays-in-mujoco), `MujocoChargerTests`). Lightweight and the
+motion code Isaac Sim shares got the pull-out before coupling (`COUPLE_REACH_M`). Approach, charge and
+departure were watched in a real Isaac Sim session afterwards
+([section 20](#seen-live-on-an-isolated-stack)); the coupling of a trailer next to a bay was not.
+
+### The 37 % and the calibration
+
+- **Where it comes from** ([telemetry.md](telemetry.md#why-the-model-is-37--high)): of +7.44 kWh,
+  +8.51 kWh is the PTO term (the model bills 10 kW for every PTO hour; the mission measured 7.37 kW
+  moving and 5.52 kW standing, traction included), −0.94 kWh is driving with the PTO off (1.44 against
+  0.5 kWh/km, at 2.8 km/h), −0.13 kWh is standing. The tractor being switched off at night is a
+  difference of structure outside the 37 %.
+- **A calibration is a setting of its own** (`tractors.model.calibration`, shipped switched off and
+  neutral; [`energy_calibration.py`](../harvest_integrations/energy_calibration.py)). It is all or
+  nothing: a block with a fault is refused and the nominal model stays. Batch runs, the live devices,
+  the charging policy, run records, `/api/tasks` and Diagnostics name a calibration that changes a
+  number; the comparison with the nominal model is never replaced by it.
+- **How one is made, and what it is worth**
+  (`python -m harvest_integrations.telemetry.calibration <csv>`): the fit in sample is not a
+  validation and is labelled so. Held out within mission 63 (leave one day out) a PTO factor of 0.66
+  is 9.5 % off where the nominal model is 37.4 % off. **No independent mission exists**, so nothing
+  is called independently validated; `--check other.csv` refuses the same file or mission. The tool
+  never writes a configuration. Report:
+  [`evidence/energy-calibration-4b.json`](evidence/energy-calibration-4b.json).
+
+### Cross-tracks on the large farm
+
+- `default_cross_tracks` is an optional profile: the launch configuration plus two 10 m tracks across
+  the rows, placed from the farm itself (`farm.layout.cross_tracks`), so it fits a launch farm that a
+  `config.local.yaml` made smaller. **`default` is unchanged**, and nothing selects the new profile by
+  itself. Evaluation: [live-farm-simulation.md](live-farm-simulation.md#cross-tracks-on-the-large-farm),
+  `scripts/evaluate_cross_track.py`,
+  [`evidence/cross-track-evaluation-4b.json`](evidence/cross-track-evaluation-4b.json).
+- On the shipped farm: ways from the depot to the day's 20 tasks 23.13 → 11.37 km, between tasks 808 →
+  412 m on average, 2.3 % of the row length given up; a farm day completes 15 tasks instead of 9
+  (Lightweight, policy off); every task becomes reachable with the trailer (19 of 20 before); MuJoCo
+  drives the shortened way (1845 m → 417 m) and the trailer way without contact.
+- A track through rows has to be **10 m** wide: an 8 m one leaves the planner a strip narrower than one
+  of its 1 m cells and is not found when centred on a whole metre.
+
+### Defects found on the way, and mended
+
+| Defect | Where | Now |
+| --- | --- | --- |
+| With no simulator connected, a transit never ended: the live task service had no time to count from (0 of 20 tasks in twelve farm hours on the default profile) | `tasks.py`, `_note_departures` | the start of a transit is noted when the scheduler decides it |
+| A tractor at PTO work reached its charger below the reserve (9.6 % instead of 10 %) | `charging.py`, `REACTION_MIN` | the policy acts two farm minutes ahead of the level |
+| The history refused events of a new family | `analytics`, `EVENT_KIND` | `charging.*` is known |
+| A track rectangle outside the farm was kept with its sides reversed | `farm/layout.py` | left out |
+| The tests of the Tractor 3 case and of the energy days asserted the stuck departure | `tests/test_case_tractor3_stall.py`, `tests/test_live_energy_days.py` | they assert the recorded case as recorded, and that the engine now gets away |
+
+### Limits, and what was left for a decision
+
+- **Block C of the large farm is not driven.** Its rows lie half a metre out of step with the other
+  blocks, and on the planner's 1 m cells (farms above 6 ha) none of its 85 lanes has a free cell in the
+  middle. A goal there is approached from the nearest free point. Older than this phase and unchanged
+  by the tracks; mending it moves rows of the original farm or changes the planner for every engine.
+- **No traffic coordination**, as before. The planner's strip on a 10 m track is one vehicle wide.
+- The whole-day measurements are Lightweight and MuJoCo. In Isaac Sim the policy was watched for one
+  charging sequence with a queue ([section 20](#seen-live-on-an-isolated-stack)), not for a whole day.
+- The policy-on day on the large farm completes fewer tasks than the policy-off day (11 against 15 with
+  the tracks): the farm clock runs sixty times as fast as a tractor drives, so a walk to the charger
+  costs farm hours. No battery falls below 10.7 % with it, against 9.2 % at night without.
+- The pilot's static tasks are all due at 00:00 after a midnight roll (older, documented).
+- A device simulator image built before the calibration goes on with the nominal rates; Diagnostics
+  says so ("the devices do not follow the calibration").
+- `POST /api/fleet/command` has no access check (older; the charging routes have one).
+
+## 20. Phase 4B, part 3: camera pictures on ROS 2, RViz2 and rosbag2, monitoring
+
+The three things section 15 asked for next are there, each with tests and a measurement on an isolated
+stack. The fourth item of that section (statistical deviations) is delivered as **experimental**.
+Nothing of it acts on a tractor, and the one-command launch, the manual start of the browser and the
+split between Analytics and Diagnostics are as they were.
+
+### Camera pictures on ROS 2 (Isaac Sim)
+
+Described in [ros2-integration.md](ros2-integration.md#camera-images-isaac-sim) and in the Isaac
+[README](../harvest_integrations/simulators/isaac/README.md#onboard-cameras-on-ros-2).
+
+- `/harvest/tractors/<id>/camera/<front|rear>/image_raw` and `camera_info`, `rgb8` 640 × 480, five a
+  second, from Isaac Sim's own node. **On demand**: a camera is rendered only while somebody subscribes
+  to its picture, and for two seconds after; at most six at once.
+- **One stamp.** The picture, its CameraInfo and the transform `odom → base_link` carry the time of the
+  physics step the picture shows. Every frame is compared, before it is sent, with the camera the
+  renderer used (tolerance 5 mm, 0.05°). A frame outside is withheld and the frame after it is sent;
+  the count is reported, not hidden.
+- Frames and CameraInfo come from one place
+  ([`farm/sensor_frames.py`](../harvest_integrations/farm/sensor_frames.py), from the mounts in
+  `farm/sensors.py`); the publisher is
+  [`simulators/isaac/ros_cameras.py`](../harvest_integrations/simulators/isaac/ros_cameras.py).
+- **What an engine can do is stated** (`harvest-ros-cameras/1`,
+  [`sensor_streams.py`](../harvest_integrations/sensor_streams.py)): from the engine through
+  `GET /api/simulator/state`, the telemetry node and the sensor description to Diagnostics. Lightweight
+  and MuJoCo say "renders nothing"; no page subscribes to a picture to find out.
+- **No picture reaches FIWARE.** Three guards: the list of mapped topics is closed
+  (`dds/manifest.py`), the generator refuses a topic whose name says it is a picture, a CameraInfo or a
+  transform, and `scripts/validate_dds.py pictures` publishes 921,600-byte pictures beside the real
+  broker and shows that it asks for none ([validation, §11](dds-fiware-experimental-validation.md#11-large-sensor-streams)).
+
+| Measured (Isaac Sim 6.0.1, RTX 4090) | Result |
+| --- | --- |
+| Self-test in a ROS domain of its own | 150 pictures at 5.0 a second per camera; none without CameraInfo and transform of exactly its stamp; nothing rendered before a subscriber came or 2 s after it left; at most 0.1 mm and 0.005° from the renderer's camera; a neighbouring step would be 28 mm off |
+| Farm day, six cameras, and a subscriber that comes and goes 21 times | 22,464 pictures checked, at most 0.47 mm and 0.024°, none outside the tolerance |
+| The same with the publisher that withholds (self-test again, then a farm day with six cameras) | self-test passed, nothing withheld; 8,971 pictures received in 300 s at 4.98 a second per camera, 9,157 checked, at most 0.52 mm and 0.027°, none outside, none withheld; in a recording 420 of 420 pictures have a CameraInfo and a transform of exactly their stamp |
+| Pictures beside the broker | 8 of 8 checks; no entity grows |
+
+Evidence: [`isaac-ros-cameras-4b.json`](evidence/isaac-ros-cameras-4b.json),
+[`isaac-ros-cameras-farm-day-4b.json`](evidence/isaac-ros-cameras-farm-day-4b.json),
+[`dds-pictures-4b.json`](evidence/dds-pictures-4b.json),
+[`ros-camera-chain-4b.json`](evidence/ros-camera-chain-4b.json) (what every stage says without a
+subscriber and with one), [`rosbag-cameras-isaac-withhold-4b.json`](evidence/rosbag-cameras-isaac-withhold-4b.json).
+
+### RViz2 and rosbag2
+
+[`scripts/ros_tools.py`](../scripts/ros_tools.py) starts RViz2, a recording or the `ros2` command in a
+container of the stack's own ROS image, beside the node whose topics it is about; no ROS installation
+is needed ([ros2-integration.md](ros2-integration.md#rviz2-and-rosbag2)). Two layouts are shipped
+(`ros2_ws/src/harvest_ros/rviz/`): the farm map with paths and trailers, and the Isaac cameras.
+
+A recording is **played only where nothing can hear it**: in a container without a network and with a
+ROS domain of its own, where [`scripts/ros/replay_bag.py`](../scripts/ros/replay_bag.py) counts what
+comes out against what went in.
+
+| Recorded | Messages | Played back |
+| --- | --- | --- |
+| Telemetry while a trailer was towed: `odom`, `battery_state`, `path`, `joint_states`, `/tf`, `/tf_static` | 631 | 631, identical |
+| Isaac cameras: pictures, CameraInfo, `/tf`, `/tf_static` | 963 | 963, identical; 444 of 444 pictures with CameraInfo and transform of their stamp |
+
+Evidence: [`rosbag-telemetry-isaac-4b.json`](evidence/rosbag-telemetry-isaac-4b.json),
+[`rosbag-cameras-isaac-4b.json`](evidence/rosbag-cameras-isaac-4b.json). Pictures of both layouts are
+in `docs/media/ros2/`.
+
+### Monitoring: waiting or stalled, missing is not zero, what is unusual
+
+Built on the history and the rules of Phase 4A; no new service and no new database
+([analytics.md](analytics.md#waiting-or-stalled)).
+
+- **Intent.** HARVEST says for each tractor what it is meant to do (`idle`, `travel`, `work`,
+  `charge`, `wait`, `stopped`) and why it stands still (`charger_queue`, `charging`, `charger_power`,
+  `battery_empty`): [`harvest_integrations/intent.py`](../harvest_integrations/intent.py), from the
+  scheduler's assignment, the charging policy's plan and the engine's report. One place for all
+  engines. It travels with the motion summary (`TractorMotion.intent`, `waitReason`, `waitUntilMin`),
+  over HTTP and over DDS alike.
+- **`tractor.stalled` (version 2)** alerts only for a tractor that is meant to travel and does not,
+  now also on its way to a charger. A source that never reports an intent is judged as before; an
+  intent that was reported and is missing now proves nothing, and nothing is concluded.
+- **A missing reading is never taken for zero.** `charging.no_delivery` (version 2) concludes nothing
+  while the supply readings are stale, and says so in the alert where a source never reports them.
+  `charging.supply_limited` (information) tells a charge that is held back by the supply from a fault.
+- **New rules:** `pv.below_expected` (less than 20 % of the plan for ten farm minutes),
+  `power.balance` (what comes in against what goes out; simulated farm only), `telemetry.delayed`
+  (readings arrive later than they used to). `telemetry.stale` says whether readings are *missing* or
+  the device is *unreachable*.
+- **Statistical, experimental:** `stat.charger_power`, `stat.travel_pace`, `stat.reading_delay`
+  compare with the median and spread (MAD) of earlier comparable farm days
+  ([`analytics/baselines.py`](../harvest_integrations/analytics/baselines.py)): same farm, profile,
+  engine and clock speed; at least 5 days and 20 episodes; days with less than 90 % coverage, with a
+  fault of that kind or with doubtful readings are left out, and the alert says how many and why. Each
+  shows the usual range, what was observed, the number of episodes and the period they come from.
+  Without enough days they say nothing. **They were never checked against a real fault.**
+
+### Seen live, on an isolated stack
+
+One stack of its own (Compose project, ports, ROS domain 67, simulated devices only), the pilot farm,
+one farm day per engine. A watcher read `GET /api/runs/live` once a second; the alerts are those the
+history raised for the day ([`evidence/monitoring-live-4b.json`](evidence/monitoring-live-4b.json)).
+
+| Engine | Watched | What HARVEST said the tractors were meant to do | Alerts of the day |
+| --- | --- | --- | --- |
+| Lightweight | 300 s | an intent on each of 900 tractor rows: idle, travel, work | none |
+| MuJoCo | 960 s, into the next farm day | 2,880 rows; 141 s of `wait` / `charger_queue` | 2 × `charging.supply_limited` (information) |
+| Isaac Sim | 840 s | 2,520 rows; 145 s of `wait` / `charger_queue` | 1 × `charging.supply_limited` (information) |
+
+- On the MuJoCo and the Isaac Sim day the return-to-charge policy was switched on after the six tasks.
+  Two tractors drove to the two chargers and charged, a third was sent to charge by an operator and
+  **stood in the queue for more than two minutes: no stall alert**. An operator then ended one charge:
+  that tractor left its bay, the queued one drove in and charged. With that, approach, charge and
+  departure were watched in Isaac Sim as well (section 19 still said they were not).
+- Both chargers got 2.6 of 6.6 kW on the 10.5 kW connection. That was told as information
+  ("8.1 kW of charging is held back by the supply", with the chargers it concerns) and **not** as
+  `charging.no_delivery`.
+- The history took the intent over DDS, 100 % of the day covered (`motion.intent`, `origins: dds`).
+- `power.balance`, `telemetry.delayed`, `telemetry.stale` and `pv.below_expected` stayed silent on
+  all three days, also across the day roll.
+- **The statistical rules said nothing, as they should**: the stack had four completed Isaac Sim days,
+  and a baseline needs five ("there are 24 episodes from 4"). The extractors were run over those
+  recorded days, read only: six trips a day on every engine; the readings are in the evidence file.
+- rosbag2 on MuJoCo, while the trailer was towed: 819 of 819 messages came back identical
+  ([`rosbag-telemetry-mujoco-4b.json`](evidence/rosbag-telemetry-mujoco-4b.json)). For the two CPU
+  engines every stage says "renders nothing", from the engine to the broker's description.
+
+Two things were found by these runs and mended:
+
+| Found | Now |
+| --- | --- |
+| For one second after the policy gave a queued tractor its charger, the intent said "at the charger" while the tractor still stood at its waiting place: "arrived" was judged by the distance the engine reported for its old goal | judged against the place the policy named (`charging.plans()` carries it); a returning tractor is at its charger when the engine says docked or the policy has asked for the charge |
+| One picture of 128 was sent 55 mm from the renderer's camera. Its description named the cause: the frame gave, as its reference time, the step after the one its camera stood at ([`isaac-ros-cameras-outlier-4b.json`](evidence/isaac-ros-cameras-outlier-4b.json)) | a frame outside the tolerance is withheld and the frame after it is sent; counted as `tf_check.withheld`, shown in Diagnostics |
+
+### Changes somebody else may notice
+
+| Change | Where |
+| --- | --- |
+| `TractorMotion` has `intent`, `waitReason` and sometimes `waitUntilMin`; the motion rows of `GET /api/runs/live` have `intent`, `wait_reason`, `wait_until_min` | `server.py`, `fiware/entities.py` |
+| Seven rules more; `tractor.stalled`, `charging.no_delivery` and `telemetry.stale` are version 2 (an alert stored by version 1 keeps its own text). `charging.no_delivery` is a warning, not critical, where the source never reports whether the supply holds charging back | `analytics/rules.py` |
+| A day with a small grid connection now has informational alerts `charging.supply_limited` | the fixture day of `tests/test_fault_demonstration.py` has two |
+| The run record has `pv_profile`: a day started by the new code has another `config_hash` than the same farm before | `runs.py` |
+| A rule of the catalogue says `experimental`; an alert of such a rule carries `evidence.context.baseline` | `GET /api/analytics/catalog`, `web/stored.js` |
+| `GET /api/simulator/state` has `sensors.ros_cameras`; the ROS health document has `cameras` where it had `unsupported` | `simstate.py`, `ros_health.py` |
+| `scripts/validate_dds.py` has a part `pictures`, run by default | |
+| A control folder whose socket path would be longer than 107 bytes is refused with its reason (exit 2) | `control/controller.py` |
+| A failing Isaac self-test ends with exit code 1 (it ended with 0 before) | `scripts/run_isaac_sim.sh` |
+| The camera state's `tf_check` has `withheld`; the publisher's `skipped` has `disagrees` | `sensor_streams.py`, `simulators/isaac/ros_cameras.py` |
+| `charging.plans()` (new) names the place a tractor was sent to; `LiveTaskService.intents()` (new) | `charging.py`, `tasks.py` |
+
+### Limits
+
+- **Pictures exist on Isaac Sim's own network only** (this computer, loopback). The telemetry node and
+  the broker are on HARVEST's Docker network; the two meet only with `HARVEST_DDS_SCOPE=lan`. Then two
+  nodes would send `odom → base_link`: set `HARVEST_ISAAC_ROS_TF=cameras` for that case.
+- The hitch camera is not on ROS 2, and the trailer's frame is not on Isaac Sim's network. Pictures are
+  upscaled by the renderer (DLSS) from a smaller internal size. CameraInfo assumes the optical centre
+  in the middle of the picture; it was compared with the renderer's projection, not with a calibration
+  target.
+- HARVEST's pages never subscribe to a picture. That pictures arrive is shown only by a subscriber
+  (`scripts/ros_tools.py`). A Python subscriber sees about 3 pictures a second of the 5 that are sent:
+  the topic keeps one.
+- About one frame in several thousand names the step after the one its camera stands at (seen twice:
+  one of 4,261 pictures and one of 128; not once in 22,464). Such a frame is withheld now. That its
+  pixels belong to the earlier step is concluded from the renderer's camera for that frame; it was
+  not read from the picture itself.
+- The RViz2 layouts fit the 180 × 120 m pilot farm; on the large farm the view has to be moved.
+- **`pv.below_expected` compares with the farm's own plan**, which knows neither weather nor season,
+  and the simulated array follows that plan: on a simulated day it cannot fire. `power.balance` is
+  judged for the simulated farm only, where every term is reported.
+- **The statistical rules are experimental.** They were exercised with invented farm days and against
+  the days an isolated stack recorded, never against a real fault. A stack needs five comparable
+  completed days before they say anything; the readings of the engine group need seven. On Isaac Sim
+  the pace of a tractor in farm minutes depends on how fast the simulator runs: days with cameras
+  subscribed were two to four times slower than days without, and a baseline over both is wide.
+- Two candidates of the plan are not built: the delay from assignment to the start of a task, and PV
+  against comparable daylight. Both need days that this repository does not have.
+- The end of a wait (`waitUntilMin`) is given only where HARVEST itself has set one: the patience of
+  the charging policy. A tractor in the queue waits until a charger is free.
+- A tractor in the queue that stops more than 3 m short of its waiting place is meant to travel, and
+  would be called stalled after 45 s. That is the intention, and it was not seen.
+- The word in `TractorMotion.activity` (`idle`, `travelling`, `working`, `charging`) still names the
+  errand, not the motion: an assigned tractor that stands still is `travelling` there. The plan called
+  that a defect; it is kept, because stored days and the page read it, and `intent` says the rest.
+
+### Tests at the end of Phase 4B
+
+1,934 tests in 72 modules: all passed, the same one skipped (`test_canopy_clearance`). At `d94fb3a`
+there were 1,403 in 60. The complete run was repeated after the last change of code, from the main
+checkout, one module at a time (`.venv/bin/python -m unittest tests.<module>`), with
+`HARVEST_MUJOCO_PYTHON` pointing at `.venv-mujoco` and Chromium through Playwright.
+
+Twelve modules are new: `test_command_idempotency` and `test_sandbox_delivery`
+([section 18](#18-phase-4b-part-1-the-independent-review)); `test_charging_policy`,
+`test_charging_service`, `test_charging_api`, `test_charging_days`, `test_charging_browser`,
+`test_energy_calibration`, `test_telemetry_calibration` and `test_cross_track`
+([section 19](#19-phase-4b-part-2-simulated-tractor-operations)); `test_isaac_ros_cameras` and
+`test_monitoring` (this section). 23 of the modules that existed were extended or adapted.
+
+**On running stacks of their own**, with the real broker, real ROS 2 nodes and all three engines:
+`validate_dds.py command` 18 of 18 and `validate_dds.py pictures` 8 of 8 checks, the camera self-test
+in a real Isaac Sim, rosbag2 record and replay on both networks, and one farm day per engine
+([above](#seen-live-on-an-isolated-stack)).
+
+**Not tested**, beyond what [section 11](#11-tests) names: the parts `limits`, `sizes` and `early` of
+`validate_dds.py` end the test broker on purpose and were not run again; no command was sent to a
+real device; the statistical rules have not met a real fault; a farm day with a tractor that is really
+stuck was not run live (the stall alert is shown by the tests and by the recorded case).
+
+### Advice
+
+- Keep `HARVEST_CONTROL_DIR` short. A Unix socket path may have 107 bytes, and a scratch folder is
+  quickly longer; a symbolic link with a short name helps.
+- Each simulator session begins a farm day of its own at 08:00, with the first tasks at 09:00: one
+  minute after the engine connects there is something to watch.
+- Do not take `ros2 topic hz` for the rate of a picture topic; record it.
+- A patch script that cuts a file between two markers can take a class with it. That happened once to
+  `TelemetryFrozen` in `rules.py`; the suite named it at once, and the class was put back as it was.

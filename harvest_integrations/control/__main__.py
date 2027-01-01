@@ -38,7 +38,8 @@ from .manager import REASONS, SimulatorManager, default_control_dir, default_run
 
 #: Farm profile ids the controller accepts.  Mirrors farm/profiles.py; kept as a
 #: literal so the controller needs nothing but the standard library to start.
-KNOWN_PROFILES = ("pilot6_grid", "pilot6_offgrid_solar", "pilot6_agrivoltaics", "default")
+KNOWN_PROFILES = ("pilot6_grid", "pilot6_offgrid_solar", "pilot6_agrivoltaics", "default",
+                  "default_cross_tracks")
 
 
 def build_manager() -> SimulatorManager:

@@ -80,6 +80,8 @@ class IsaacSimStub(Node):
         self._last_step = now
 
     def _publish_telemetry(self, state: str = "running") -> None:
+        if not hasattr(self, "_speaker"):
+            self._speaker = contract.Speaker()
         message = contract.telemetry_message(
             simulator={
                 "kind": "stub",
@@ -88,10 +90,17 @@ class IsaacSimStub(Node):
                 "started_ts": self.kin._started,
                 "detail": "GPU-free stand-in (isaac-demo mode) -- same sync "
                           "core Isaac Sim runs",
+                # Said, not left to be guessed from a missing topic: the
+                # stand-in moves points.  It renders nothing, so it has no
+                # camera image to publish.
+                "ros_cameras": {"enabled": False, "available": False,
+                                "code": "no_renderer",
+                                "reason": "the stand-in renders nothing"},
             },
             entities=self.kin.telemetry_entities(),
             fingerprint=self.kin.scene_fingerprint,
             stats=self.kin.stats(),
+            speaker=self._speaker,
         )
         self._pub.publish(String(data=json.dumps(message)))
 

@@ -55,6 +55,7 @@ import uuid
 # dashboard and batch simulation work without harvest_integrations.
 try:
     from harvest_integrations import codec as fleet_codec
+    from harvest_integrations import commands as fleet_commands
     from harvest_integrations.runtime import FleetRuntime
     from harvest_integrations import diagnostics as fleet_diag
     from harvest_integrations import ros_health
@@ -459,6 +460,41 @@ def _get_fleet_runtime():
         return _FLEET_RUNTIME
 
 
+# ── One command, one effect ───────────────────────────────────────────────────
+# What became of every command that came with a name of its own (command_id):
+# harvest_integrations/commands.py.  It outlives the runtime, which is replaced
+# when another farm is chosen, and with $HARVEST_STATE_DIR also this process.
+_COMMAND_LEDGER = None
+_COMMAND_LEDGER_LOCK = threading.Lock()
+
+
+def _get_command_ledger():
+    global _COMMAND_LEDGER
+    with _COMMAND_LEDGER_LOCK:
+        if _COMMAND_LEDGER is None:
+            _COMMAND_LEDGER = fleet_commands.ledger_from_env()
+        return _COMMAND_LEDGER
+
+
+def _command_answer(outcome):
+    """``(document, HTTP status)`` for what became of a named command."""
+    named = {"command_id": outcome.command_id, "state": outcome.state,
+             "duplicate": outcome.duplicate}
+    result = outcome.result if isinstance(outcome.result, dict) else {}
+    if outcome.state == fleet_commands.DONE:
+        return {**result, **named}, 200
+    if outcome.state == fleet_commands.CONFLICT:
+        return {"error": "this command_id was used for another command; nothing was done",
+                "accepted": False, **named}, 409
+    if outcome.state == fleet_commands.EXECUTING:
+        return {"error": "this command is still being carried out; ask again",
+                "accepted": False, **named}, 503
+    said = result.get("error") or "what this command did is not known"
+    if outcome.state == fleet_commands.FAILED and not outcome.duplicate:
+        return {"error": f"fleet command failed: {said}", "accepted": False, **named}, 500
+    return {"error": said, "accepted": False, **named}, 409
+
+
 # ── Which farm day is this? ───────────────────────────────────────────────────
 def _get_run_recorder(cfg: Dict[str, Any], runtime):
     """The run recorder, told about the configuration now live."""
@@ -536,11 +572,13 @@ def _ros_document() -> Optional[Dict[str, Any]]:
 
 def _with_run(read) -> Dict[str, Any]:
     """``read()``'s document with the identity of the run it belongs to.  Asked
-    before and after: a reading taken across a change of run belongs to none."""
+    before and after: a reading taken across a change of run, or of the
+    simulator session that executes it, belongs to none."""
     before = _RUN_RECORDER.identity() if _RUN_RECORDER is not None else None
     document = read()
     after = _RUN_RECORDER.identity() if _RUN_RECORDER is not None else None
-    if after and before and after["run_id"] == before["run_id"]:
+    if after and before and after["run_id"] == before["run_id"] \
+            and after.get("session_id") == before.get("session_id"):
         # Held at either end counts as held: nothing measured then is the day's.
         held = "held" in (before["state"], after["state"])
         run = {**after, "state": "held" if held else after["state"]}
@@ -556,6 +594,9 @@ def _with_run(read) -> Dict[str, Any]:
     return document
 
 
+#: The largest body POST /api/charging reads (every setting at once is < 1 kB).
+CHARGING_MAX_BODY_BYTES = 4096
+
 # ── Live task service ─────────────────────────────────────────────────────────
 # HARVEST's task layer for the live stack: it reuses main.build_simulation_config
 # to CREATE the tasks and main.Scheduler to ASSIGN them, and turns the physical
@@ -564,6 +605,29 @@ def _with_run(read) -> Dict[str, Any]:
 # simulation module cannot be imported (the host numpy/matplotlib quirk).
 _TASK_SERVICE = None
 _TASK_SERVICE_ERROR = ""
+
+
+def _add_intents(motion, service, run) -> None:
+    """What each tractor is meant to be doing joins its motion summary
+    (harvest_integrations/intent.py): ``intent``, ``wait_reason`` and, only
+    where HARVEST itself has set an end to a wait, ``wait_until_min`` on the
+    farm day's own clock.  A summary without it stays as it is."""
+    rows = (motion or {}).get("tractors") or {}
+    if not rows:
+        return
+    try:
+        intents = service.intents()
+    except Exception:                                   # noqa: BLE001 - never the motion's harm
+        return
+    farm_min = (run or {}).get("farm_min")
+    for tractor_id, row in rows.items():
+        given = intents.get(tractor_id)
+        if not given:
+            continue
+        row["intent"], row["wait_reason"] = given["intent"], given["wait_reason"]
+        left = given.get("wait_left_min")
+        if left is not None and isinstance(farm_min, (int, float)):
+            row["wait_until_min"] = round(float(farm_min) + float(left), 2)
 
 
 def _get_task_service():
@@ -1077,7 +1141,8 @@ class Handler(BaseHTTPRequestHandler):
         control = _get_control()
         action = path[len("/api/simulator/"):]
         if control is None or action not in ("start", "stop", "restart-day", "camera",
-                                             "session", "recheck", "onboard", "ros"):
+                                             "session", "recheck", "onboard", "ros",
+                                             "charging"):
             self._simulator_reply(404, {"error": "unknown endpoint"})
             return
         peer = self.client_address[0]
@@ -1115,7 +1180,8 @@ class Handler(BaseHTTPRequestHandler):
                                                "message": messages[refused[1]]})
             return
         bucket = {"session": "session", "camera": "camera", "onboard": "camera",
-                  "recheck": "recheck", "ros": "ros"}.get(action, "start")
+                  "recheck": "recheck", "ros": "ros",
+                  "charging": "charging"}.get(action, "start")
         if action == "camera" and isinstance(self.headers.get("X-HARVEST-Gesture"), str):
             bucket = "camera"
         if not control.access.limiter.allow(peer, bucket):
@@ -1210,6 +1276,25 @@ class Handler(BaseHTTPRequestHandler):
                                                 "error": reply.get("reason") or "controller_error",
                                                 "message": reply.get("message"),
                                                 "next_action": reply.get("next_action")})
+                return
+
+            if action == "charging":
+                # The charging policy of the farm: its switch, and what an
+                # operator asks for one tractor (harvest_integrations/charging.py).
+                # Decided in this process; nothing of it goes to the host
+                # controller.  The same request without a browser: POST
+                # /api/charging.
+                service = _get_task_service()
+                if service is None:
+                    self._simulator_reply(503, {
+                        "accepted": False, "error": "task_service_unavailable",
+                        "message": "The task service is not running, so there is no "
+                                   "charging policy to ask."})
+                    return
+                answer = service.charging_command(payload)
+                if not answer.get("accepted"):
+                    answer = {**answer, "error": "refused", "message": answer.get("reason")}
+                self._simulator_reply(200 if answer.get("accepted") else 409, answer)
                 return
 
             if action == "recheck":
@@ -1480,9 +1565,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_OPTIONS(self):
-        if self.path.split("?")[0].startswith("/api/simulator"):
-            # No cross-origin access of any kind to the control routes: a
-            # preflight is answered with no permission in it.
+        if self.path.split("?")[0].startswith(("/api/simulator", "/api/charging")):
+            # No cross-origin access of any kind to the control routes, nor to
+            # the switch of the charging policy: a preflight is answered with
+            # no permission in it.
             self.send_response(403)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -1580,6 +1666,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/analytics/"):
             self._handle_analytics(path)
 
+        elif path == "/api/fleet/command":
+            self._handle_fleet_command_record()
+
         elif path == "/api/fleet/status":
             runtime = _get_fleet_runtime()
             if runtime is None:
@@ -1614,6 +1703,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(service.task_goals())
                 except Exception as e:
                     self._send_json({"error": f"task goals failed: {e}"}, 500)
+
+        elif path == "/api/charging":
+            self._handle_charging_document()
 
         elif path == "/api/diagnostics":
             if not _FLEET_AVAILABLE:
@@ -1721,6 +1813,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_integrations_status()
         elif path == "/api/tasks/progress":
             self._handle_task_progress()
+        elif path == "/api/charging":
+            self._handle_charging_command()
         else:
             self._send_json({"error": "unknown endpoint"}, 404)
 
@@ -1759,6 +1853,23 @@ class Handler(BaseHTTPRequestHandler):
         Body: ``{"commands": [{"type": "...", "target_id": "...", "value": ...}]}``
         (the schema shared with the FIWARE FarmCommand entity and the ROS 2
         bridge).  Returns one ack per command.
+
+        With ``"command_id": "<a name the sender chose>"`` the command is carried
+        out ONCE however often it is delivered (harvest_integrations/commands.py):
+        a repetition gets the first answer back with ``"duplicate": true`` and
+        touches nothing.  Whoever may send a command twice -- a broker, a bridge,
+        a client that tries again after a timeout -- must name it.  Answers then
+        carry ``command_id`` and ``state``:
+
+        200  ``done``           carried out now, or before (``duplicate``)
+        400                     not a command; nothing was done, the name is free
+        409  ``conflict``       the name was used for another command; nothing done
+        409  ``failed`` / ``indeterminate``   (a repetition) what the first
+                                delivery did is not known; it is not tried again
+        500  ``failed``         the fleet raised an error just now: not known
+        503  ``executing`` / ``unavailable``  still on its way, or the ledger
+                                cannot be written: nothing done by THIS request,
+                                try again with the same name
         """
         runtime = _get_fleet_runtime()
         if runtime is None:
@@ -1769,16 +1880,60 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self._send_json({"error": f"bad request: {e}"}, 400)
             return
-        try:
-            commands = fleet_codec.commands_from_payload(payload)
-        except (ValueError, KeyError) as e:
-            self._send_json({"error": f"invalid command payload: {e}"}, 400)
+        command_id = payload.get("command_id") if isinstance(payload, dict) else None
+        named = {} if command_id is None else {"command_id": command_id}
+        if command_id is not None and not (isinstance(command_id, str)
+                                           and fleet_commands.ID.fullmatch(command_id)):
+            self._send_json({"error": "command_id must be 1 to 128 characters of "
+                                      "A-Z a-z 0-9 _ . : -", "state": "rejected"}, 400)
             return
         try:
-            acks = runtime.submit(commands)
-            self._send_json(fleet_codec.acks_to_payload(acks))
-        except Exception as e:
-            self._send_json({"error": f"fleet command failed: {e}"}, 500)
+            commands = fleet_codec.commands_from_payload(payload)
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            self._send_json({"error": f"invalid command payload: {e}", **named,
+                             **({"state": "rejected"} if named else {})}, 400)
+            return
+        if command_id is None:
+            # Unnamed, as it always was: carried out as often as it is sent.
+            try:
+                acks = runtime.submit(commands)
+                self._send_json(fleet_codec.acks_to_payload(acks))
+            except Exception as e:
+                self._send_json({"error": f"fleet command failed: {e}"}, 500)
+            return
+        try:
+            outcome = _get_command_ledger().perform(
+                command_id, [fleet_codec.command_to_dict(c) for c in commands],
+                lambda: fleet_codec.acks_to_payload(runtime.submit(commands)))
+        except fleet_commands.LedgerError as e:
+            self._send_json({"error": f"the command ledger cannot be written, so nothing was "
+                                      f"done: {e}", **named, "state": "unavailable"}, 503)
+            return
+        self._send_json(*_command_answer(outcome))
+
+    def _handle_fleet_command_record(self):
+        """GET /api/fleet/command?command_id=... -- what became of a named command.
+        Without a name: the state of the ledger itself."""
+        if not _FLEET_AVAILABLE:
+            self._send_json({"error": "harvest_integrations not available"}, 501)
+            return
+        from urllib.parse import parse_qs, urlparse                 # noqa: PLC0415
+        wanted = (parse_qs(urlparse(self.path).query).get("command_id") or [None])[0]
+        ledger = _get_command_ledger()
+        if wanted is None:
+            self._send_json(ledger.status())
+            return
+        try:
+            outcome = ledger.get(wanted)
+        except fleet_commands.LedgerError as e:
+            self._send_json({"command_id": wanted, "state": "unavailable",
+                             "error": f"the command ledger cannot be read: {e}"}, 503)
+            return
+        if outcome is None:
+            self._send_json({"command_id": wanted, "state": "unknown",
+                             "error": "no command of this name is remembered"}, 404)
+            return
+        self._send_json(outcome.document())
 
     def _handle_demo_start(self):
         """POST /api/diagnostics/demo — start the cross-protocol demonstration.
@@ -1794,6 +1949,72 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"started": True})
         else:
             self._send_json({"error": "demo already running"}, 409)
+
+    def _handle_charging_document(self):
+        """GET /api/charging -- the charging policy: its settings, what it holds
+        of every tractor and charger, who waits, and the reasons in words.
+        Read-only, like /api/tasks."""
+        service = _get_task_service()
+        if service is None:
+            self._send_json({"error": "task service unavailable"
+                             + (f": {_TASK_SERVICE_ERROR}" if _TASK_SERVICE_ERROR else "")}, 501)
+            return
+        try:
+            self._send_json(service.charging_document())
+        except Exception as e:                                # noqa: BLE001
+            self._send_json({"error": f"charging document failed: {e}"}, 500)
+
+    def _handle_charging_command(self):
+        """POST /api/charging -- what a person asks of the charging policy.
+
+        ``{"enabled": true | false}`` switches it, ``{"settings": {...}}`` changes
+        settings while the farm runs (all of them or none: one wrong value and
+        nothing changes), ``{"tractor": id, "action": "auto" | "manual" | "charge"
+        | "release", "charger": id}`` is for one tractor.  Nothing is written to
+        a file, so a restart begins with the configuration again.
+
+        Like ``/api/fleet/command`` it asks for no sign-in: who reaches the port
+        is decided by where the launcher published it.  What it does refuse is a
+        BROWSER that says the request comes from another site -- a page that is
+        open in the same browser must not be able to switch this.  A client that
+        is no browser (curl, a script) sends neither header and is not meant.
+
+        200  accepted           403  from another site
+        400  refused, with ``reason`` (also: not JSON, not an object)
+        411 / 413  no length, or more than CHARGING_MAX_BODY_BYTES
+        """
+        service = _get_task_service()
+        if service is None:
+            self._send_private_json({"error": "task service unavailable"}, 501)
+            return
+        if (self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site")) and not (
+                _CONTROL_AVAILABLE and _PREVIEW_AVAILABLE
+                and control_access.same_origin_mutation(
+                    self.headers, preview_access.allowed_origins_from_env())):
+            self._send_private_json({
+                "accepted": False, "error": "cross_origin",
+                "reason": "This request did not come from the HARVEST dashboard."}, 403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._send_private_json({"accepted": False, "error": "length_required"}, 411)
+            return
+        if length < 0 or length > CHARGING_MAX_BODY_BYTES:
+            self._send_private_json({"accepted": False, "error": "too_large"}, 413)
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else None
+        except (ValueError, UnicodeDecodeError) as e:
+            self._send_private_json({"accepted": False, "reason": f"bad request: {e}"}, 400)
+            return
+        try:
+            answer = service.charging_command(payload)
+        except Exception as e:                                # noqa: BLE001
+            self._send_private_json({"accepted": False,
+                                     "error": f"charging command failed: {e}"}, 500)
+            return
+        self._send_private_json(answer, 200 if answer.get("accepted") else 400)
 
     def _handle_task_progress(self):
         """POST /api/tasks/progress — the simulator reports what physically happened.
@@ -1885,11 +2106,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "bad request"}, 400)
             return
         run = _RUN_RECORDER.current()
+        motion = _MOTION.document((run or {}).get("session_id")
+                                  if (run or {}).get("engine") else None)
+        _add_intents(motion, service, run)
         self._send_private_json({
             "schema": fleet_runs.SCHEMA, "server_time_unix": round(time.time(), 3),
             "run": run, "last_closed": _RUN_RECORDER.last_closed(),
-            "motion": _MOTION.document((run or {}).get("session_id")
-                                       if (run or {}).get("engine") else None),
+            "motion": motion,
             "outbox": _RUN_RECORDER.outbox.after(cursor, limit, last or None),
         })
 

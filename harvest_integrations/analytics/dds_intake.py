@@ -23,6 +23,12 @@ messages are refused, and the topic is reported.
 A value the broker is ASKED for does not say how old it is (``dds/values.py``).
 A document says so itself.  A plain value read back that way is stored only if
 the look before it, a moment ago, showed another one.
+
+TWO FORMS, TWO ACCOUNTS.  Documents and plain values reach the collector by a
+subscription each, and either may fail alone.  When each last came in, and when
+it last added to the history, is therefore kept per form (:data:`FORMS`), and
+when a reading was last stored per RUN: values that are kept as a recording of
+their own say nothing about the farm day, which is made of documents.
 """
 from __future__ import annotations
 
@@ -51,6 +57,10 @@ RIVAL_MS = 30_000
 _MAX_HOLES = 200
 
 NEW, LATE_ARRIVAL, REPEATED = "new", "late", "repeated"
+#: The two forms in which readings travel (dds/manifest.py).
+DOCUMENTS, VALUES = "documents", "values"
+FORMS = (DOCUMENTS, VALUES)
+_MAX_RUNS = 8
 
 
 class DdsIntake:
@@ -70,6 +80,12 @@ class DdsIntake:
         self.states: Dict[Tuple[str, str, str], str] = {}
         self.received_ms: Optional[int] = None          # when a DDS message last came in
         self.stored_ms: Optional[int] = None            # when one last added to the history
+        #: The same, for each form on its own.  A plain value "came in" when it
+        #: was new here, whether or not it is kept beside its document.
+        self.forms: Dict[str, Dict[str, Optional[int]]] = {
+            form: {"received_ms": None, "stored_ms": None} for form in FORMS}
+        #: run -> when a reading of it was last stored from DDS
+        self._kept: Dict[str, int] = {}
         self.undated = 0                                # plain values read back too late
         self.rivals: Dict[str, int] = {}                # topic -> when two publishers were seen
 
@@ -123,13 +139,14 @@ class DdsIntake:
             self.undated += before is not None and not values.same(found, before[0])
             return
         self._seen[key] = (found, received_ms, True)
+        self.forms[VALUES]["received_ms"] = received_ms
         self._waiting.append((received_ms, entry, local_id, sample, ms))
 
     def _oversized(self, kind: str, local_id: str, found: Dict[str, Any], received_ms: int,
                    result: Any) -> None:
         """Lost in the broker: its publisher should have held it back."""
         result.reject("dds_oversized")
-        self.received_ms = received_ms
+        self.received_ms = self.forms[DOCUMENTS]["received_ms"] = received_ms
         self.store.add_gap(
             "dds", "too_large", received_ms, received_ms, asset_id=manifest.asset_of(kind, local_id),
             detail="A message was longer than the broker takes (about 65500 characters). It kept "
@@ -159,20 +176,29 @@ class DdsIntake:
             if not reconciled:
                 result.duplicates += 1
             return
-        self.received_ms = received_ms
-        if message.withheld:
+        self.received_ms = self.forms[DOCUMENTS]["received_ms"] = received_ms
+        if message.withheld and entry.content != manifest.EVENT:
             self._withheld(source, message, asset, result)
-        before = result.stored + result.events
+        before, readings = result.stored + result.events, result.stored
         if entry.content == manifest.OBSERVATION:
             if not reconciled:
                 self.ingestor.origins.dds_heard_ms = received_ms
             self._readings(message, source["source_id"], received_ms, reconciled, result)
+            if result.stored > readings and message.run_id is not None:
+                self._keep(message.run_id, received_ms)
         elif entry.content == manifest.RUN:
             self._run(payload, period, message, received_ms, result)
         else:
-            self._event(payload, received_ms, result)
+            self._event(payload, message, source, asset, received_ms, result)
         if result.stored + result.events > before:
-            self.stored_ms = received_ms
+            self.stored_ms = self.forms[DOCUMENTS]["stored_ms"] = received_ms
+
+    def _keep(self, run_id: str, received_ms: int) -> None:
+        """A reading of this run was stored from DDS just now."""
+        self._kept.pop(run_id, None)                    # the newest last
+        self._kept[run_id] = received_ms
+        while len(self._kept) > 4 * _MAX_RUNS:
+            del self._kept[next(iter(self._kept))]
 
     # ------------------------------------------------------------- publishers --
     def _source(self, topic: str, stream: str, kind: str, participant: Optional[str],
@@ -225,18 +251,38 @@ class DdsIntake:
 
     def _number(self, source: Dict[str, Any], message: Message, asset: str, reconciled: bool
                 ) -> str:
-        """Is this number new, was it missing, or is it here already?"""
+        """Is this number new, was it missing, or is it here already?
+
+        What is known of a publisher is the range of its numbers that was heard,
+        ``first_seq`` to ``last_seq``, and the holes in it.  Inside the range a
+        number that fills no hole is here already.  OUTSIDE it nothing is known:
+        the first number heard is not the first one published (the collector
+        came later, or the newest message was read back from the broker while
+        the ones before it were still on their way).  A number below the range
+        is therefore a message like any other, the range begins with it from
+        then on, and what lies between it and the old beginning was published
+        and has not arrived."""
         seq, last = message.seq, source["last_seq"]
         if last is None:
-            source.update(first_seq=seq, last_seq=seq, received=1, last_ms=message.sent_ms,
-                          dirty=True)
+            source.update(first_seq=seq, last_seq=seq, received=1, first_ms=message.sent_ms,
+                          last_ms=message.sent_ms, dirty=True)
             return NEW
         if seq > last:
             if seq > last + 1:
-                self._hole(source, last + 1, seq - 1, message, asset)
+                self._hole(source, last + 1, seq - 1, source["last_ms"],
+                           max(source["last_ms"], message.sent_ms), message, asset)
             source.update(last_seq=seq, received=source["received"] + 1,
                           last_ms=max(source["last_ms"], message.sent_ms), dirty=True)
             return NEW
+        first = source["first_seq"]
+        if first is not None and seq < first:
+            began = min(source["first_ms"], message.sent_ms)
+            if seq < first - 1:
+                self._hole(source, seq + 1, first - 1, began, source["first_ms"], message, asset,
+                           before=True)
+            source.update(first_seq=seq, first_ms=began, received=source["received"] + 1,
+                          dirty=True)
+            return LATE_ARRIVAL
         for hole in source["holes"]:
             if hole[0] <= seq <= hole[1]:
                 self._fill(source, hole, seq)
@@ -247,12 +293,15 @@ class DdsIntake:
             source.update(duplicates=source["duplicates"] + 1, dirty=True)
         return REPEATED
 
-    def _hole(self, source: Dict[str, Any], first: int, last: int, message: Message, asset: str
-              ) -> None:
+    def _hole(self, source: Dict[str, Any], first: int, last: int, start_ms: int, end_ms: int,
+              message: Message, asset: str, before: bool = False) -> None:
+        """Numbers ``first`` to ``last`` were published between the two moments
+        and are not here.  ``before``: the message that shows it was sent before
+        them, not after."""
         gap = self.store.add_gap(
-            "dds", "messages_lost", source["last_ms"], max(source["last_ms"], message.sent_ms),
-            asset_id=asset, run_id=message.run_id, farm_end=message.farm_min,
-            detail=_lost(first, last))
+            "dds", "messages_lost", start_ms, end_ms, asset_id=asset, run_id=message.run_id,
+            detail=_lost(first, last),
+            **({"farm_start": message.farm_min} if before else {"farm_end": message.farm_min}))
         source["holes"].append([first, last, gap])
         del source["holes"][:-_MAX_HOLES]
         source.update(missing=source["missing"] + last - first + 1, dirty=True)
@@ -270,13 +319,15 @@ class DdsIntake:
         else:
             self.store.db.execute("DELETE FROM gaps WHERE gap_id = ?", (gap,))
 
-    def _withheld(self, source: Dict[str, Any], message: Message, asset: str, result: Any) -> None:
+    def _withheld(self, source: Dict[str, Any], message: Message, asset: str, result: Any) -> int:
+        """The publisher left something out: counted on its topic, and a gap
+        where the history lacks it.  Returns that gap."""
         what = message.withheld or {}
         size, limit = what.get("bytes"), what.get("limit")
         assets = [a for a in what.get("assets") or () if isinstance(a, str)] or [asset]
         source.update(withheld=source["withheld"] + 1, dirty=True)
         result.withheld += 1
-        self.store.add_gap(
+        return self.store.add_gap(
             "dds", "too_large", message.sent_ms, message.sent_ms, asset_id=assets[0][:120],
             run_id=message.run_id, farm_start=message.farm_min, farm_end=message.farm_min,
             detail=f"The publisher held back {size} bytes; the broker takes {limit}."
@@ -318,13 +369,33 @@ class DdsIntake:
             return
         self.ingestor.run_entity(run["run_id"], entity, received_ms, result, origin=DDS)
 
-    def _event(self, event: Dict[str, Any], received_ms: int, result: Any) -> None:
-        self.ingestor.store_event({
+    def _event(self, event: Dict[str, Any], message: Message, source: Dict[str, Any], asset: str,
+               received_ms: int, result: Any) -> None:
+        """An event, or the outline of one that was too large for one text.  The
+        whole record comes over HTTP (the outbox): where that is here already,
+        nothing is missing, and the outline is one more copy of it."""
+        notice = message.withheld
+        parts = [p for p in (notice or {}).get("parts") or () if isinstance(p, str)] \
+            or (["data"] if notice else [])
+        became = self.ingestor.store_event({
             "event_id": event["event_id"], "stream_id": event.get("stream_id"),
             "seq": event.get("seq"), "run_id": event.get("run_id"), "kind": event.get("kind"),
             "ms": int(round(float(event["ts"]) * 1000)), "farm": event.get("farm_min"),
             "subject": event.get("subject"), "tractor_id": event.get("tractor_id"),
-            "data": event.get("data")}, received_ms, result, origin=DDS)
+            "data": event.get("data")}, received_ms, result, origin=DDS, missing=parts,
+            source=source["source_id"], message_seq=message.seq)
+        if not notice:
+            return
+        if became != self.ingestor.STORED:
+            # Held back on this way and whole in the history: counted on the
+            # topic, and no gap.
+            source.update(withheld=source["withheld"] + 1, dirty=True)
+            return
+        message.run_id = event.get("run_id") if isinstance(event.get("run_id"), str) else None
+        message.farm_min = event.get("farm_min") if isinstance(
+            event.get("farm_min"), (int, float)) else None
+        self.ingestor.outline_gap(event["event_id"],
+                                  self._withheld(source, message, asset, result))
 
     # ------------------------------------------------------- values on their own --
     def due(self, now_ms: int, result: Any) -> None:
@@ -358,7 +429,8 @@ class DdsIntake:
         if self.ingestor.store_reading(
                 run, metric, asset, ms, sample.data, None, received_ms, sample.stamp is None, result,
                 source=source["source_id"], seq=sample.stamp or ms * 100):
-            self.stored_ms = received_ms
+            self.stored_ms = self.forms[VALUES]["stored_ms"] = received_ms
+            self._keep(run["run_id"], received_ms)
             source.update(received=source["received"] + 1, last_ms=max(source["last_ms"], ms),
                           dirty=True)
 
@@ -385,12 +457,12 @@ class DdsIntake:
             if source.pop("dirty", False):
                 self.store.db.execute(
                     "UPDATE sources SET participant = ?, first_seq = ?, last_seq = ?, received = ?, "
-                    "duplicates = ?, missing = ?, withheld = ?, holes = ?, last_ms = ? "
-                    "WHERE source_id = ?",
+                    "duplicates = ?, missing = ?, withheld = ?, holes = ?, first_ms = ?, "
+                    "last_ms = ? WHERE source_id = ?",
                     (source["participant"], source["first_seq"], source["last_seq"],
                      source["received"], source["duplicates"], source["missing"],
                      source["withheld"], json.dumps(source["holes"], separators=(",", ":")),
-                     source["last_ms"], source["source_id"]))
+                     source["first_ms"], source["last_ms"], source["source_id"]))
 
     def status(self) -> Dict[str, Any]:
         """What the collector knows of the DDS side, for its status."""
@@ -401,14 +473,28 @@ class DdsIntake:
             "SELECT topic, stream, kind, participant, first_seq, last_seq, received, duplicates, "
             "missing, withheld, first_ms, last_ms FROM sources WHERE source_id IN "
             "(SELECT MAX(source_id) FROM sources GROUP BY topic) ORDER BY topic LIMIT 60")]
-        recording = self.store.db.execute(
-            "SELECT 1 FROM runs WHERE state = 'active' AND run_pk IN (SELECT run_pk FROM origins "
-            "WHERE origin = 'dds') LIMIT 1").fetchone() is not None
+        # The days and recordings that are being made of DDS data, the newest
+        # first: a farm day of documents, a recording of values on their own.
+        runs = [{"run_id": row["run_id"], "form": VALUES if row["source_kind"] == "ros"
+                 else DOCUMENTS, "stored_ms": self._kept.get(row["run_id"])}
+                for row in self.store.db.execute(
+                    "SELECT run_id, source_kind FROM runs WHERE state = 'active' AND run_pk IN "
+                    "(SELECT run_pk FROM origins WHERE origin = 'dds') ORDER BY run_pk DESC "
+                    "LIMIT ?", (_MAX_RUNS,))]
+        recording = bool(runs)
         newest = max(self.received_ms or 0, *self.rivals.values(), 0)
         self.rivals = {t: at for t, at in self.rivals.items() if newest - at < RIVAL_MS}
+        outlines = self.store.db.execute(
+            "SELECT COUNT(*), MIN(received_ms), MAX(received_ms) FROM events "
+            "WHERE incomplete IS NOT NULL").fetchone()
         return {"received_ms": self.received_ms, "stored_ms": self.stored_ms,
-                "recording": recording, "attributes": counts, "topics": rows,
-                "undated": self.undated, "second_publisher": dict(self.rivals)}
+                "forms": {form: dict(times) for form, times in self.forms.items()},
+                "recording": recording, "runs": runs, "attributes": counts, "topics": rows,
+                "undated": self.undated, "second_publisher": dict(self.rivals),
+                # Events of which only the outline is here; their record is
+                # expected over HTTP.
+                "outlines": {"count": int(outlines[0]), "oldest_ms": outlines[1],
+                             "newest_ms": outlines[2]}}
 
 
 def _topic(entry: manifest.Topic, local_id: str) -> str:
@@ -422,4 +508,4 @@ def _lost(first: int, last: int, count: Optional[int] = None) -> str:
             f"(number {first}{f' to {last}' if last != first else ''}).")
 
 
-__all__ = ["DdsIntake", "RECORDING_PREFIX"]
+__all__ = ["DOCUMENTS", "DdsIntake", "FORMS", "RECORDING_PREFIX", "VALUES"]

@@ -132,8 +132,10 @@ class Command:
 
     # ergonomic constructors --------------------------------------------------
     @staticmethod
-    def request_charge(tractor_id: str) -> "Command":
-        return Command(CommandType.REQUEST_CHARGE, tractor_id)
+    def request_charge(tractor_id: str, charger_id: Optional[str] = None) -> "Command":
+        """``charger_id``: the charger to take.  None, as before: whichever is
+        free.  A plant that cannot be told a charger takes the request anyway."""
+        return Command(CommandType.REQUEST_CHARGE, tractor_id, charger_id)
 
     @staticmethod
     def release_charge(tractor_id: str) -> "Command":

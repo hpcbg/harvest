@@ -124,6 +124,10 @@ class OpcUaDeviceIO:
             raise ConnectionError(
                 f"OPC-UA device {self._endpoint.device_id} unreachable at {self._url}"
             )
+        if spec.name not in self._nodes:
+            # An optional point this device does not have.  Nothing is wrong with
+            # the connection, and it is not dropped for it.
+            raise LookupError(f"Device {self._endpoint.device_id} has no node for {point!r}")
         try:
             node = self._nodes[spec.name]
             # Preserve the server-declared type: write back what we read.

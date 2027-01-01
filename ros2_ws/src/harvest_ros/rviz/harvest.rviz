@@ -1,0 +1,228 @@
+# HARVEST in RViz2: the farm from above.
+#
+#   python3 scripts/ros_tools.py rviz
+#
+# The tractors' frames (with their trailers), odometry and planned routes, as
+# harvest_telemetry publishes them on HARVEST's Docker network, with every
+# simulation engine.  Isaac Sim's cameras are in another place and have a
+# layout of their own: harvest_cameras.rviz (ros_tools.py rviz --island isaac).
+#
+# Fixed frame "map": metres, x east, y north, origin at the farm's south-west
+# corner.  The view shows the 180 m x 120 m farm of the shipped profiles; a
+# larger farm needs the mouse wheel.  Times are real time (UTC); leave
+# use_sim_time off.
+Panels:
+  - Class: rviz_common/Displays
+    Help Height: 0
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.55
+    Tree Height: 420
+  - Class: rviz_common/Views
+    Expanded:
+      - /Current View1
+    Name: Views
+    Splitter Ratio: 0.5
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.5
+      Cell Size: 10
+      Class: rviz_default_plugins/Grid
+      Color: 150; 150; 150
+      Enabled: true
+      Line Style:
+        Line Width: 0.03
+        Value: Lines
+      Name: Ground (10 m)
+      Normal Cell Count: 0
+      Offset:
+        X: 90
+        Y: 90
+        Z: 0
+      Plane: XY
+      Plane Cell Count: 18
+      Reference Frame: map
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Frame Timeout: 5
+      Frames:
+        All Enabled: false
+        tractor_1/odom:
+          Value: false
+        tractor_2/odom:
+          Value: false
+        tractor_3/odom:
+          Value: false
+      Marker Scale: 30
+      Name: TF
+      Show Arrows: false
+      Show Axes: true
+      Show Names: true
+      Update Interval: 0
+      Value: true
+    - Angle Tolerance: 0.5
+      Class: rviz_default_plugins/Odometry
+      Covariance:
+        Value: false
+      Enabled: true
+      Keep: 12
+      Name: Odometry tractor_1
+      Position Tolerance: 4
+      Shape:
+        Alpha: 1
+        Axes Length: 1
+        Axes Radius: 0.1
+        Color: 230; 120; 20
+        Head Length: 2.4
+        Head Radius: 1.4
+        Shaft Length: 3.6
+        Shaft Radius: 0.5
+        Value: Arrow
+      Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_1/odom
+      Value: true
+    - Angle Tolerance: 0.5
+      Class: rviz_default_plugins/Odometry
+      Covariance:
+        Value: false
+      Enabled: true
+      Keep: 12
+      Name: Odometry tractor_2
+      Position Tolerance: 4
+      Shape:
+        Alpha: 1
+        Axes Length: 1
+        Axes Radius: 0.1
+        Color: 40; 140; 220
+        Head Length: 2.4
+        Head Radius: 1.4
+        Shaft Length: 3.6
+        Shaft Radius: 0.5
+        Value: Arrow
+      Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_2/odom
+      Value: true
+    - Angle Tolerance: 0.5
+      Class: rviz_default_plugins/Odometry
+      Covariance:
+        Value: false
+      Enabled: true
+      Keep: 12
+      Name: Odometry tractor_3
+      Position Tolerance: 4
+      Shape:
+        Alpha: 1
+        Axes Length: 1
+        Axes Radius: 0.1
+        Color: 60; 170; 90
+        Head Length: 2.4
+        Head Radius: 1.4
+        Shaft Length: 3.6
+        Shaft Radius: 0.5
+        Value: Arrow
+      Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_3/odom
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 230; 120; 20
+      Enabled: true
+      Line Style: Billboards
+      Line Width: 0.6
+      Name: Route tractor_1
+      Pose Style: None
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_1/path
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 40; 140; 220
+      Enabled: true
+      Line Style: Billboards
+      Line Width: 0.6
+      Name: Route tractor_2
+      Pose Style: None
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_2/path
+      Value: true
+    - Alpha: 1
+      Buffer Length: 1
+      Class: rviz_default_plugins/Path
+      Color: 60; 170; 90
+      Enabled: true
+      Line Style: Billboards
+      Line Width: 0.6
+      Name: Route tractor_3
+      Pose Style: None
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_3/path
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 38; 42; 46
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: true
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Angle: 0
+      Class: rviz_default_plugins/TopDownOrtho
+      Enable Stereo Rendering:
+        Value: false
+      Invert Z Axis: false
+      Name: Current View
+      Near Clip Distance: 0.01
+      Scale: 6
+      Target Frame: map
+      Value: TopDownOrtho (rviz_default_plugins)
+      X: 90
+      Y: 60
+    Saved: ~
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 1000
+  Hide Left Dock: false
+  Hide Right Dock: false
+  Width: 1640
+  X: 0
+  Y: 0

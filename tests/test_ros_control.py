@@ -103,6 +103,40 @@ class TestSwitch(SwitchCase):
         self.ros.switch(True)
         self.assertEqual((self.settle()["phase"], self.ros.status()["reason"]), ("on", None))
 
+    def test_off_is_confirmed_by_docker_and_by_nothing_else(self):
+        """Review finding 4: any exit code of the stop used to pass for "off"."""
+        self.assertIsNone(self.ros.status()["stopped_unix"], "nobody stopped anything yet")
+        self.ros.switch(True)
+        self.assertIsNone(self.settle()["stopped_unix"])
+        began = time.time()
+        self.ros.switch(False)
+        status = self.settle()
+        self.assertEqual(status["phase"], "off")
+        self.assertGreaterEqual(status["stopped_unix"], round(began, 3))
+        self.assertLessEqual(status["asked_unix"], status["stopped_unix"] + 0.001,
+                             "asked first, stopped after")
+        self.ros.switch(True)                               # and it may run again
+        self.assertIsNone(self.settle()["stopped_unix"])
+
+    def test_a_stop_that_failed_is_not_off(self):
+        self.ros.switch(True)
+        self.settle()
+        for fail, want in (({"stop": (1, "cannot stop container")}, "stop_failed"),
+                           ({"stop": (124, "timed out")}, "stop_failed"),
+                           ({"docker": (None, "no docker")}, "no_docker")):
+            with self.subTest(reason=want):
+                self.commands.fail = fail
+                self.ros.switch(False)
+                status = self.settle()
+                self.assertEqual((status["phase"], status["reason"], status["stopped_unix"]),
+                                 ("failed", want, None))
+                self.assertTrue(status["message"] and status["next_action"])
+        self.commands.fail = {}
+        self.ros.switch(False)                              # the operator tries again
+        status = self.settle()
+        self.assertEqual((status["phase"], status["reason"]), ("off", None))
+        self.assertIsNotNone(status["stopped_unix"])
+
     def test_quick_clicks_end_in_the_last_wish(self):
         self.commands.gate = threading.Event()
         self.ros.switch(True)

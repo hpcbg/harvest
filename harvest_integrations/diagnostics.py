@@ -35,7 +35,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from harvest_control.interface import Command
 
-from . import activity, ros_health
+from . import activity, ros_health, sensor_streams
 from .analytics import http as analytics_http
 from .dds import health as dds_health, mapping
 from .fiware.client import ContextBrokerClient
@@ -212,7 +212,8 @@ def _probe_dds(wanted: Optional[bool], stopped_unix: Optional[float] = None) -> 
         except (mapping.MappingError, OSError) as exc:
             return {"schema": dds_health.SCHEMA, "state": "mapping_differs", "links": [],
                     "topics": [], "message": f"No topic mapping for this configuration: {exc}",
-                    "next_action": None, "newest_ms": None, "digest": None, "recorder": None}
+                    "next_action": None, "newest_ms": None, "digest": None, "recorder": None,
+                    "behind": [], "concerns": []}
         status, history = analytics_http.answer(analytics_http.PREFIX + "health", {})
         recorder = (history.get("collector") or {}).get("dds") if status == 200 else None
         return dds_health.document(ContextBrokerClient(orion_url(), timeout_s=1.5), topics,
@@ -243,7 +244,9 @@ _ROS_ROW = {"delivering": HEALTHY, "waiting": HEALTHY, "starting": UNKNOWN, "unv
 _DDS_ROW = {"recorded": HEALTHY, "arriving": HEALTHY, "off": INACTIVE,
             "broker_unreachable": INACTIVE, "dds_not_enabled": INACTIVE, "no_sample": UNKNOWN,
             "mapping_differs": FAILED, "no_type_information": FAILED, "stale": FAILED,
-            "not_recorded": FAILED}
+            # Stored, but not all of it or not as it should be: no other word of
+            # this page says "look at it", and its text says what exactly.
+            "not_recorded": FAILED, "degraded": FAILED}
 
 
 def collect(runtime, clients: ClientRegistry, tasks: Any = None,
@@ -327,6 +330,7 @@ def collect(runtime, clients: ClientRegistry, tasks: Any = None,
     # Do the simulated tractors learn what they did, and does their energy add up?
     if batteries is not None:
         name, state, detail, extra = batteries
+        _name_calibration(tasks, snapshot, extra)
         svc(name, state, detail, **extra)
 
     # FIWARE: broker, datastore, sync daemon.
@@ -609,6 +613,38 @@ def _tasks_row(service: Any) -> tuple[str, str, str, Dict[str, Any]]:
 _ROUNDING_KWH = 0.0015
 
 
+def _name_calibration(tasks: Any, snapshot: Any, extra: Dict[str, Any]) -> None:
+    """Says with the batteries when the consumption model is calibrated, and
+    when the devices do not follow what HARVEST was started with.
+
+    HARVEST puts the PTO factor into each task; the devices read the kWh per km
+    and per hour of standing themselves.  A device simulator from before the
+    calibration, or one that does not see the same configuration, goes on with
+    the nominal values: then the two halves of one model disagree, and a battery
+    level means neither.
+    """
+    try:
+        calibration = tasks.energy_calibration()
+    except AttributeError:
+        return
+    if not calibration:
+        return
+    facts = extra.setdefault("facts", [])
+    facts.append(calibration["label"])
+    used = next((t.energy_use.get("parameters") for t in snapshot.tractors if t.energy_use), None)
+    apart = []
+    if calibration.get("applied") and used:
+        for name in ("driving_kwh_per_km", "idle_kwh_per_h"):
+            wanted, have = calibration.get(name), used.get(name)
+            if wanted is not None and have is not None and abs(float(have) - wanted) > 1e-9:
+                apart.append(f"{name} {float(have):g} instead of {wanted:g}")
+    if apart:
+        facts.append("THE DEVICES DO NOT FOLLOW THE CALIBRATION (" + ", ".join(apart)
+                     + "): stop HARVEST and start it again, so that the device simulator "
+                     "reads the same configuration.")
+    extra["energy_calibration"] = {**calibration, "devices_follow": not apart}
+
+
 def _battery_row(status: Dict[str, Any], snapshot: Any
                  ) -> Optional[tuple[str, str, str, Dict[str, Any]]]:
     """The energy balance of the simulated tractors (simulators/battery.py): an
@@ -666,6 +702,56 @@ def _battery_row(status: Dict[str, Any], snapshot: Any
             "charged - used = now.", extra)
 
 
+def _camera_fact(told: Any) -> Optional[str]:
+    """One line about the camera topics on ROS 2, from the simulator's own
+    account of them (``sensor_streams``); None when it gave none.  What it says
+    it sends -- nothing here subscribes, because a subscriber makes it render."""
+    report = sensor_streams.checked(told)
+    if report is None:
+        return None
+    facts = sensor_streams.summary(report)
+    if not facts["available"]:
+        return f"ROS 2 cameras: not published — {facts['detail']}"
+    network = facts.get("network") or {}
+    reach = {"loopback": "for programs on this computer",
+             "lan": "for every machine on the network",
+             "project": "for HARVEST's containers"}.get(network.get("scope") or "")
+    where = f"ROS domain {network.get('domain_id', '?')}" + (f", {reach}" if reach else "")
+    if not facts["subscribed"]:
+        line = (f"ROS 2 cameras: on demand — none of {facts['cameras']} subscribed, so nothing "
+                f"is rendered for ROS 2 ({where})")
+    else:
+        rate = f" at {facts['rate_hz']:g} Hz" if facts.get("rate_hz") else ""
+        line = (f"ROS 2 cameras: on demand — {facts['publishing']} of {facts['cameras']} "
+                f"sending{rate}, {facts['subscribed']} subscribed ({where})")
+        if facts["refused"]:
+            line += (f"; {facts['refused']} not rendered, more are subscribed than it renders "
+                     "at a time")
+        if facts["failed"]:
+            line += f"; {facts['failed']} could not be rendered"
+        if facts.get("sync") == "reference_time":
+            line += "; each picture carries the time of the step it shows"
+        elif facts.get("sync"):
+            line += "; pictures are stamped with the newest step (the renderer gave no time)"
+        check = facts.get("tf_check") or {}
+        if check.get("frames") and check.get("max_m") is not None \
+                and check.get("max_deg") is not None:
+            line += (f"; camera frames against the renderer's over {check['frames']} pictures: "
+                     f"at most {check['max_m'] * 1000:.1f} mm, {check['max_deg']:.3f}°")
+            if check.get("outside") and check.get("tolerance_m") is not None \
+                    and check.get("tolerance_deg") is not None:
+                # One step of a driving tractor is tens of millimetres: such a
+                # picture was sent with the pose of a neighbouring step.
+                line += (f" ({check['outside']} of them more than "
+                         f"{check['tolerance_m'] * 1000:g} mm or {check['tolerance_deg']:g}° off)")
+        if check.get("withheld"):
+            # A frame whose camera stood where another step had it: not sent,
+            # the frame after it was taken instead.
+            line += (f"; {check['withheld']} frame{'s' if check['withheld'] != 1 else ''} "
+                     "withheld because the renderer's camera did not fit its step")
+    return line + ". Pictures stay on ROS 2; FIWARE gets none."
+
+
 #: How many tractors get their own line before the list is summarised.  This is
 #: an OPERATIONAL diagnostics view, not a simulation monitor: enough to see that
 #: the fleet is synchronised and what the one interesting tractor is doing, and
@@ -716,6 +802,10 @@ def _isaac_facts(sim: Dict[str, Any], ros: Dict[str, Any]) -> List[str]:
     elif preview:
         facts.append(f"browser preview: {preview.get('state', '?')}"
                      + (f" ({preview['reason']})" if preview.get("reason") else ""))
+
+    cameras = _camera_fact(sim.get("ros_cameras"))
+    if cameras:
+        facts.append(cameras)
 
     if ros:
         facts.append(
@@ -830,6 +920,22 @@ class CrossProtocolDemo:
             "chargers": {c.id: round(c.power_kw, 2) for c in snap.chargers},
         }
 
+    @staticmethod
+    def _why_no_charge(snap, tractor_id: str) -> str:
+        """What the last reading shows of a charge that was asked for and not seen."""
+        on = next((c for c in snap.chargers if c.occupied_by == tractor_id), None)
+        if on is None:
+            taken = ", ".join(f"{c.id}: {c.occupied_by or 'free'}" for c in snap.chargers)
+            return (f"no charger took {tractor_id} on within 25 s ({taken or 'no charger'}): "
+                    f"the request was accepted and is released again")
+        if on.power_kw <= 0.05:
+            unmet = (snap.grid.energy or {}).get("unmet_charging_kw")
+            limited = (f": the supply is limited, {float(unmet):.2f} kW of charging demand "
+                       f"is not served" if isinstance(unmet, (int, float)) and unmet > 0.05 else "")
+            return f"{tractor_id} is on {on.id}, which delivers no power{limited}"
+        return (f"{tractor_id} is on {on.id} ({on.power_kw:.2f} kW) but does not report "
+                f"charging")
+
     def _run(self, runtime) -> None:
         try:
             protocols = {d["id"]: d["protocol"] for d in runtime.device_diagnostics()}
@@ -841,6 +947,13 @@ class CrossProtocolDemo:
             if (runtime.status().get("activity") or {}).get("state") == activity.HELD:
                 self._finish(False, "the farm day is paused, so no energy flows: start the "
                                     "simulator again and repeat this")
+                return
+            if snap.chargers and not snap.free_chargers():
+                # A request would only wait (the charging policy, or a person,
+                # has every charger in use): say so instead of timing out.
+                taken = ", ".join(f"{c.id}: {c.occupied_by}" for c in snap.chargers)
+                self._finish(False, f"no charger is free ({taken}), so a charge request would "
+                                    f"only wait: repeat this when a charger is free")
                 return
             tractor = min(candidates, key=lambda t: t.soc_pct)
             t_proto = protocols.get(tractor.id, "?")
@@ -875,10 +988,10 @@ class CrossProtocolDemo:
                     charging_snap = snap
                     break
             if charging_snap is None:
-                self._step("Cross-protocol effect", "fail",
-                           "tractor never showed as charging with charger power")
+                why = self._why_no_charge(snap, tractor.id)
+                self._step("Cross-protocol effect", "fail", why, self._grid_view(snap))
                 runtime.submit([Command.release_charge(tractor.id)])
-                self._finish(False, "charging not observed")
+                self._finish(False, "charging not observed: " + why)
                 return
             active = [c for c in charging_snap.chargers if c.power_kw > 0.05]
             self._step(

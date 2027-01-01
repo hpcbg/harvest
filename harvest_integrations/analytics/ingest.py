@@ -23,7 +23,7 @@ import math
 import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
-from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Deque, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..dds import manifest
 from . import catalog
@@ -42,10 +42,23 @@ RUN_START_SLACK_MS = 1_500
 
 _LOCAL_ID = re.compile(r"[A-Za-z0-9_.\-]{1,120}")
 _RUN_ID = re.compile(r"[A-Za-z0-9\-]{8,64}")
+#: The events the history keeps, by the family of their kind: a run's own
+#: (``run.started``), a task's transitions (``task.assigned``) and what the
+#: charging policy did (``charging.returning``, charging.py).  Anything else is
+#: refused -- and since events are numbered at their source, a refused one is a
+#: missing number, which the history reports as an event that was lost
+#: (``events.lost``).  A new family therefore has to be named here BEFORE
+#: anything records it.
+EVENT_KIND = r"(run|task|charging)\.[a-z_]{1,40}"
 _DEFAULT_CONTEXT = "https://uri.etsi.org/ngsi-ld/default-context/"
 _MAX_TEXT = 200
 #: A few seconds of a whole farm's readings.
 _MAX_HELD = 20_000
+#: What became of one copy of an event (Ingestor.store_event).
+STORED, COMPLETED, REPEATED, REFUSED = "stored", "completed", "repeated", "refused"
+#: The transitions whose record says more about the run than that they happened:
+#: when their details come after their outline, they are applied once more.
+_TOLD_BY_ITS_DATA = ("run.started", "run.closed")
 
 
 @dataclass
@@ -69,6 +82,7 @@ class Result:
     superseded: int = 0             # told by the other way into the broker already
     withheld: int = 0               # the publisher said it was too large to send
     events: int = 0
+    completed: int = 0              # an event of which only the outline was here
     rejected: Counter = field(default_factory=Counter)
     observations: List[Observation] = field(default_factory=list)
     new_events: List[Dict[str, Any]] = field(default_factory=list)
@@ -119,8 +133,18 @@ def _finite(value: Any) -> Optional[float]:
     return float(value)
 
 
+def _json(text: Any) -> Dict[str, Any]:
+    try:
+        found = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        found = None
+    return found if isinstance(found, dict) else {}
+
+
 class Ingestor:
     """Applies entities to the store.  Call :meth:`apply` inside a transaction."""
+
+    STORED, COMPLETED, REPEATED, REFUSED = STORED, COMPLETED, REPEATED, REFUSED
 
     def __init__(self, store: HistoryStore):
         self.store = store
@@ -307,15 +331,18 @@ class Ingestor:
                          reconciled, result)
 
     def _ros_switch(self, entity: Dict[str, Any]) -> None:
-        """HARVEST says whether ROS 2 is in use.  Only its deliberate "no" lets
-        the mirror take over from DDS (origins.py)."""
+        """HARVEST says whether ROS 2 is in use.  Only "switched off, and its
+        node was stopped at this moment" lets the mirror take over from DDS
+        (origins.py).  "Not in use" alone does not: that is also what a
+        publisher that died looks like from where HARVEST stands, and then the
+        missing readings are a gap and an alert, not somebody else's turn."""
         found = _attribute(entity, "expected")
-        at = parse_time(found.get("observedAt")) if found else None
-        if at is None:
+        if found is None or parse_time(found.get("observedAt")) is None:
             return
-        if found["value"] is False:
-            self.origins.ros_off_ms = self.origins.ros_off_ms or at
-        elif found["value"] is True:
+        stopped = parse_time(_value(entity, "disabledAt"))
+        if _value(entity, "desired") == "off" and stopped is not None:
+            self.origins.ros_off_ms = stopped
+        elif found["value"] is True or _value(entity, "desired") == "on":
             self.origins.ros_off_ms = None
 
     def _sample(self, run: Dict[str, Any], metric: catalog.Metric, asset: str,
@@ -441,33 +468,65 @@ class Ingestor:
             received_ms, result)
 
     def store_event(self, record: Dict[str, Any], received_ms: int, result: Result,
-                    origin: str = HTTP) -> None:
+                    origin: str = HTTP, missing: Sequence[str] = (), *, source: int = 0,
+                    message_seq: int = 0) -> str:
         """One transition, stored once whichever way it came first.  Its id is
-        given at its source; its time identifies nothing."""
+        given at its source; its time identifies nothing.
+
+        ``source`` and ``message_seq`` name the DDS message this copy came in
+        (0, 0 for the mirror's): the readings a closing record brings are stored
+        under them, like any other reading of that message.
+
+        ``missing``: the parts this copy came without.  An event too large for
+        one ROS 2 text travels as its OUTLINE: what happened, to whom and when,
+        without the details.  An outline is stored as one.  The whole record
+        takes its place whenever it comes, and whichever came first the history
+        ends up the same; an outline never replaces a whole record.
+
+        Says what became of this copy: ``STORED``, ``COMPLETED``, ``REPEATED``
+        or ``REFUSED``."""
         event_id, stream_id, kind = (record[k] for k in ("event_id", "stream_id", "kind"))
         seq, ms, data = _finite(record["seq"]), record["ms"], record["data"]
         if (not isinstance(stream_id, str) or not isinstance(kind, str) or seq is None
                 or not 0 <= seq <= 1 << 53 or ms is None or event_id != f"{stream_id}-{int(seq)}"
-                or not re.fullmatch(r"(run|task)\.[a-z_]{1,40}", kind)):
+                or not re.fullmatch(EVENT_KIND, kind)):
             result.reject("event")
-            return
+            return REFUSED
         run_id = record["run_id"]
         run_id = run_id if isinstance(run_id, str) and _RUN_ID.fullmatch(run_id) else None
         data = data if isinstance(data, dict) else {}
         text = json.dumps(data, separators=(",", ":"))
         if len(text) > 65536:
             result.reject("event")
-            return
+            return REFUSED
         event = {"event_id": event_id, "stream_id": stream_id, "seq": int(seq), "run_id": run_id,
                  "kind": kind, "ms": ms, "farm": _finite(record["farm"]),
                  "subject": _text(record["subject"]), "tractor_id": _text(record["tractor_id"]),
                  "data": data}
-        new = self.store.db.execute(
-            "INSERT OR IGNORE INTO events (event_id, stream_id, seq, run_id, kind, ms, farm, "
-            "subject, tractor_id, data, received_ms, origin) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (event_id, stream_id, int(seq), run_id, kind, ms, event["farm"], event["subject"],
-             event["tractor_id"], text, received_ms, origin)).rowcount > 0
+        parts = sorted({str(part)[:40] for part in missing})[:8]
+        known = self.store.db.execute("SELECT incomplete FROM events WHERE event_id = ?",
+                                      (event_id,)).fetchone()
+        completes = known is not None and known[0] is not None and not parts
+        if known is None:
+            self.store.db.execute(
+                "INSERT INTO events (event_id, stream_id, seq, run_id, kind, ms, farm, subject, "
+                "tractor_id, data, received_ms, origin, incomplete) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (event_id, stream_id, int(seq), run_id, kind, ms, event["farm"], event["subject"],
+                 event["tractor_id"], text, received_ms, origin,
+                 json.dumps({"parts": parts}, separators=(",", ":")) if parts else None))
+        elif completes:
+            # The record is this copy's now, and so is its origin: what is stored
+            # did not come the way its outline did.
+            self.store.db.execute(
+                "UPDATE events SET data = ?, origin = ?, incomplete = NULL, farm = COALESCE(farm, ?), "
+                "subject = COALESCE(subject, ?), tractor_id = COALESCE(tractor_id, ?) "
+                "WHERE event_id = ?",
+                (text, origin, event["farm"], event["subject"], event["tractor_id"], event_id))
+            gap = _json(known[0]).get("gap")
+            if isinstance(gap, int):
+                self.store.db.execute("DELETE FROM gaps WHERE gap_id = ? AND reason = 'too_large'",
+                                      (gap,))
         if origin == DDS:
             # Published in the order of their numbers: a number below this one
             # that is not here yet has been lost, or is still on its way.
@@ -477,16 +536,38 @@ class Ingestor:
                 "first_seq = MIN(first_seq, excluded.first_seq), delivered_seq = "
                 "MAX(COALESCE(delivered_seq, 0), excluded.delivered_seq), "
                 "updated_ms = excluded.updated_ms", (stream_id, int(seq), int(seq), received_ms))
-        if not new:
+        if known is not None and not completes:
             result.duplicates += 1
-            return
-        result.events += 1
-        result.new_events.append(event)
+            return REPEATED
+        if completes:
+            result.completed += 1
+        else:
+            result.events += 1
+            result.new_events.append(event)
         if run_id is not None:
             result.runs.add(run_id)
-            self._run_event(self.run(run_id, received_ms), event, result)
+            run = self.run(run_id, received_ms)
+            if completes and kind not in _TOLD_BY_ITS_DATA:
+                # That it happened has been applied; only what is calculated from
+                # its details (the summary) has to be done again.
+                if run.get("finalized"):
+                    self.update_run(run, finalized=0)
+            else:
+                self._run_event(run, event, result, source, message_seq)
+        return COMPLETED if completes else STORED
 
-    def _run_event(self, run: Dict[str, Any], event: Dict[str, Any], result: Result) -> None:
+    def outline_gap(self, event_id: str, gap_id: int) -> None:
+        """The gap that says an event's details are missing goes when they come."""
+        row = self.store.db.execute("SELECT incomplete FROM events WHERE event_id = ?",
+                                    (event_id,)).fetchone()
+        if row is not None and row[0] is not None:
+            self.store.db.execute(
+                "UPDATE events SET incomplete = ? WHERE event_id = ?",
+                (json.dumps({**_json(row[0]), "gap": int(gap_id)}, separators=(",", ":")),
+                 event_id))
+
+    def _run_event(self, run: Dict[str, Any], event: Dict[str, Any], result: Result,
+                   source: int = 0, seq: int = 0) -> None:
         kind, ms, farm, data = event["kind"], event["ms"], event["farm"], event["data"]
         store = self.store
         if run.get("finalized"):
@@ -524,10 +605,12 @@ class Ingestor:
                             **({"work_completed": float(data["work_completed_min"])}
                                if _finite(data.get("work_completed_min")) is not None else {}))
             if isinstance(data.get("final"), dict):
-                self._final(run, data["final"], result)
+                self._final(run, data["final"], result, source, seq)
 
-    def _final(self, run: Dict[str, Any], final: Dict[str, Any], result: Result) -> None:
-        """The last sample of a run, from the record it was closed with."""
+    def _final(self, run: Dict[str, Any], final: Dict[str, Any], result: Result,
+               source: int = 0, seq: int = 0) -> None:
+        """The last sample of a run, from the record it was closed with: it came
+        the way that record came, and says so like any other sample."""
         stamp, farm = _finite(final.get("ts")), _finite(final.get("farm_min"))
         if stamp is None:
             return
@@ -540,7 +623,7 @@ class Ingestor:
             newest = self._newest.get(series, self.store.last_ms(series) or 0)
             if ms <= newest:
                 continue                    # a later one got out by itself
-            if self.store.add_sample(series, ms, farm, number, FINAL, None):
+            if self.store.add_sample(series, ms, farm, number, FINAL, None, source, seq):
                 self._newest[series] = ms
                 result.stored += 1
                 if run.get("last_ms") is None or ms > run["last_ms"]:
@@ -622,4 +705,5 @@ def final_readings(final: Dict[str, Any]) -> List[Tuple[str, str, Any]]:
     return out
 
 
-__all__ = ["Ingestor", "NO_RUN", "Observation", "Result", "final_readings", "parse_time"]
+__all__ = ["COMPLETED", "EVENT_KIND", "Ingestor", "NO_RUN", "Observation", "REFUSED",
+           "REPEATED", "Result", "STORED", "final_readings", "parse_time"]

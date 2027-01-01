@@ -21,8 +21,8 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 
 from . import catalog, kpis, rules, summary
 from .ingest import parse_time
-from .store import (DDS, FINAL, HTTP, LATE, RECONCILED, SCHEMA_VERSION, connect_reader, labels_of,
-                    load_samples, read_meta)
+from .store import (DDS, FINAL, HTTP, LATE, MIXED, RECONCILED, SCHEMA_VERSION, UNKNOWN_ORIGIN,
+                    connect_reader, labels_of, load_samples, read_meta)
 
 SCHEMA = "harvest-analytics/1"
 
@@ -424,7 +424,7 @@ class History:
             **metric.describe(), "asset_id": row["asset_id"], "count": len(samples),
             "resolution": resolution, "coverage_pct": (
                 round(100.0 * seen.covered_ms / span, 1) if span > 0 else None),
-            "origins": self._counted_by_origin(row["series_id"]),
+            "origins": self._counted_by_origin(run, row["series_id"], metric.kind),
             "gaps": [{**g, "reason": summary.gap_reason(self.db, run["run_id"], g["start_ms"],
                                                         g["end_ms"], row["asset_id"])}
                      for g in kpis.find_gaps(samples, limit)[:200]],
@@ -443,11 +443,49 @@ class History:
                        value=[s[2] for s in kept], downsampled=len(kept) < len(samples))
         return out
 
-    def _counted_by_origin(self, series_id: int) -> Dict[str, int]:
-        dds, everything = self.db.execute(
-            "SELECT COALESCE(SUM(source != 0), 0), COUNT(*) FROM samples WHERE series_id = ?",
-            (series_id,)).fetchone()
-        return {name: count for name, count in ((DDS, dds), (HTTP, everything - dds)) if count}
+    def _counted_by_origin(self, run: Dict[str, Any], series_id: int, kind: str
+                           ) -> Dict[str, int]:
+        """How many readings of a series came which way.  Of a run whose
+        samples have expired the summaries still say it, as far as they were
+        told (``unknown``: summarised before that was counted)."""
+        if run["raw_expired_ms"] is not None and kind in ("gauge", "counter"):
+            dds, counted, unknown = self.db.execute(
+                "SELECT COALESCE(SUM(n_dds), 0), "
+                "COALESCE(SUM(CASE WHEN n_dds IS NOT NULL THEN n END), 0), "
+                "COALESCE(SUM(CASE WHEN n_dds IS NULL THEN n END), 0) "
+                "FROM rollups WHERE series_id = ?", (series_id,)).fetchone()
+            ways = {DDS: dds, HTTP: counted - dds, UNKNOWN_ORIGIN: unknown}
+        else:
+            dds, everything, last = self.db.execute(
+                "SELECT COALESCE(SUM(source != 0), 0), COUNT(*), "
+                "COALESCE(SUM(source = 0 AND quality & ? != 0), 0) "
+                "FROM samples WHERE series_id = ?", (FINAL, series_id)).fetchone()
+            ways = {DDS: dds, HTTP: everything - dds}
+            closing = self._closing_origin(run) if last else HTTP
+            if closing != HTTP:         # they came the way their record came
+                ways[HTTP] -= last
+                ways[closing] = ways.get(closing, 0) + last
+        return {name: count for name, count in ways.items() if count}
+
+    def _closing_origin(self, run: Dict[str, Any]) -> str:
+        """The way the record came that a run was closed with.  Its last
+        readings are in it; they were once stored without their source."""
+        row = self.db.execute(
+            "SELECT origin FROM events WHERE run_id = ? AND kind = 'run.closed' "
+            "ORDER BY ms DESC, seq DESC LIMIT 1", (run["run_id"],)).fetchone()
+        return row[0] if row is not None and row[0] in (HTTP, DDS) else UNKNOWN_ORIGIN
+
+    def _summarised_origins(self, series_id: int) -> Dict[int, str]:
+        """For a series of which only summaries are left: the way of each moment
+        they kept.  Where a quarter of an hour had samples of both ways, which of
+        them these were is no longer known (``mixed``)."""
+        out: Dict[int, str] = {}
+        for r in self.db.execute("SELECT n, n_dds, ms_first, ms_min, ms_max, ms_last "
+                                 "FROM rollups WHERE series_id = ?", (series_id,)):
+            way = rollup_origin(r["n"], r["n_dds"])
+            for name in ("ms_first", "ms_min", "ms_max", "ms_last"):
+                out[r[name]] = way
+        return out
 
     # ------------------------------------------------------- events and alerts --
     def events(self, run_id: Optional[str], *, kind: Optional[str] = None,
@@ -475,7 +513,10 @@ class History:
             (*args, count + 1))]
         out = [{**{k: r[k] for k in ("event_id", "kind", "ms", "farm", "subject", "tractor_id",
                                      "seq", "stream_id", "received_ms", "origin")},
-                "data": json.loads(r["data"]) if r["data"] else {}} for r in rows[:count]]
+                "data": json.loads(r["data"]) if r["data"] else {},
+                # The parts that have not arrived: an event too large for one
+                # ROS 2 text is here as its outline until its record comes.
+                "missing": _missing(r["incomplete"])} for r in rows[:count]]
         for event in out:
             event["data"].pop("final", None)            # stored as samples already
         last = out[-1] if len(rows) > count else None
@@ -644,6 +685,7 @@ class History:
                      low: Optional[float], high: Optional[float]) -> Iterator[Tuple[Any, ...]]:
         streams = {r["source_id"]: r["stream"] for r in self.db.execute(
             "SELECT source_id, stream FROM sources")}
+        closing: Optional[str] = None
         for row in chosen:
             metric = catalog.BY_NAME[row["metric"]]
             samples, resolution = self._samples(run, row["series_id"], metric.kind, clock,
@@ -654,17 +696,35 @@ class History:
             messages = iter(self.db.execute(
                 "SELECT ms, source, seq FROM samples WHERE series_id = ? ORDER BY ms, source, seq",
                 (row["series_id"],))) if raw else iter(())
+            kept = {} if raw else self._summarised_origins(row["series_id"])
             for ms, farm, value, quality in samples:
-                source = seq = 0
-                for at, source, seq in messages:
+                # None: not looked up, which is not the same as "the mirror".
+                source: Optional[int] = None
+                seq = 0
+                for at, found, number in messages:
                     if at == ms:
+                        source, seq = found, number
                         break
+                if not raw:
+                    way = kept.get(ms, UNKNOWN_ORIGIN)
+                elif source is None:
+                    way = UNKNOWN_ORIGIN
+                elif source:
+                    way = DDS
+                elif quality & FINAL:
+                    # Stored without a source: by the mirror's record, or by an
+                    # earlier version whatever the way.  The record says which.
+                    if closing is None:
+                        closing = self._closing_origin(run)
+                    way = closing
+                else:
+                    way = HTTP
                 shown: Any = names.get(int(value)) if metric.kind == "state" \
                     else bool(value) if metric.kind == "flag" else value
                 yield (run["run_id"], row["asset_id"], metric.name, metric.unit, iso(ms), farm,
                        shown, quality_name(quality) if raw else "summarised",
-                       metric.entity_type, metric.attribute, DDS if source else HTTP,
-                       streams.get(source), seq or None)
+                       metric.entity_type, metric.attribute, way,
+                       streams.get(source) if source else None, seq or None)
 
     def _event_rows(self, run: Dict[str, Any]) -> Iterator[Tuple[Any, ...]]:
         for r in self.db.execute("SELECT * FROM events WHERE run_id = ? ORDER BY ms, seq",
@@ -672,7 +732,8 @@ class History:
             data = json.loads(r["data"]) if r["data"] else {}
             data.pop("final", None)
             yield (r["run_id"], r["event_id"], r["seq"], r["kind"], iso(r["ms"]), r["farm"],
-                   r["subject"], r["tractor_id"], json.dumps(data, sort_keys=True), r["origin"])
+                   r["subject"], r["tractor_id"], json.dumps(data, sort_keys=True), r["origin"],
+                   " ".join(_missing(r["incomplete"])))
 
     def _alert_rows(self, run: Dict[str, Any]) -> Iterator[Tuple[Any, ...]]:
         for r in self.db.execute("SELECT * FROM alerts WHERE run_id = ? ORDER BY first_ms",
@@ -791,13 +852,29 @@ def comparability(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
 SAMPLE_COLUMNS = ("run_id", "asset_id", "metric", "unit", "observed_utc", "farm_min", "value",
                   "quality", "entity_type", "attribute", "origin", "dds_stream", "dds_seq")
 EVENT_COLUMNS = ("run_id", "event_id", "seq", "kind", "occurred_utc", "farm_min", "subject",
-                 "tractor_id", "data", "origin")
+                 "tractor_id", "data", "origin", "missing")
+
+
+def _missing(incomplete: Optional[str]) -> List[str]:
+    """The parts of an event that never arrived (``events.incomplete``)."""
+    try:
+        parts = json.loads(incomplete).get("parts") if incomplete else None
+    except (AttributeError, ValueError):
+        parts = None
+    return [str(p) for p in parts] if isinstance(parts, list) else (["data"] if incomplete else [])
 ALERT_COLUMNS = ("run_id", "alert_id", "rule", "rule_version", "category", "severity", "asset_id",
                  "state", "first_utc", "last_utc", "first_farm_min", "last_farm_min",
                  "occurrences", "title", "detail", "evidence", "limits", "detected_utc",
                  "detected_farm_min")
 SUMMARY_COLUMNS = ("section", "asset_id", "figure", "value", "unit", "status", "coverage_pct",
                    "method")
+
+
+def rollup_origin(n: int, n_dds: Optional[int]) -> str:
+    """The way a summary's samples came: one of the two, both, or not known."""
+    if n_dds is None:
+        return UNKNOWN_ORIGIN
+    return DDS if n_dds >= n else HTTP if n_dds <= 0 else MIXED
 
 
 def quality_name(bits: int) -> str:

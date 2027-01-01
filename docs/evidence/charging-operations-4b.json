@@ -1,0 +1,1694 @@
+{
+ "schema": "harvest-charging-evidence/1",
+ "measured_utc": "2027-01-01T00:38:09Z",
+ "how": ".venv/bin/python scripts/measure_charging.py --report <this file>",
+ "policy": {
+  "schema": "harvest-charging/1.0",
+  "reaction_min": 2.0
+ },
+ "profile": "pilot6_grid",
+ "engine_of_the_days": "lightweight, in virtual time (tests/support/virtual_farm.py)",
+ "days": {
+  "pilot_day": {
+   "shows": "The pilot farm and the policy as they are shipped (80, 55 and 30 %)",
+   "settings": {
+    "enabled": true,
+    "reserve_pct": 10.0,
+    "trip_margin": 2.0,
+    "no_new_work_below_pct": 25.0,
+    "top_up_below_pct": 60.0,
+    "resume_at_pct": 50.0,
+    "yield_at_pct": 80.0,
+    "selection": "nearest",
+    "queue": "need",
+    "arrive_radius_m": 2.0,
+    "clear_radius_m": 6.0,
+    "release_hold_min": 30.0,
+    "allow_field_devices": false
+   },
+   "batteries_at_start_pct": {
+    "tractor_1": 80,
+    "tractor_2": 55,
+    "tractor_3": 30
+   },
+   "set_to_manual": [],
+   "until": "23:50",
+   "requests": [
+    {
+     "at": "08:07",
+     "tractor": "tractor_2",
+     "charger": "charger_1",
+     "battery_pct": 54.99,
+     "metres_from_pad": 0.0,
+     "moving": false
+    },
+    {
+     "at": "08:08",
+     "tractor": "tractor_3",
+     "charger": "charger_2",
+     "battery_pct": 29.99,
+     "metres_from_pad": 0.0,
+     "moving": false
+    },
+    {
+     "at": "10:54",
+     "tractor": "tractor_3",
+     "charger": "charger_2",
+     "battery_pct": 39.86,
+     "metres_from_pad": 0.0,
+     "moving": false
+    },
+    {
+     "at": "11:25",
+     "tractor": "tractor_2",
+     "charger": "charger_1",
+     "battery_pct": 58.69,
+     "metres_from_pad": 0.0,
+     "moving": false
+    }
+   ],
+   "taken_on_by_the_devices": [
+    {
+     "at": "08:08",
+     "tractor": "tractor_2",
+     "charger": "charger_1",
+     "battery_pct": 55.17,
+     "metres_from_pad": 0.0
+    },
+    {
+     "at": "08:09",
+     "tractor": "tractor_3",
+     "charger": "charger_2",
+     "battery_pct": 30.07,
+     "metres_from_pad": 0.0
+    },
+    {
+     "at": "10:55",
+     "tractor": "tractor_3",
+     "charger": "charger_2",
+     "battery_pct": 40.03,
+     "metres_from_pad": 0.0
+    },
+    {
+     "at": "11:26",
+     "tractor": "tractor_2",
+     "charger": "charger_1",
+     "battery_pct": 58.78,
+     "metres_from_pad": 0.0
+    }
+   ],
+   "releases": [
+    {
+     "at": "09:01",
+     "tractor": "tractor_2",
+     "battery_pct": 59.43
+    },
+    {
+     "at": "09:36",
+     "tractor": "tractor_3",
+     "battery_pct": 40.28
+    }
+   ],
+   "two_on_one_pad": 0,
+   "charged_while_queued": 0,
+   "lowest_battery_pct": {
+    "tractor_1": 65.38,
+    "tractor_2": 54.99,
+    "tractor_3": 29.99
+   },
+   "ran_empty": [],
+   "battery_at_end_pct": {
+    "tractor_1": 65.38,
+    "tractor_2": 98.64,
+    "tractor_3": 99.35
+   },
+   "policy_states": {
+    "tractor_1": [
+     [
+      "08:05",
+      "ready"
+     ]
+    ],
+    "tractor_2": [
+     [
+      "08:05",
+      "returning"
+     ],
+     [
+      "08:08",
+      "charging"
+     ],
+     [
+      "09:01",
+      "ready"
+     ],
+     [
+      "09:36",
+      "returning"
+     ],
+     [
+      "09:37",
+      "ready"
+     ],
+     [
+      "10:15",
+      "returning"
+     ],
+     [
+      "10:16",
+      "ready"
+     ],
+     [
+      "11:11",
+      "returning"
+     ],
+     [
+      "11:26",
+      "charging"
+     ]
+    ],
+    "tractor_3": [
+     [
+      "08:05",
+      "returning"
+     ],
+     [
+      "08:09",
+      "charging"
+     ],
+     [
+      "09:36",
+      "ready"
+     ],
+     [
+      "10:19",
+      "returning"
+     ],
+     [
+      "10:55",
+      "charging"
+     ]
+    ]
+   },
+   "tasks": {
+    "task_001": {
+     "state": "completed",
+     "by": "tractor_1",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "09:00",
+       "assigned",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "09:23",
+       "active",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "09:35",
+       "completed",
+       "tractor_1",
+       100.0
+      ]
+     ]
+    },
+    "task_002": {
+     "state": "completed",
+     "by": "tractor_2",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "09:00",
+       "assigned",
+       "tractor_2",
+       0.0
+      ],
+      [
+       "09:27",
+       "active",
+       "tractor_2",
+       0.0
+      ],
+      [
+       "09:36",
+       "completed",
+       "tractor_2",
+       100.0
+      ]
+     ]
+    },
+    "task_003": {
+     "state": "completed",
+     "by": "tractor_1",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "09:35",
+       "assigned",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "10:17",
+       "active",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "10:25",
+       "completed",
+       "tractor_1",
+       100.0
+      ]
+     ]
+    },
+    "task_004": {
+     "state": "completed",
+     "by": "tractor_3",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "09:35",
+       "assigned",
+       "tractor_3",
+       0.0
+      ],
+      [
+       "10:12",
+       "active",
+       "tractor_3",
+       0.0
+      ],
+      [
+       "10:19",
+       "completed",
+       "tractor_3",
+       100.0
+      ]
+     ]
+    },
+    "task_005": {
+     "state": "completed",
+     "by": "tractor_2",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "09:36",
+       "assigned",
+       "tractor_2",
+       0.0
+      ],
+      [
+       "10:09",
+       "active",
+       "tractor_2",
+       0.0
+      ],
+      [
+       "10:15",
+       "completed",
+       "tractor_2",
+       100.0
+      ]
+     ]
+    },
+    "task_006": {
+     "state": "completed",
+     "by": "tractor_2",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "10:15",
+       "assigned",
+       "tractor_2",
+       0.0
+      ],
+      [
+       "11:03",
+       "active",
+       "tractor_2",
+       0.0
+      ],
+      [
+       "11:11",
+       "completed",
+       "tractor_2",
+       100.0
+      ]
+     ]
+    }
+   },
+   "events": [
+    {
+     "at": "08:04",
+     "tractor": "tractor_3",
+     "event": "top_up",
+     "charger": "charger_2",
+     "reason": "nothing to do and battery 30.0 % is below 60 %: tops up at charger_2"
+    },
+    {
+     "at": "08:04",
+     "tractor": "tractor_2",
+     "event": "top_up",
+     "charger": "charger_1",
+     "reason": "nothing to do and battery 55.0 % is below 60 %: tops up at charger_1"
+    },
+    {
+     "at": "08:07",
+     "tractor": "tractor_2",
+     "event": "asks_for_charge",
+     "charger": "charger_1",
+     "reason": "stands at charger_1"
+    },
+    {
+     "at": "08:08",
+     "tractor": "tractor_2",
+     "event": "charging",
+     "charger": "charger_1",
+     "reason": "nothing to do and battery 55.0 % is below 60 %: tops up at charger_1"
+    },
+    {
+     "at": "08:08",
+     "tractor": "tractor_3",
+     "event": "asks_for_charge",
+     "charger": "charger_2",
+     "reason": "stands at charger_2"
+    },
+    {
+     "at": "08:09",
+     "tractor": "tractor_3",
+     "event": "charging",
+     "charger": "charger_2",
+     "reason": "nothing to do and battery 30.0 % is below 60 %: tops up at charger_2"
+    },
+    {
+     "at": "09:01",
+     "tractor": "tractor_2",
+     "event": "released_for_work",
+     "charger": null,
+     "reason": "ends its charge for task_002"
+    },
+    {
+     "at": "09:36",
+     "tractor": "tractor_2",
+     "event": "top_up",
+     "charger": "charger_1",
+     "reason": "nothing to do and battery 59.2 % is below 60 %: tops up at charger_1"
+    },
+    {
+     "at": "09:36",
+     "tractor": "tractor_3",
+     "event": "released_for_work",
+     "charger": null,
+     "reason": "ends its charge for task_004"
+    },
+    {
+     "at": "09:37",
+     "tractor": "tractor_2",
+     "event": "ready",
+     "charger": null,
+     "reason": "was given task_005 before its top-up"
+    },
+    {
+     "at": "10:15",
+     "tractor": "tractor_2",
+     "event": "top_up",
+     "charger": "charger_1",
+     "reason": "nothing to do and battery 59.0 % is below 60 %: tops up at charger_1"
+    },
+    {
+     "at": "10:16",
+     "tractor": "tractor_2",
+     "event": "ready",
+     "charger": null,
+     "reason": "was given task_006 before its top-up"
+    },
+    {
+     "at": "10:19",
+     "tractor": "tractor_3",
+     "event": "top_up",
+     "charger": "charger_2",
+     "reason": "nothing to do and battery 40.0 % is below 60 %: tops up at charger_2"
+    },
+    {
+     "at": "10:54",
+     "tractor": "tractor_3",
+     "event": "asks_for_charge",
+     "charger": "charger_2",
+     "reason": "stands at charger_2"
+    },
+    {
+     "at": "10:55",
+     "tractor": "tractor_3",
+     "event": "charging",
+     "charger": "charger_2",
+     "reason": "nothing to do and battery 40.0 % is below 60 %: tops up at charger_2"
+    },
+    {
+     "at": "11:11",
+     "tractor": "tractor_2",
+     "event": "top_up",
+     "charger": "charger_1",
+     "reason": "nothing to do and battery 58.8 % is below 60 %: tops up at charger_1"
+    },
+    {
+     "at": "11:25",
+     "tractor": "tractor_2",
+     "event": "asks_for_charge",
+     "charger": "charger_1",
+     "reason": "stands at charger_1"
+    },
+    {
+     "at": "11:26",
+     "tractor": "tractor_2",
+     "event": "charging",
+     "charger": "charger_1",
+     "reason": "nothing to do and battery 58.8 % is below 60 %: tops up at charger_1"
+    }
+   ]
+  },
+  "back_in_the_middle_of_a_task": {
+   "shows": "One tractor with 13.5 % and twelve minutes of mowing at 10 kW: out, back before the reserve, a charge, and the rest of the task",
+   "settings": {
+    "enabled": true,
+    "reserve_pct": 10.0,
+    "trip_margin": 2.0,
+    "no_new_work_below_pct": 0.0,
+    "top_up_below_pct": 0.0,
+    "resume_at_pct": 20.0,
+    "yield_at_pct": 80.0,
+    "selection": "nearest",
+    "queue": "need",
+    "arrive_radius_m": 2.0,
+    "clear_radius_m": 6.0,
+    "release_hold_min": 30.0,
+    "allow_field_devices": false
+   },
+   "batteries_at_start_pct": {
+    "tractor_1": 13.5,
+    "tractor_2": 9.0,
+    "tractor_3": 9.0
+   },
+   "set_to_manual": [
+    "tractor_2",
+    "tractor_3"
+   ],
+   "until": "14:00",
+   "requests": [
+    {
+     "at": "09:53",
+     "tractor": "tractor_1",
+     "charger": "charger_1",
+     "battery_pct": 10.38,
+     "metres_from_pad": 0.0,
+     "moving": false
+    }
+   ],
+   "taken_on_by_the_devices": [
+    {
+     "at": "09:54",
+     "tractor": "tractor_1",
+     "charger": "charger_1",
+     "battery_pct": 10.56,
+     "metres_from_pad": 0.0
+    }
+   ],
+   "releases": [
+    {
+     "at": "12:46",
+     "tractor": "tractor_1",
+     "battery_pct": 40.17
+    }
+   ],
+   "two_on_one_pad": 0,
+   "charged_while_queued": 0,
+   "lowest_battery_pct": {
+    "tractor_1": 10.38,
+    "tractor_2": 4.97,
+    "tractor_3": 4.97
+   },
+   "ran_empty": [],
+   "battery_at_end_pct": {
+    "tractor_1": 37.21,
+    "tractor_2": 4.97,
+    "tractor_3": 4.97
+   },
+   "policy_states": {
+    "tractor_1": [
+     [
+      "08:05",
+      "ready"
+     ],
+     [
+      "09:28",
+      "returning"
+     ],
+     [
+      "09:54",
+      "charging"
+     ],
+     [
+      "12:46",
+      "ready"
+     ]
+    ],
+    "tractor_2": [
+     [
+      "08:05",
+      "ready"
+     ]
+    ],
+    "tractor_3": [
+     [
+      "08:05",
+      "ready"
+     ]
+    ]
+   },
+   "tasks": {
+    "task_001": {
+     "state": "completed",
+     "by": "tractor_1",
+     "interruptions": 1,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "09:00",
+       "assigned",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "09:23",
+       "active",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "09:28",
+       "deferred",
+       null,
+       48.9
+      ],
+      [
+       "12:45",
+       "assigned",
+       "tractor_1",
+       48.9
+      ],
+      [
+       "13:12",
+       "active",
+       "tractor_1",
+       48.9
+      ],
+      [
+       "13:18",
+       "completed",
+       "tractor_1",
+       100.0
+      ]
+     ]
+    }
+   },
+   "events": [
+    {
+     "at": "00:00",
+     "tractor": "tractor_2",
+     "event": "manual",
+     "charger": null,
+     "reason": "set to manual by an operator"
+    },
+    {
+     "at": "00:00",
+     "tractor": "tractor_3",
+     "event": "manual",
+     "charger": null,
+     "reason": "set to manual by an operator"
+    },
+    {
+     "at": "09:28",
+     "tractor": "tractor_1",
+     "event": "needs_charge",
+     "charger": null,
+     "reason": "battery 10.9 % falls by 0.38 % a farm minute and reaches the return level 10.2 % within 2 minutes (reserve 10 % + 0.2 % for the 67 m to charger_1)"
+    },
+    {
+     "at": "09:28",
+     "tractor": "tractor_1",
+     "event": "returning",
+     "charger": "charger_1",
+     "reason": "battery 10.9 % falls by 0.38 % a farm minute and reaches the return level 10.2 % within 2 minutes (reserve 10 % + 0.2 % for the 67 m to charger_1)"
+    },
+    {
+     "at": "09:53",
+     "tractor": "tractor_1",
+     "event": "asks_for_charge",
+     "charger": "charger_1",
+     "reason": "stands at charger_1"
+    },
+    {
+     "at": "09:54",
+     "tractor": "tractor_1",
+     "event": "charging",
+     "charger": "charger_1",
+     "reason": "battery 10.9 % falls by 0.38 % a farm minute and reaches the return level 10.2 % within 2 minutes (reserve 10 % + 0.2 % for the 67 m to charger_1)"
+    },
+    {
+     "at": "12:46",
+     "tractor": "tractor_1",
+     "event": "released_for_work",
+     "charger": null,
+     "reason": "ends its charge for task_001"
+    }
+   ]
+  },
+  "three_tractors_two_chargers": {
+   "shows": "All three have to charge at the start of the day (14, 18 and 12 %)",
+   "settings": {
+    "enabled": true,
+    "reserve_pct": 10.0,
+    "trip_margin": 2.0,
+    "no_new_work_below_pct": 25.0,
+    "top_up_below_pct": 0.0,
+    "resume_at_pct": 30.0,
+    "yield_at_pct": 30.0,
+    "selection": "nearest",
+    "queue": "need",
+    "arrive_radius_m": 2.0,
+    "clear_radius_m": 6.0,
+    "release_hold_min": 30.0,
+    "allow_field_devices": false
+   },
+   "batteries_at_start_pct": {
+    "tractor_1": 14.0,
+    "tractor_2": 18.0,
+    "tractor_3": 12.0
+   },
+   "set_to_manual": [],
+   "until": "23:50",
+   "requests": [
+    {
+     "at": "08:08",
+     "tractor": "tractor_1",
+     "charger": "charger_1",
+     "battery_pct": 13.99,
+     "metres_from_pad": 0.0,
+     "moving": false
+    },
+    {
+     "at": "08:08",
+     "tractor": "tractor_3",
+     "charger": "charger_2",
+     "battery_pct": 11.99,
+     "metres_from_pad": 0.0,
+     "moving": false
+    },
+    {
+     "at": "11:34",
+     "tractor": "tractor_2",
+     "charger": "charger_1",
+     "battery_pct": 15.64,
+     "metres_from_pad": 0.0,
+     "moving": false
+    },
+    {
+     "at": "14:30",
+     "tractor": "tractor_1",
+     "charger": "charger_2",
+     "battery_pct": 24.63,
+     "metres_from_pad": 0.0,
+     "moving": false
+    }
+   ],
+   "taken_on_by_the_devices": [
+    {
+     "at": "08:09",
+     "tractor": "tractor_1",
+     "charger": "charger_1",
+     "battery_pct": 14.07,
+     "metres_from_pad": 0.0
+    },
+    {
+     "at": "08:09",
+     "tractor": "tractor_3",
+     "charger": "charger_2",
+     "battery_pct": 12.07,
+     "metres_from_pad": 0.0
+    },
+    {
+     "at": "11:35",
+     "tractor": "tractor_2",
+     "charger": "charger_1",
+     "battery_pct": 15.73,
+     "metres_from_pad": 0.0
+    },
+    {
+     "at": "14:31",
+     "tractor": "tractor_1",
+     "charger": "charger_2",
+     "battery_pct": 24.71,
+     "metres_from_pad": 0.0
+    }
+   ],
+   "releases": [
+    {
+     "at": "11:28",
+     "tractor": "tractor_1",
+     "battery_pct": 30.07
+    },
+    {
+     "at": "13:51",
+     "tractor": "tractor_3",
+     "battery_pct": 40.12
+    }
+   ],
+   "two_on_one_pad": 0,
+   "charged_while_queued": 0,
+   "lowest_battery_pct": {
+    "tractor_1": 13.99,
+    "tractor_2": 15.64,
+    "tractor_3": 11.99
+   },
+   "ran_empty": [],
+   "battery_at_end_pct": {
+    "tractor_1": 93.53,
+    "tractor_2": 99.9,
+    "tractor_3": 33.83
+   },
+   "policy_states": {
+    "tractor_1": [
+     [
+      "08:05",
+      "returning"
+     ],
+     [
+      "08:09",
+      "charging"
+     ],
+     [
+      "11:28",
+      "leaving"
+     ],
+     [
+      "11:30",
+      "ready"
+     ],
+     [
+      "13:52",
+      "queued"
+     ],
+     [
+      "13:53",
+      "returning"
+     ],
+     [
+      "14:31",
+      "charging"
+     ]
+    ],
+    "tractor_2": [
+     [
+      "08:05",
+      "queued"
+     ],
+     [
+      "11:31",
+      "returning"
+     ],
+     [
+      "11:35",
+      "charging"
+     ]
+    ],
+    "tractor_3": [
+     [
+      "08:05",
+      "returning"
+     ],
+     [
+      "08:09",
+      "charging"
+     ],
+     [
+      "13:51",
+      "ready"
+     ]
+    ]
+   },
+   "tasks": {
+    "task_001": {
+     "state": "completed",
+     "by": "tractor_1",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "11:29",
+       "assigned",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "11:53",
+       "active",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "12:05",
+       "completed",
+       "tractor_1",
+       100.0
+      ]
+     ]
+    },
+    "task_002": {
+     "state": "completed",
+     "by": "tractor_1",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "12:05",
+       "assigned",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "12:31",
+       "active",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "12:40",
+       "completed",
+       "tractor_1",
+       100.0
+      ]
+     ]
+    },
+    "task_003": {
+     "state": "completed",
+     "by": "tractor_1",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "12:40",
+       "assigned",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "13:13",
+       "active",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "13:21",
+       "completed",
+       "tractor_1",
+       100.0
+      ]
+     ]
+    },
+    "task_004": {
+     "state": "completed",
+     "by": "tractor_1",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "13:21",
+       "assigned",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "13:45",
+       "active",
+       "tractor_1",
+       0.0
+      ],
+      [
+       "13:52",
+       "completed",
+       "tractor_1",
+       100.0
+      ]
+     ]
+    },
+    "task_005": {
+     "state": "completed",
+     "by": "tractor_3",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "13:50",
+       "assigned",
+       "tractor_3",
+       0.0
+      ],
+      [
+       "14:06",
+       "active",
+       "tractor_3",
+       0.0
+      ],
+      [
+       "14:12",
+       "completed",
+       "tractor_3",
+       100.0
+      ]
+     ]
+    },
+    "task_006": {
+     "state": "completed",
+     "by": "tractor_3",
+     "interruptions": 0,
+     "history": [
+      [
+       "08:05",
+       "pending",
+       null,
+       0.0
+      ],
+      [
+       "14:01",
+       "deferred",
+       null,
+       0.0
+      ],
+      [
+       "14:12",
+       "assigned",
+       "tractor_3",
+       0.0
+      ],
+      [
+       "15:00",
+       "active",
+       "tractor_3",
+       0.0
+      ],
+      [
+       "15:08",
+       "completed",
+       "tractor_3",
+       100.0
+      ]
+     ]
+    }
+   },
+   "events": [
+    {
+     "at": "08:04",
+     "tractor": "tractor_1",
+     "event": "needs_charge",
+     "charger": null,
+     "reason": "battery 14.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "08:04",
+     "tractor": "tractor_2",
+     "event": "needs_charge",
+     "charger": null,
+     "reason": "battery 18.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "08:04",
+     "tractor": "tractor_3",
+     "event": "needs_charge",
+     "charger": null,
+     "reason": "battery 12.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "08:04",
+     "tractor": "tractor_3",
+     "event": "returning",
+     "charger": "charger_2",
+     "reason": "battery 12.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "08:04",
+     "tractor": "tractor_1",
+     "event": "returning",
+     "charger": "charger_1",
+     "reason": "battery 14.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "08:08",
+     "tractor": "tractor_1",
+     "event": "asks_for_charge",
+     "charger": "charger_1",
+     "reason": "stands at charger_1"
+    },
+    {
+     "at": "08:08",
+     "tractor": "tractor_3",
+     "event": "asks_for_charge",
+     "charger": "charger_2",
+     "reason": "stands at charger_2"
+    },
+    {
+     "at": "08:09",
+     "tractor": "tractor_1",
+     "event": "charging",
+     "charger": "charger_1",
+     "reason": "battery 14.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "08:09",
+     "tractor": "tractor_3",
+     "event": "charging",
+     "charger": "charger_2",
+     "reason": "battery 12.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "11:28",
+     "tractor": "tractor_1",
+     "event": "yields",
+     "charger": null,
+     "reason": "gives charger_1 up at 30.1 % for tractor_2 (15.7 %)"
+    },
+    {
+     "at": "11:30",
+     "tractor": "tractor_1",
+     "event": "ready",
+     "charger": null,
+     "reason": "was given task_001"
+    },
+    {
+     "at": "11:31",
+     "tractor": "tractor_2",
+     "event": "returning",
+     "charger": "charger_1",
+     "reason": "battery 18.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "11:34",
+     "tractor": "tractor_2",
+     "event": "asks_for_charge",
+     "charger": "charger_1",
+     "reason": "stands at charger_1"
+    },
+    {
+     "at": "11:35",
+     "tractor": "tractor_2",
+     "event": "charging",
+     "charger": "charger_1",
+     "reason": "battery 18.0 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "13:51",
+     "tractor": "tractor_3",
+     "event": "released_for_work",
+     "charger": null,
+     "reason": "ends its charge for task_005"
+    },
+    {
+     "at": "13:52",
+     "tractor": "tractor_1",
+     "event": "needs_charge",
+     "charger": null,
+     "reason": "battery 24.8 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "13:53",
+     "tractor": "tractor_1",
+     "event": "returning",
+     "charger": "charger_2",
+     "reason": "battery 24.8 % is below 25 %: no new work before a charge"
+    },
+    {
+     "at": "14:30",
+     "tractor": "tractor_1",
+     "event": "asks_for_charge",
+     "charger": "charger_2",
+     "reason": "stands at charger_2"
+    },
+    {
+     "at": "14:31",
+     "tractor": "tractor_1",
+     "event": "charging",
+     "charger": "charger_2",
+     "reason": "battery 24.8 % is below 25 %: no new work before a charge"
+    }
+   ]
+  }
+ },
+ "mujoco": {
+  "profile": "pilot6_grid",
+  "before_phase_4b": {
+   "approach_after_trailer_task": {
+    "contact_samples": 1,
+    "contact_with": "charger_1/cabinet",
+    "min_gap_m": -0.11,
+    "strayed_m": 1.44,
+    "turned_in_zone_deg": 573,
+    "settle_after_arriving_s": 33.5
+   },
+   "departure_with_trailer": {
+    "left": false,
+    "blocked_reason": "trailer_no_room_to_couple",
+    "blocked_samples": 1343
+   },
+   "first_turn_of_a_day": {
+    "blocked_samples": 25
+   }
+  },
+  "bays": {
+   "after_trailer": {
+    "reached_task": true,
+    "trailer_at_task": "attached",
+    "approach": {
+     "bay": "charger_1",
+     "arrived_s": 51.4,
+     "settled_s": 51.9,
+     "strayed_m": 0.4,
+     "speed_entering_zone_mps": 1.26,
+     "speed_peak_in_zone_mps": 1.29,
+     "blocked_samples": 0,
+     "contact_with": [],
+     "min_gap_m": 1.285,
+     "nearest": "charger_1/cabinet",
+     "turned_in_zone_deg": 5.7,
+     "docked": true,
+     "aligned": true,
+     "offset_m": 0.3,
+     "heading_error_deg": 6.0,
+     "contact_samples": 0,
+     "settle_after_arriving_s": 0.5,
+     "tolerance_m": 0.45,
+     "pose": [
+      83.92,
+      16.29
+     ]
+    },
+    "stay": {
+     "moved_m": 0.0,
+     "docked": true,
+     "offset_m": 0.3,
+     "speed_mps": 0.0
+    },
+    "depart": {
+     "bay": "charger_1",
+     "task": "task_003",
+     "implement": "trailer",
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "contact_with": [],
+     "min_gap_m": 1.285,
+     "nearest": "charger_1/cabinet",
+     "coupled_at_m": 4.38,
+     "coupled_gap_m": 3.012,
+     "toward_cabinet_m": 0.0,
+     "left_s": 31.2,
+     "left": true,
+     "contact_samples": 0,
+     "away_m": 16.2,
+     "trailer": "attached",
+     "route_ok": true,
+     "blocked": false,
+     "blocked_reason": null
+    },
+    "sim_s": 140.7
+   },
+   "second_bay": {
+    "approach": {
+     "bay": "charger_2",
+     "arrived_s": 25.6,
+     "settled_s": 26.0,
+     "strayed_m": 0.42,
+     "speed_entering_zone_mps": 1.22,
+     "speed_peak_in_zone_mps": 1.23,
+     "blocked_samples": 0,
+     "contact_with": [],
+     "min_gap_m": 1.285,
+     "nearest": "charger_2/cabinet",
+     "turned_in_zone_deg": 2.3,
+     "docked": true,
+     "aligned": true,
+     "offset_m": 0.29,
+     "heading_error_deg": 5.9,
+     "contact_samples": 0,
+     "settle_after_arriving_s": 0.4,
+     "tolerance_m": 0.45,
+     "pose": [
+      90.03,
+      16.29
+     ]
+    },
+    "stay": {
+     "moved_m": 0.0,
+     "docked": true,
+     "offset_m": 0.29,
+     "speed_mps": 0.0
+    },
+    "depart": {
+     "bay": "charger_2",
+     "task": "task_001",
+     "implement": "mower",
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "contact_with": [],
+     "min_gap_m": 1.285,
+     "nearest": "charger_2/cabinet",
+     "coupled_at_m": null,
+     "coupled_gap_m": null,
+     "toward_cabinet_m": 0.0,
+     "left_s": 29.7,
+     "left": true,
+     "contact_samples": 0,
+     "away_m": 16.2,
+     "trailer": null,
+     "route_ok": true,
+     "blocked": false,
+     "blocked_reason": null
+    },
+    "sim_s": 60.7
+   },
+   "first_turn": {
+    "blocked_samples": 0,
+    "turned_deg": 136.3,
+    "moved_m": 0.35,
+    "after_s": 12.0,
+    "blocked_after_s": 5.0
+   }
+  },
+  "policy": {
+   "hz": 30,
+   "arrive_radius_m": 2.0,
+   "clear_radius_m": 6.0,
+   "queue": {
+    "both_docked": true,
+    "docked_after_s": 25.0,
+    "requests": [
+     {
+      "s": 23.0,
+      "tractor": "tractor_1",
+      "charger": "charger_1",
+      "metres": 0.32,
+      "moving": false
+     },
+     {
+      "s": 24.0,
+      "tractor": "tractor_3",
+      "charger": "charger_2",
+      "metres": 0.28,
+      "moving": false
+     }
+    ],
+    "dockings": [
+     {
+      "s": 24.0,
+      "tractor": "tractor_1",
+      "charger": "charger_1",
+      "metres": 0.32,
+      "speed_mps": 0.0,
+      "heading_error_deg": 0.1
+     },
+     {
+      "s": 25.0,
+      "tractor": "tractor_3",
+      "charger": "charger_2",
+      "metres": 0.28,
+      "speed_mps": 0.0,
+      "heading_error_deg": 6.0
+     }
+    ],
+    "waiting": {
+     "state": "queued",
+     "states": [
+      [
+       0.0,
+       "queued"
+      ]
+     ],
+     "queue": [
+      "tractor_2"
+     ],
+     "moved_m": 0.0,
+     "home_m": 0.0,
+     "docked": false,
+     "goal": {
+      "state": "queued",
+      "charger": null,
+      "target": [
+       88.0,
+       26.0
+      ],
+      "reason": "battery 18.0 % is below 25 %: no new work before a charge"
+     }
+    },
+    "approach": {
+     "tractor_1": {
+      "contact_with": [],
+      "blocked_samples": 0,
+      "blocked_reasons": [],
+      "min_gap_m": 1.31,
+      "nearest": "charger_1/cabinet",
+      "contact_samples": 0
+     },
+     "tractor_3": {
+      "contact_with": [],
+      "blocked_samples": 0,
+      "blocked_reasons": [],
+      "min_gap_m": 1.275,
+      "nearest": "charger_2/cabinet",
+      "contact_samples": 0
+     }
+    },
+    "standing_while_charging_m": {
+     "tractor_1": 0.0,
+     "tractor_2": 0.0,
+     "tractor_3": 0.0
+    },
+    "hand_over": {
+     "release_s": 34.0,
+     "kept_for_2_s": 56.0,
+     "kept_when_1_was_m": 9.38,
+     "toward_cabinet_m": 0.0,
+     "done": true,
+     "done_s": 79.0,
+     "docking": [
+      {
+       "s": 79.0,
+       "tractor": "tractor_2",
+       "charger": "charger_1",
+       "metres": 0.35,
+       "speed_mps": 0.0,
+       "heading_error_deg": 6.0
+      }
+     ],
+     "states": {
+      "tractor_1": [
+       [
+        0.0,
+        "returning"
+       ],
+       [
+        24.0,
+        "charging"
+       ],
+       [
+        34.0,
+        "leaving"
+       ],
+       [
+        58.0,
+        "ready"
+       ]
+      ],
+      "tractor_2": [
+       [
+        0.0,
+        "queued"
+       ],
+       [
+        56.0,
+        "returning"
+       ],
+       [
+        79.0,
+        "charging"
+       ]
+      ]
+     },
+     "parked_m": 0.28,
+     "hold_m": 0.9,
+     "events": [
+      [
+       "tractor_1",
+       "needs_charge",
+       null
+      ],
+      [
+       "tractor_2",
+       "needs_charge",
+       null
+      ],
+      [
+       "tractor_3",
+       "needs_charge",
+       null
+      ],
+      [
+       "tractor_3",
+       "returning",
+       "charger_2"
+      ],
+      [
+       "tractor_1",
+       "returning",
+       "charger_1"
+      ],
+      [
+       "tractor_1",
+       "asks_for_charge",
+       "charger_1"
+      ],
+      [
+       "tractor_1",
+       "charging",
+       "charger_1"
+      ],
+      [
+       "tractor_3",
+       "asks_for_charge",
+       "charger_2"
+      ],
+      [
+       "tractor_3",
+       "charging",
+       "charger_2"
+      ],
+      [
+       "tractor_1",
+       "yields",
+       null
+      ],
+      [
+       "tractor_2",
+       "returning",
+       "charger_1"
+      ],
+      [
+       "tractor_1",
+       "ready",
+       null
+      ],
+      [
+       "tractor_2",
+       "asks_for_charge",
+       "charger_1"
+      ],
+      [
+       "tractor_2",
+       "charging",
+       "charger_1"
+      ]
+     ],
+     "bay_exits": 1,
+     "standing_after_m": {
+      "tractor_1": 0.0,
+      "tractor_2": 0.0,
+      "tractor_3": 0.0
+     }
+    },
+    "all": {
+     "tractor_1": {
+      "contact_with": [],
+      "blocked_samples": 0,
+      "blocked_reasons": [],
+      "min_gap_m": 1.31,
+      "nearest": "charger_1/cabinet",
+      "contact_samples": 0
+     },
+     "tractor_2": {
+      "contact_with": [],
+      "blocked_samples": 0,
+      "blocked_reasons": [],
+      "min_gap_m": 1.266,
+      "nearest": "charger_1/cabinet",
+      "contact_samples": 0
+     },
+     "tractor_3": {
+      "contact_with": [],
+      "blocked_samples": 0,
+      "blocked_reasons": [],
+      "min_gap_m": 1.275,
+      "nearest": "charger_2/cabinet",
+      "contact_samples": 0
+     }
+    },
+    "closest_pair_m": [
+     5.72,
+     "tractor_2",
+     "tractor_3",
+     14.6
+    ],
+    "footprint_radius_m": 1.5,
+    "sim_s": 89.0
+   },
+   "for_work": {
+    "docked": true,
+    "docking": [
+     {
+      "s": 25.0,
+      "tractor": "tractor_3",
+      "charger": "charger_2",
+      "metres": 0.28,
+      "speed_mps": 0.0,
+      "heading_error_deg": 6.0
+     }
+    ],
+    "leave": {
+     "implement": "trailer",
+     "coupled_at_m": 4.38,
+     "toward_cabinet_m": 0.0,
+     "left_s": 34.0,
+     "undocked_s": 2.0,
+     "left": true,
+     "releases": [
+      {
+       "s": 31.0,
+       "tractor": "tractor_3"
+      }
+     ],
+     "states": [
+      [
+       0.0,
+       "returning"
+      ],
+      [
+       25.0,
+       "charging"
+      ],
+      [
+       31.0,
+       "ready"
+      ]
+     ],
+     "events": [
+      [
+       "tractor_3",
+       "needs_charge",
+       "battery 12.0 % is below 25 %: no new work before a charge"
+      ],
+      [
+       "tractor_3",
+       "returning",
+       "battery 12.0 % is below 25 %: no new work before a charge"
+      ],
+      [
+       "tractor_3",
+       "asks_for_charge",
+       "stands at charger_2"
+      ],
+      [
+       "tractor_3",
+       "charging",
+       "battery 12.0 % is below 25 %: no new work before a charge"
+      ],
+      [
+       "tractor_3",
+       "released_for_work",
+       "ends its charge for task_003"
+      ]
+     ],
+     "trailer": "attached",
+     "blocked": false,
+     "blocked_reason": null,
+     "blocked_samples": 0,
+     "route_ok": true,
+     "bay_approach_m": 4.5
+    },
+    "tractor": {
+     "contact_with": [],
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "min_gap_m": 1.275,
+     "nearest": "charger_2/cabinet",
+     "contact_samples": 0
+    },
+    "sim_s": 64.0
+   }
+  }
+ }
+}

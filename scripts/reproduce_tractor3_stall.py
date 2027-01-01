@@ -9,6 +9,14 @@ model, scheduler, engine, history and alert rules, and then the same day with
 one condition removed at a time.  It needs no Docker, no network and no running
 stack, takes about half a minute, and gives the same numbers every time.
 
+THE ENGINE AS IT WAS.  What stopped the tractor was a property of every engine
+of that day: a tractor that had no room to couple its trailer where it stood,
+stood.  Since Phase 4B it pulls out alone and couples where the trailer fits
+(harvest_integrations/farm/trailer.py, ``COUPLE_REACH_M``), so the cause is
+gone.  The recorded day is therefore played on the engine as it was -- which is
+one number, how far a tractor may pull out to couple: none -- and then once
+more on the engine as it is, where the same days are finished.
+
     .venv/bin/python scripts/reproduce_tractor3_stall.py [--report FILE] [--case NAME ...]
 """
 from __future__ import annotations
@@ -33,6 +41,10 @@ from harvest_integrations.farm import trailer as trailer_model            # noqa
 from tests.support.virtual_farm import HZ, VirtualFarm         # noqa: E402
 
 TRACTOR, TASK, PROFILE = "tractor_3", "task_003", "pilot6_grid"
+#: The engines of the recorded day: no pulling out to couple a trailer.
+RECORDED_REACH_M = 0.0
+#: The cases in which the tractor stood, which today's engine finishes.
+STUCK = ("recorded", "shortest", "first_day", "one_day", "other_farm")
 #: How long the engine reads the old devices while a new day is prepared.
 #: Anything above the 4.3 s that the drive to the charger takes ends the same.
 PREPARING_S = 8.0
@@ -64,8 +76,28 @@ def farm_config() -> Dict[str, Any]:
 
 
 def play(case: str, *, mirror_s: float = 2.0, mirror_phase: int = 0, stalled_s: Optional[int] = None,
-         stop_after_alert: bool = False) -> Dict[str, Any]:
-    """One case from the first day's start to the end of the second day."""
+         stop_after_alert: bool = False, engine: str = "recorded") -> Dict[str, Any]:
+    """One case from the first day's start to the end of the second day.
+
+    ``engine``: ``recorded`` plays it on the engine as it was that day (no
+    pulling out to couple), ``today`` on the engine as it is."""
+    reach = trailer_model.COUPLE_REACH_M
+    if engine == "recorded":
+        trailer_model.COUPLE_REACH_M = RECORDED_REACH_M
+    try:
+        return {"engine": engine, **_play(case, mirror_s, mirror_phase, stalled_s,
+                                          stop_after_alert)}
+    finally:
+        trailer_model.COUPLE_REACH_M = reach
+
+
+def play_today(case: str) -> Dict[str, Any]:
+    """The same case on the engine as it is now."""
+    return play(case, engine="today")
+
+
+def _play(case: str, mirror_s: float, mirror_phase: int, stalled_s: Optional[int],
+          stop_after_alert: bool) -> Dict[str, Any]:
     shows, changed = CASES[case]
     how = {"first_day": ((500, "tractor_2"), (500, TRACTOR)),
            "second_day": ((500, TRACTOR), (900, "tractor_2")),
@@ -240,6 +272,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                       f"{alert['detail']}")
             if not row["alerts"]:
                 print("  no alert")
+        if not args.case:
+            print("\nThe same days on the engine as it is now (it pulls out alone to couple):")
+            report["today"] = dict(zip(STUCK, pool.map(play_today, STUCK)))
+            for name, row in report["today"].items():
+                lasting = [e for e in row["blocked_episodes"]
+                           if e["lasted_s"] is None or e["lasted_s"] >= 45]
+                print(f"  {name:10} tasks completed {len(row['completed'])} of {row['tasks_total']}; "
+                      f"day closed as {row['closed']['closed_reason']} "
+                      f"({row['closed']['outcome']}); lasting stops {len(lasting)}; "
+                      f"alerts {len(row['alerts'])}")
         if not args.no_delays:
             report["delays"] = delays(pool)
             print("\nTime from standing blocked to the alert:")

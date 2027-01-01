@@ -61,6 +61,10 @@ _OPCUA_TRACTOR_POINTS = {
     "discharge_kw": "Discharge_kW", "pos_x": "Pos_X", "pos_y": "Pos_Y",
 }
 _OPCUA_TRACTOR_WRITABLE = {"charge_request": "Charge_Request", "v2l_kw": "V2L_kW"}
+#: Which charger a tractor is asked to take (its number from 1, 0 for any).  Only
+#: the bundled device simulator has it, and an older one of those has not: it is
+#: optional, and a request works without it.
+_OPCUA_SIMULATED_WRITABLE = {"charge_target": "Charge_Target"}
 #: Only the bundled device simulator has these (simulators/battery.py), and only
 #: since it models consumption: optional, and never looked for on a real tractor.
 _OPCUA_SIMULATED_BATTERY = {
@@ -147,6 +151,8 @@ def build_device_endpoints(cfg: Dict[str, Any]) -> List[DeviceEndpoint]:
         if source_kind(cfg) == "simulation":
             points.update({name: PointSpec(name, node, optional=True)
                            for name, node in _OPCUA_SIMULATED_BATTERY.items()})
+            points.update({name: PointSpec(name, node, writable=True, optional=True)
+                           for name, node in _OPCUA_SIMULATED_WRITABLE.items()})
         endpoints.append(DeviceEndpoint(
             device_id=tid, kind="tractor", protocol="opcua",
             options={"endpoint": opcua_endpoint, "object_path": tid},

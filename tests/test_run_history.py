@@ -8,7 +8,8 @@ import time
 import unittest
 from pathlib import Path
 
-from harvest_integrations.fiware.client import BATCH_ENTITIES, ContextBrokerClient
+from harvest_integrations.fiware.client import (BATCH_ENTITIES, ContextBrokerClient,
+                                                ContextBrokerError)
 from harvest_integrations.fiware.sync import ContextSync
 from harvest_integrations.motion import MotionTracker
 from harvest_integrations.runs import EventOutbox, RunRecorder, config_hash, run_config
@@ -68,8 +69,9 @@ class TestRunIdentity(RecorderCase):
         self.recorder.hold(session_ended=False)
         self.assertEqual(self.recorder.identity()["state"], "held")
         self.recorder.observe(clock_min=481, tasks=[])
-        self.assertEqual(self.recorder.identity(), {"run_id": run["run_id"], "state": "active",
-                                                    "farm_min": 481.0})
+        self.assertEqual(self.recorder.identity(), {
+            "run_id": run["run_id"], "state": "active", "farm_min": 481.0,
+            "session_id": run["session_id"]})
         self.recorder.hold(session_ended=True)
         self.assertIsNone(self.recorder.identity())
         self.outbox.flush()
@@ -398,6 +400,21 @@ class TestBatches(unittest.TestCase):
                                               self.entity(3, 10)])
         self.assertEqual([e["entityId"] for e in errors], ["urn:ngsi-ld:A:2"])
         self.assertEqual((self.orion.crashed, len(self.orion.entities)), (0, 2))
+
+    def test_attributes_too_large_for_any_notification_are_not_patched_either(self):
+        """A PATCH is notified with the whole entity as well (review, lower
+        priority: only the batch write was measured)."""
+        self.broker.upsert_entities([self.entity(1, 10)])
+        with self.assertRaises(ContextBrokerError) as refused:
+            self.broker.patch_attrs("urn:ngsi-ld:A:1",
+                                    {"v": {"type": "Property", "value": "x" * 60_000}})
+        self.assertEqual(refused.exception.status, 413)
+        self.assertIn("not sent", str(refused.exception))
+        self.assertEqual(self.orion.crashed, 0)
+        self.assertFalse([r for r in self.orion.requests if r.startswith("PATCH")])
+        # What fits is written as before.
+        self.broker.patch_attrs("urn:ngsi-ld:A:1", {"v": {"type": "Property", "value": "y"}})
+        self.assertEqual(self.orion.entities["urn:ngsi-ld:A:1"]["v"]["value"], "y")
 
 
 class TestDelivery(RecorderCase):

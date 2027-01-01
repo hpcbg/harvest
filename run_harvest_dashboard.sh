@@ -119,6 +119,11 @@
 #                in the background (project-local .venv-mujoco, needs package
 #                access once).  0 = never install anything, for offline sites.
 #   HARVEST_MUJOCO_PYTHON  use this interpreter for MuJoCo and set nothing up
+#   HARVEST_AUTO_CHARGE  1 = the simulated tractors go back to charge by
+#                themselves from the start of this launch (reserve, charger
+#                choice, queue: docs/live-farm-simulation.md), 0 = they do not,
+#                unset = as configured (integrations.charging_policy, shipped
+#                off).  The Live Farm page switches it at any time.
 #   HARVEST_READY_TIMEOUT (120) seconds per health gate before failing
 #   HARVEST_CONFIG_PROFILE  optional YAML merged over config.yaml for this run
 #                (unset = the default farm), e.g. examples/isaac_fast_demo.yaml

@@ -18,6 +18,10 @@ HARVEST and its simulators ─► harvest_fleet_bridge, harvest_telemetry   (ROS
 ROS 2 is optional. Without it the farm runs, and FIWARE and Analytics take the same readings over
 HTTP. Nothing has to be installed on the computer except Docker.
 
+With Isaac Sim the simulator itself also publishes the tractors' front and rear cameras on ROS 2, on
+demand: [Camera images](#camera-images-isaac-sim). RViz2 and rosbag2 run from a container:
+[RViz2 and rosbag2](#rviz2-and-rosbag2).
+
 Tests, measurements and limits of the direct path are in
 [dds-fiware-experimental-validation.md](dds-fiware-experimental-validation.md).
 
@@ -79,8 +83,8 @@ Under `/harvest/tractors/<id>/`. Published only while a simulation runs, and eac
 | `battery_state` | sensor_msgs/BatteryState | 1 Hz | the device was read | `percentage` **0 to 1**; charging status; everything not measured is NaN |
 | `joint_states` | sensor_msgs/JointState | 5 Hz | the trailer's step | only while a trailer is coupled |
 | `path` | nav_msgs/Path | on change | the plan was first seen | the **planned** route in `map`; empty when there is none |
-| `diagnostics` | diagnostic_msgs/DiagnosticArray | 1 Hz | now | is each source valid, how many states were missed, what is not supported |
-| `sensors` | String (JSON `harvest-sensors/1`) | on change, every 30 s | now | describes the streams above and the cameras, for FIWARE |
+| `diagnostics` | diagnostic_msgs/DiagnosticArray | 1 Hz | now | is each source valid, how many states were missed, what the engine says about its camera topics |
+| `sensors` | String (JSON `harvest-sensors/1`) | on change, every 30 s | now | describes the streams above and the cameras (published or not, and why), for FIWARE |
 | `/tf`, `/tf_static` | tf2_msgs/TFMessage | 5 Hz | as `odom` | see [Frames](#frames-units-and-signs) |
 
 ### QoS
@@ -112,6 +116,19 @@ map ── (static, identical) ──► <id>/odom ──► <id>/base_link     
 - Steering and wheel joints of the tractor are not published: no engine reports them yet.
 - `odom` has no covariance: it is zero, which here means "not stated".
 
+With Isaac Sim, the simulator publishes the camera frames on the computer's own network
+([Camera images](#camera-images-isaac-sim)):
+
+```text
+map ── (static) ──► <id>/odom ──► <id>/base_link ── (static) ──► <id>/camera_front_link ── (static) ──► <id>/camera_front_optical_frame
+                                                 └─ (static) ──► <id>/camera_rear_link  ── (static) ──► <id>/camera_rear_optical_frame
+```
+
+- `camera_<name>_link` is the camera's housing: x along the view, y left, z up.
+- `camera_<name>_optical_frame` is the frame of the pictures and of CameraInfo: z along the view, x to
+  the right, y down (REP 103). It is the link turned by the quaternion (x, y, z, w) = (−0.5, 0.5, −0.5, 0.5).
+- `base_link` is the same point as above, fixed to the chassis: it pitches and rolls with it.
+
 ## Time
 
 - All stamps are real time (UTC): the moment of the engine's step or of the reading, never of the
@@ -123,6 +140,85 @@ map ── (static, identical) ──► <id>/odom ──► <id>/base_link     
 - A new farm day or a restarted engine starts again: positions jump to the start, and an empty `path`
   replaces the old plan.
 - If HARVEST does not answer, nothing is published. Old states are not repeated.
+
+## Camera images (Isaac Sim)
+
+Isaac Sim renders. Lightweight and MuJoCo compute motion on the processor and have no picture to give.
+With Isaac Sim, the simulator's own ROS 2 node (`harvest_isaac_sim`) publishes the front and the rear
+camera of every tractor, under `/harvest/tractors/<id>/camera/<front|rear>/`:
+
+| Topic | Type | Content |
+| --- | --- | --- |
+| `image_raw` | sensor_msgs/Image | `rgb8`, 640 × 480, in `<id>/camera_<name>_optical_frame` |
+| `camera_info` | sensor_msgs/CameraInfo | pinhole, no distortion (`plumb_bob`, zeros); front 90° wide, rear 100°; from [`farm/sensors.py`](../harvest_integrations/farm/sensors.py) |
+| `/tf`, `/tf_static` | tf2_msgs/TFMessage | the [frames](#frames-units-and-signs) from `map` down to the optical frame |
+
+- **On demand.** A camera is rendered only while a program subscribes to its `image_raw`, and for two
+  seconds after the last one left. While nobody subscribes, no render product exists and the graphics
+  card draws nothing for ROS 2. `camera_info` alone is answered once a second, without rendering.
+- **One stamp.** A renderer shows a state that is one or two physics steps old. Isaac Sim names the
+  state each frame shows. The picture, its CameraInfo and the transform `<id>/odom → <id>/base_link` are
+  sent with the time of exactly that step (real time, UTC). A lookup of the optical frame at a picture's
+  stamp finds the pose the picture shows; nothing is interpolated.
+- **Checked against the renderer, before it is sent.** For every frame, the pose these transforms give
+  is compared with the camera the renderer says it used for that frame. A frame more than 5 mm or 0.05°
+  off is **not sent**; the frame after it, a sixtieth of a second later, is taken instead. One step of a
+  driving tractor is 20 to 60 mm, so a frame with the pose of a neighbouring step cannot hide in that.
+  Diagnostics shows the largest difference among the pictures sent and how many frames were withheld.
+  If five frames of one camera in a row are off, the check itself is in doubt: the pictures go out
+  again, and each is counted as outside the tolerance.
+- **5 pictures a second, at most 6 cameras at once.** A seventh subscribed camera is `refused`, and
+  Diagnostics says so. QoS: reliable, volatile, keeps 1. A subscriber slower than the camera gets the
+  newest picture, not a queue.
+- **Where.** On this computer's own network, loopback only, like Isaac Sim's other ROS 2 topics
+  ([Who can see the topics](#who-can-see-the-topics)). Not on HARVEST's Docker network, where the
+  broker listens.
+- **Never into FIWARE.** No picture, CameraInfo or transform is mapped, and the generator refuses a
+  mapping whose topic name says it is one. The broker gets the description of the stream instead
+  ([below](#from-a-topic-to-an-attribute)): `idle`, `publishing` or `not_published`, with the reason.
+
+| Setting (in the environment of the launch) | Default | Effect |
+| --- | --- | --- |
+| `HARVEST_ISAAC_ROS_CAMERAS` | `1` | `0`: no camera topics |
+| `HARVEST_ISAAC_ROS_CAMERA_HZ` | `5` | pictures per second and camera, 0.5 to 30 |
+| `HARVEST_ISAAC_ROS_CAMERA_STREAMS` | `6` | cameras rendered at once, 1 to 16 |
+| `HARVEST_ISAAC_ROS_TF` | `full` | `cameras`: only the fixed camera frames, for whoever joins the two networks and leaves `odom → base_link` to `harvest_telemetry`; `off`: no transforms |
+
+**What each engine can do is stated**, not left to a missing topic. The engine chooser on the Live Farm
+tab, `GET /api/simulator/state` (`sensors.ros_cameras`), each tractor's `diagnostics`, the sensor
+description in the broker and the Diagnostics tab say "renders nothing" for the two CPU engines, and for
+Isaac Sim how many cameras are subscribed and sent. None of them subscribes to a picture, because a
+subscriber makes the simulator render: they repeat what the engine says it sends. That pictures
+**arrive** is shown by a subscriber, see [RViz2 and rosbag2](#rviz2-and-rosbag2). What every stage said
+on a live stack, without a subscriber and with one, is kept for Isaac Sim
+([`ros-camera-chain-4b.json`](evidence/ros-camera-chain-4b.json)) and for MuJoCo
+([`ros-camera-chain-mujoco-4b.json`](evidence/ros-camera-chain-mujoco-4b.json)).
+
+![A front and a rear camera picture as received over ROS 2](media/ros2/isaac-ros-camera-front.jpg)
+![The rear camera of a tractor that tows the bin trailer](media/ros2/isaac-ros-camera-rear.jpg)
+
+**Measured** with Isaac Sim 6.0.1 on one RTX 4090, on an isolated stack:
+
+| What was done | Result | Evidence |
+| --- | --- | --- |
+| Self-test: one tractor that drives and turns, in a ROS domain of its own (`./scripts/run_isaac_sim.sh --self-test-ros-cameras`) | 75 + 75 pictures in 15.3 s, 5.0 a second from each camera. None without a CameraInfo and a transform of exactly its stamp. No render product before a subscriber came, none 2 s after it left. 170 of 170 pictures joined to their step; against the renderer's camera at most 0.1 mm and 0.005°. The step before or after would have been 28 mm and 0.30° off. No frame withheld | [`isaac-ros-cameras-4b.json`](evidence/isaac-ros-cameras-4b.json) |
+| A farm day on the pilot farm: three tractors, all six cameras subscribed, driving and towing; then a subscriber that comes and leaves 21 times while tractors drive | 22,464 pictures checked; against the renderer at most 0.47 mm and 0.024°; none beyond 5 mm or 0.05° | [`isaac-ros-cameras-farm-day-4b.json`](evidence/isaac-ros-cameras-farm-day-4b.json) |
+| rosbag2 of all six cameras while tractors drove, 15 s | 444 pictures, each with a CameraInfo and a transform of exactly its stamp; 5.0 a second per camera | [`rosbag-cameras-isaac-4b.json`](evidence/rosbag-cameras-isaac-4b.json) |
+| The same farm with the publisher that withholds: six cameras subscribed for 300 s; then rosbag2 for 15 s | 8,971 pictures received, 4.98 a second from each camera; 9,157 checked in that session, at most 0.52 mm and 0.027°, none outside, none withheld. In the recording 420 of 420 pictures have a CameraInfo and a transform of exactly their stamp, and 914 of 914 messages come back identical | [`ros-camera-chain-4b.json`](evidence/ros-camera-chain-4b.json), [`rosbag-cameras-isaac-withhold-4b.json`](evidence/rosbag-cameras-isaac-withhold-4b.json) |
+| A picture publisher beside the broker: 40 pictures of 921,600 bytes, CameraInfo and `/tf` on the broker's own network | the broker asks for none of them; no entity grows; the broker keeps running | [`dds-pictures-4b.json`](evidence/dds-pictures-4b.json) |
+
+**About one frame in several thousand names the wrong step.** Once, in the session before that farm
+day, one of 4,261 pictures was reported 62 mm off; it did not come back in the 22,464 pictures above.
+It came back later, one of 128, and this time with its description
+([`isaac-ros-cameras-outlier-4b.json`](evidence/isaac-ros-cameras-outlier-4b.json)): the tractor drove
+at 3.3 m/s, the frame was 55.2 mm from the step its reference time named, which is exactly one step,
+and 0.0 mm from the step before. Isaac Sim gives a frame's pixels, its camera and its reference time
+through three annotators; rarely they are one frame apart. Such a frame is withheld since then (see
+"Checked against the renderer" above), so no picture goes out with the pose of another moment.
+
+A subscriber written in Python is slower than the camera: `ros2 topic hz` shows about 3 pictures a
+second on a topic that rosbag2 records at 5.0. With "keeps 1" the pictures in between are dropped for
+that subscriber, by design.
 
 ## Two ways into the broker
 
@@ -139,9 +235,13 @@ publishes all mapped attributes of an entity on ROS 2 again when anything in it 
 The two are linked: `ElectricTractor.rosTelemetry` is a relationship to the DDS entity.
 
 **One source per reading in the history.** While both supply a tractor's battery, the history takes
-the one from DDS and leaves the other out. If DDS falls silent, that is reported as a fault and the
-mirror does not fill in. It does so only after somebody switches ROS 2 off. Analytics names the way
-under "Into Orion-LD by".
+the one from DDS and leaves the other out. Which way owns the readings of a device is kept as stretches
+of time within a farm day, so a message that is held up still finds the stretch it belongs to, and the
+history is the same whichever way was heard first. If DDS falls silent, that is reported as a fault and
+the mirror does not fill in. It does so only after somebody switches ROS 2 off **and Docker confirms that
+the service has stopped** (`desired: off` and `disabledAt` in the broker's `IntegrationHealth:ros2`). A
+node that crashed, or one that nothing here controls, is never taken for switched off. Analytics names the
+way under "Into Orion-LD by".
 
 ## From a topic to an attribute
 
@@ -166,7 +266,9 @@ python3 -m harvest_integrations.dds health --broker http://localhost:1026  # whi
 | `/harvest/farm/run` | `urn:ngsi-ld:RosFarmRun:main` | `run` |
 | `/harvest/farm/event` | `urn:ngsi-ld:RosFarmEvents:main` | `event` |
 
-Poses, transforms, paths and images are not mapped. The broker gets a description of them instead:
+Poses, transforms, paths and images are not mapped, and a mapping whose topic name says it is a raw
+sensor stream (`image_raw`, `camera_info`, `tf`, …) is refused when the configuration is written. The
+broker gets a description of them instead:
 
 ```json
 {"schema": "harvest-sensors/1", "asset": "tractor_1", "domain_id": 42, "rmw": "rmw_fastrtps_cpp",
@@ -174,11 +276,17 @@ Poses, transforms, paths and images are not mapped. The broker gets a descriptio
   {"name": "odom", "topic": "/harvest/tractors/tractor_1/odom", "type": "nav_msgs/msg/Odometry",
    "frame": "tractor_1/odom", "expected_hz": 5.0, "state": "publishing"},
   {"name": "camera/front", "kind": "rgb_camera", "type": "sensor_msgs/msg/Image",
+   "topic": "/harvest/tractors/tractor_1/camera/front/image_raw",
    "image": {"width_px": 640, "height_px": 480, "hfov_deg": 90.0, "model": "pinhole"},
-   "state": "not_published", "reason": "The browser view and the data-set recorder render this camera. …"}]}
+   "state": "idle", "mode": "on_demand", "frame": "tractor_1/camera_front_optical_frame",
+   "expected_hz": 5.0, "published_by": "Isaac Sim's own ROS 2 node, on the host",
+   "network": {"domain_id": "42", "scope": "loopback"}}]}
 ```
 
-(Shortened; the real document also has the stamp source, QoS, child frame, mount and calibration.)
+(Shortened; the real document also has the stamp source, QoS, child frame, mount and calibration.) A
+camera is `idle` until a program subscribes and `publishing` while one does. With a CPU engine it is
+`"state": "not_published"` with the reason: the engine renders nothing. The description changes when
+the state does, not with every picture, and it weighs about 4 kB.
 
 ## Messages with a number
 
@@ -195,7 +303,10 @@ is therefore built from observations:
 
 - **Identity** is topic, `stream` (this start of this publisher) and `seq` (1, 2, 3, … without holes).
   It never is the time. A repeated number is a repeated delivery and is stored once; a missing number
-  is a lost message and is shown as one.
+  is a lost message and is shown as one. A number that arrives late, after higher ones, is still taken
+  and fills its hole (the order 3, 1, 2 loses nothing), also across a restart of the history service.
+- Every document names its farm day (`run_id`) and, in the farm day's own document, the simulator
+  session. Readings that the node read under another day are left out of the message and read again.
 - `observed_at` is when the source was read. A reading is published once and is not repeated to look alive.
 - A device that does not answer gives `"reachable": false` and no metrics.
 - A message has at most 16,384 bytes. A larger reading is held back, and a notice with its number says
@@ -205,12 +316,17 @@ is therefore built from observations:
 A program of yours may publish such documents too. Plain values without documents are also recorded,
 as a recording of their own (`ros2-<date>`), because nobody says which farm day they belong to.
 
+The broker notifies the history of documents and of plain values through a subscription each. They are
+watched apart: when one stops, only that form is read back from the broker every second, and Diagnostics
+says which ([below](#when-something-is-wrong), `degraded`).
+
 ## Who can see the topics
 
 | Service | Network | Visible to |
 | --- | --- | --- |
 | `ros2-telemetry` (every engine) | the project's own Docker network | containers on that network, the broker included |
 | `ros2-bridge-isaac` (only with Isaac Sim) | the computer's network, loopback only | programs on this computer |
+| Isaac Sim itself (`harvest_isaac_sim`): camera pictures, CameraInfo and their frames | the same | the same |
 | the same, with `HARVEST_DDS_SCOPE=lan` | the computer's network | every machine with the same domain |
 
 - **A domain ID is no password.** Whoever is on the same network and in the same domain can read
@@ -268,6 +384,57 @@ A program that **subscribes at the broker** (NGSI-LD notifications) must answer 
 While one subscriber does not answer, the broker takes in nothing over DDS, for anybody
 ([measured](dds-fiware-experimental-validation.md#8-what-can-be-lost)).
 
+## RViz2 and rosbag2
+
+Neither needs a ROS installation. [`scripts/ros_tools.py`](../scripts/ros_tools.py) runs them in a
+container of the stack's own ROS image, placed beside the node whose topics they are about. HARVEST's
+topics live in two places that do not meet: `--island isaac` is Isaac Sim's network (the cameras and
+their frames); without it, HARVEST's Docker network (odometry, transforms, trailer joints, batteries and
+routes, with every engine).
+
+```bash
+python3 scripts/ros_tools.py rviz                      # the farm from above: frames, odometry, routes
+python3 scripts/ros_tools.py rviz --island isaac       # the cameras of tractor_1 and their frames
+python3 scripts/ros_tools.py record                    # record 12 s, replay them in isolation, compare
+python3 scripts/ros_tools.py record --island isaac --pictures ~/harvest-pictures
+python3 scripts/ros_tools.py ros --island isaac topic list -t
+```
+
+RViz2 opens on your display; `--software` draws without the graphics card. The two layouts are in
+[`ros2_ws/src/harvest_ros/rviz/`](../ros2_ws/src/harvest_ros/rviz/). The fixed frame is `map`; leave
+`use_sim_time` off.
+
+![RViz2: the farm from above, with frames, odometry and planned routes](media/ros2/rviz2-farm-map.jpg)
+![RViz2: Isaac Sim's cameras of tractor_1 and their optical frames](media/ros2/rviz2-isaac-cameras.jpg)
+
+In the camera layout, "Front camera over the scene" draws the 10 m ground grid into the picture, from
+the picture's own optical frame, CameraInfo and stamp: the grid lies on the ground of the picture only
+if the three belong together. The layout subscribes to two cameras, so two are rendered while it is open.
+
+**A replayed message looks exactly like a fresh one.** A pose or a picture played back into the farm's
+own ROS 2 domain would be taken for a measurement by RViz2, by a bridge and by the broker. `record`
+therefore plays its recording in a container **without a network**, in another ROS domain, records it
+there again and compares the two bags message by message. Do the same with a recording of your own:
+`ros2 bag play` only in another `ROS_DOMAIN_ID` than the stack's, on a network the stack is not on.
+
+`record` only subscribes. On Isaac Sim's network that is what makes the simulator render, so it also
+exercises "on demand". For a recording with pictures it checks what a subscriber is promised: that
+every received picture has a CameraInfo and a transform of its tractor with exactly the same stamp.
+`--keep <folder>` keeps the bags, `--report <file>` writes the result as JSON.
+
+Measured while tractor_3 towed the bin trailer, with Isaac Sim and with MuJoCo
+([`rosbag-telemetry-isaac-4b.json`](evidence/rosbag-telemetry-isaac-4b.json),
+[`rosbag-cameras-isaac-4b.json`](evidence/rosbag-cameras-isaac-4b.json),
+[`rosbag-telemetry-mujoco-4b.json`](evidence/rosbag-telemetry-mujoco-4b.json)):
+
+| Network | Recorded | Replayed in isolation |
+| --- | --- | --- |
+| HARVEST's Docker network, Isaac Sim, 20 s | 631 messages of three tractors: 243 `odom`, 57 `battery_state`, 6 `path`, 81 `joint_states` of the coupled trailer, 243 `/tf`, 1 `/tf_static` | 631 of 631 identical |
+| HARVEST's Docker network, MuJoCo, 20 s | 819 messages of three tractors: 291 `odom`, 60 `battery_state`, 79 `path`, 97 `joint_states` of the coupled trailer, 291 `/tf`, 1 `/tf_static` | 819 of 819 identical |
+| Isaac Sim's network, 15 s | 963 messages: 444 pictures, 444 CameraInfo, 74 `/tf`, 1 `/tf_static` | 963 of 963 identical; 444 of 444 pictures with a CameraInfo and a transform of exactly their stamp |
+
+`joint_states` exists only while a trailer is coupled: a recording of parked tractors has none.
+
 ## Commands
 
 `ros2-telemetry` never listens to commands: a ROS 2 program cannot control the farm through it. Two
@@ -283,12 +450,26 @@ The way from FIWARE to ROS 2 was tested with a command that switches an imaginar
 stack only ([section 9](dds-fiware-experimental-validation.md#9-the-way-back-one-harmless-command)). It
 is not mapped in a normal launch. HARVEST's own `FarmCommand` still goes over HTTP.
 
+What that test shows about commands through a broker, and what the sandbox therefore does:
+
+- The broker keeps no command for a receiver it has not found. The sender writes **the same signed
+  envelope** again until it is answered or no longer good:
+  `python -m harvest_integrations.dds --lamp on [--id <id>] [--wait 10] [--every 1]`.
+  It ends with 0 (carried out, now or by an earlier try), 1 (refused) or 2 (**not known**).
+- The receiver carries out an id once and answers `executed`, `duplicate`, `refused` or
+  `indeterminate`. With `HARVEST_DDS_SANDBOX_LEDGER=<file>` it remembers across a restart. Without it, a
+  restarted receiver answers `indeterminate` to every command signed before it started: it cannot know,
+  and it does not guess.
+- Not promised: a new envelope under an id from more than 1,000 commands ago is a new command.
+
 ## What is not published
 
-- **Camera images.** The dashboard's pictures and the data-set recorder render them for themselves. No
-  engine gives frames to a ROS 2 node yet, and a picture of the browser view is not sensor data. The
-  topics `camera/front/image_raw`, `camera/rear/image_raw` and their `camera_info` are announced as
-  unsupported in `diagnostics` and in the broker's sensor description.
+- **Camera images with the Lightweight and MuJoCo engines.** They render nothing, and everything that
+  describes the cameras says so. A picture of the browser view is not sensor data and is not published
+  in their place.
+- The hitch camera (the data-set recorder and the browser view have it), depth and compressed pictures.
+- On Isaac Sim's network: odometry, routes, batteries and the trailer's frame. On HARVEST's Docker
+  network: pictures and the camera frames. The two do not meet.
 - `/clock`, steering and drive joints, odometry covariance.
 
 ## When something is wrong
@@ -300,8 +481,11 @@ is not mapped in a normal launch. HARVEST's own `FarmCommand` still goes over HT
 | `mapping_differs` | Start HARVEST again; the broker reads the mapping only at its start |
 | `stale` | Does the publisher still run? The broker keeps showing the last value |
 | `not_recorded` | `./run_harvest_dashboard.sh logs history` |
+| `degraded` | Samples arrive and are stored, but not all of them. The text names what: one of the two forms (documents, plain values) is only read back because the broker does not notify the history of it, or one topic is fresh in the broker and several numbers behind in the history. `./run_harvest_dashboard.sh logs history`, and look at "Subscriptions" in Diagnostics |
 | all topics `stale` at once, for some seconds | Does another program subscribe at the broker and not answer? The broker waits for it, up to 15 s |
 | more than one publisher | Is `ros2-bridge` running beside `ros2-telemetry`, or a program of yours on the same topic? Reported after 25 s, because DDS lists a node that crashed for another 20 s |
+| no camera picture arrives | Is Isaac Sim the engine? The two CPU engines render nothing. Is the subscriber on this computer's own network and in the stack's `ROS_DOMAIN_ID`? `python3 scripts/ros_tools.py ros --island isaac topic list` shows what is there. Diagnostics, "Isaac Sim", has a line "ROS 2 cameras" with how many are subscribed and sent |
+| a camera is `refused` | More cameras are subscribed than `HARVEST_ISAAC_ROS_CAMERA_STREAMS` (6) renders at a time |
 
 **The broker starts again and again** (`docker compose ps` shows Orion-LD with an uptime of seconds): a message
 above its limit is stored, and ends it as soon as it finds a publisher on that topic. HARVEST's nodes send
@@ -330,6 +514,7 @@ again after 6.4 s, in the same session and the same run.
 | `docker compose exec ros2-bridge …` | `./run_harvest_dashboard.sh ros …` | the former still works in `full` mode |
 | Orion-LD published on all interfaces | this computer only, in every mode: it takes commands for the fleet and checks nobody's rights | `ORION_BIND_ADDRESS=0.0.0.0` restores it |
 | Isaac Sim's ROS 2 channel found by every machine in the same domain | this computer only, in every mode, for the same reason | `HARVEST_DDS_SCOPE=lan` restores it |
+| Camera topics announced as unsupported, with every engine | Isaac Sim publishes pictures, CameraInfo and the camera frames on demand; the CPU engines say that they render nothing | the sensor description's camera entries have a `state` as before; `harvest_ros.topics.UNSUPPORTED` is now `CAMERA_TOPICS`, and the node's status has `cameras` where it had `unsupported` |
 
 The architecture is that of HARMONY and WISEPACK; what was taken over and under which licence is in
 [`harvest_integrations/dds/NOTICE.md`](../harvest_integrations/dds/NOTICE.md).
@@ -338,6 +523,10 @@ The architecture is that of HARMONY and WISEPACK; what was taken over and under 
 
 ```bash
 .venv/bin/python -m unittest tests.test_ros_telemetry tests.test_ros_health tests.test_ros_control \
-    tests.test_dds_mapping tests.test_dds_messages tests.test_dds_history tests.test_dds_health   # no ROS needed
+    tests.test_dds_mapping tests.test_dds_messages tests.test_dds_history tests.test_dds_health \
+    tests.test_isaac_ros_cameras                 # no ROS and no graphics card needed
 python3 scripts/validate_dds.py --parallel      # real broker, real ROS 2, in stacks of its own
+python3 scripts/validate_dds.py pictures        # only: a camera beside the broker is not taken
+./scripts/run_isaac_sim.sh --self-test-ros-cameras   # real Isaac Sim: on demand, one stamp, the renderer's pose
+python3 scripts/ros_tools.py record [--island isaac] # a running stack: record, replay in isolation, compare
 ```

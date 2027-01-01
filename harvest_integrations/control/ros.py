@@ -63,6 +63,10 @@ REASONS: Dict[str, Tuple[str, str]] = {
     "command_failed": (
         "HARVEST's ROS 2 service could not be started.",
         "To see the reason, run: " + " ".join(TELEMETRY_ON)),
+    "stop_failed": (
+        "ROS 2 was switched off, but its service could not be stopped. It may still publish, "
+        "so the history goes on taking the farm's readings from it.",
+        "Switch it off again, or run: " + " ".join(TELEMETRY_OFF)),
 }
 
 Runner = Callable[[Sequence[str], Dict[str, str], float], Tuple[Optional[int], str]]
@@ -100,6 +104,10 @@ class RosTelemetry:
         self._lock = threading.Lock()
         self._worker: Optional[threading.Thread] = None
         self._phase, self._since, self._reason = "off", time.time(), None
+        #: When Docker last confirmed that the service is stopped, and nothing
+        #: was started since.  "Off" from the start of this controller is an
+        #: assumption until then: somebody may have started it in another way.
+        self._stopped: Optional[float] = None
         self._again = False
 
     # -- the switch -------------------------------------------------------------
@@ -109,6 +117,15 @@ class RosTelemetry:
             return json.loads(self.path.read_text(encoding="utf-8")).get("wanted") is True
         except (OSError, ValueError, AttributeError):
             return False
+
+    @property
+    def asked_unix(self) -> Optional[float]:
+        """When the switch was last set, if it ever was in this stack."""
+        try:
+            at = json.loads(self.path.read_text(encoding="utf-8")).get("at_unix")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None
 
     def _remember(self, wanted: bool) -> None:
         tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
@@ -153,7 +170,11 @@ class RosTelemetry:
                 self._again = False
             wanted = self.wanted
             self._set("starting" if wanted else "stopping")
+            if wanted:
+                self._stopped = None                # whatever happens next, it may run
             reason = self._start() if wanted else self._stop()
+            if not wanted and reason is None:
+                self._stopped = time.time()
             self._set("failed" if reason else "on" if wanted else "off", reason)
 
     def _command(self, argv: Sequence[str], timeout: float) -> Tuple[Optional[int], str]:
@@ -176,20 +197,30 @@ class RosTelemetry:
         return None if self._command(TELEMETRY_ON, COMMAND_TIMEOUT_S)[0] == 0 else "command_failed"
 
     def _stop(self) -> Optional[str]:
-        return "no_docker" if self._command(TELEMETRY_OFF, COMMAND_TIMEOUT_S)[0] is None else None
+        """None only when Docker says the service is stopped (stopping one that
+        does not run, or was never created, succeeds).  Any other answer leaves
+        it possibly running, and that must not pass for "off"."""
+        code = self._command(TELEMETRY_OFF, COMMAND_TIMEOUT_S)[0]
+        return "no_docker" if code is None else None if code == 0 else "stop_failed"
 
     # -- for the page -----------------------------------------------------------
     def status(self) -> Dict[str, Any]:
         """``required``: the running engine is itself connected through ROS 2."""
         message, action = REASONS.get(self._reason or "", (None, None))
-        return {"supported": True, "wanted": self.wanted, "required": self._isaac_active(),
+        wanted, stopped = self.wanted, self._stopped
+        return {"supported": True, "wanted": wanted, "required": self._isaac_active(),
                 "service": TELEMETRY, "phase": self._phase,
                 "since_unix": round(self._since, 3), "reason": self._reason,
+                "asked_unix": self.asked_unix,
+                # Confirmed, not assumed: switched off, and Docker stopped it then.
+                "stopped_unix": round(stopped, 3) if stopped is not None and not wanted
+                and self._phase == "off" else None,
                 "message": message, "next_action": action}
 
 
 UNSUPPORTED = {"supported": False, "wanted": False, "required": False, "service": None,
-               "phase": "off", "since_unix": None, "reason": "not_supported",
+               "phase": "off", "since_unix": None, "asked_unix": None, "stopped_unix": None,
+               "reason": "not_supported",
                "message": REASONS["not_supported"][0], "next_action": REASONS["not_supported"][1]}
 
 __all__ = ["BASE_IMAGE", "IMAGE", "ISAAC_BRIDGE", "ISAAC_OFF", "ISAAC_ON", "REASONS",

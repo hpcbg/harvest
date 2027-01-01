@@ -7,6 +7,7 @@ Isaac app run — is exercised here without a GPU, rclpy or Docker.
 import pathlib
 import sys
 import unittest
+import unittest.mock
 
 from harvest_integrations.simulators.isaac import contract
 from harvest_integrations.simulators.isaac.motion import FieldKinematics
@@ -41,6 +42,54 @@ def _snapshot(occupied_by=None, charging=False):
              "occupied_by": occupied_by},
         ],
     }
+
+
+class TestWhoIsSpeaking(unittest.TestCase):
+    """harvest-sim/1.3: the launch, the process and the number of a message."""
+
+    def message(self, speaker=None, entities=None):
+        return contract.telemetry_message({"kind": "isaac", "state": "running"}, entities if
+                                          entities is not None else {"tractor_1": {
+                                              "kind": "tractor", "pose": [1, 2]}}, "fp", {},
+                                          speaker)
+
+    def test_every_message_has_the_next_number(self):
+        speaker = contract.Speaker("process-1", launch_id="L1")
+        sent = [self.message(speaker) for _ in range(3)]
+        self.assertEqual([(m["launch_id"], m["session_id"], m["seq"]) for m in sent],
+                         [("L1", "process-1", n) for n in (1, 2, 3)])
+
+    def test_the_launch_is_the_one_the_controller_named(self):
+        with unittest.mock.patch.dict("os.environ", {contract.LAUNCH_ID_ENV: "from-controller"}):
+            self.assertEqual(contract.Speaker().launch_id, "from-controller")
+        with unittest.mock.patch.dict("os.environ", clear=True):
+            by_hand = contract.Speaker()
+        self.assertIsNone(by_hand.launch_id, "started by hand: no launch to name")
+        self.assertNotEqual(by_hand.session_id, contract.Speaker().session_id,
+                            "every process is another one")
+
+    def test_the_bridge_hands_it_on_with_the_tractors(self):
+        report = contract.progress_report(self.message(contract.Speaker("p", launch_id="L1")))
+        self.assertEqual({k: report[k] for k in ("kind", "launch_id", "session_id", "seq")},
+                         {"kind": "isaac", "launch_id": "L1", "session_id": "p", "seq": 1})
+        self.assertEqual(report["tractors"]["tractor_1"]["pose"], [1, 2])
+
+    def test_a_simulator_from_before_says_none_of_it(self):
+        report = contract.progress_report(self.message())
+        self.assertFalse({"launch_id", "session_id", "seq"} & set(report))
+        self.assertEqual(contract.reporter_of({"seq": True, "launch_id": 7, "session_id": ""}), {})
+
+    def test_nothing_is_handed_on_without_a_tractor(self):
+        self.assertIsNone(contract.progress_report(self.message(
+            contract.Speaker("p"), {"charger_1": {"kind": "charger", "pose": [0, 0]}})))
+
+    def test_the_bridge_and_both_simulators_use_it(self):
+        bridge = (REPO / "ros2_ws/src/harvest_ros/harvest_ros/isaac_bridge.py").read_text()
+        self.assertIn("contract.progress_report(telemetry)", bridge)
+        for name in ("harvest_isaac.py", "stub.py"):
+            source = (REPO / "harvest_integrations/simulators/isaac" / name).read_text()
+            self.assertIn("contract.Speaker(", source, name)
+            self.assertRegex(source, r"speaker=(self\._)?speaker", name)
 
 
 class TestTopicContract(unittest.TestCase):

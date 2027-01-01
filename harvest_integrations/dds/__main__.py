@@ -5,8 +5,11 @@
     show                        the topics, one per line
     verify --broker <url>       is this what the broker has loaded?
     health --broker <url>       which link from ROS 2 to the broker works?
-    command --lamp on|off       test stack only: send the sandbox's command and
-                                wait for its answer (key in HARVEST_DDS_SANDBOX_KEY)
+    command --lamp on|off       test stack only: send the sandbox's command until
+                                it is answered (key in HARVEST_DDS_SANDBOX_KEY).
+                                Exit 0: carried out, now or by an earlier try;
+                                1: refused, nothing happened; 2: NOT KNOWN, no
+                                answer came or the receiver cannot tell
 """
 from __future__ import annotations
 
@@ -14,11 +17,10 @@ import argparse
 import json
 import os
 import sys
-import time
 from pathlib import Path
 from typing import List, Optional
 
-from ..fiware.client import ContextBrokerClient, ContextBrokerError
+from ..fiware.client import ContextBrokerClient
 from . import health, manifest, mapping, sandbox, values
 
 
@@ -38,39 +40,59 @@ def _arguments(argv: Optional[List[str]]) -> argparse.Namespace:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--broker", default=os.environ.get("ORION_URL") or "http://127.0.0.1:1026")
     parser.add_argument("--lamp", choices=("on", "off"), default="on")
-    parser.add_argument("--id", help="command id; repeat it to try the same command again")
-    parser.add_argument("--wait", type=float, default=5.0, help="seconds to wait for the answer")
+    parser.add_argument("--id", help="command id; give it again to ask what became of a "
+                                     "command, which is never carried out twice")
+    parser.add_argument("--wait", type=float, default=10.0,
+                        help="seconds to go on sending and waiting; never longer than the "
+                             "command is good for")
+    parser.add_argument("--every", type=float, default=1.0,
+                        help="seconds between two writes of the same command")
     return parser.parse_args(argv)
 
 
 def _command(args: argparse.Namespace) -> int:
-    """One authorized command to the sandbox's lamp, through the broker."""
+    """One authorized command to the sandbox's lamp, through the broker: the
+    same signed envelope, written until it is answered."""
     order = sandbox.command(os.environ.get(sandbox.KEY_ENV, ""), f"lamp_{args.lamp}",
                             command_id=args.id)
     broker = ContextBrokerClient(args.broker)
     target, answer = (f"{manifest.URN}{kind}:main" for kind in (
         manifest.SANDBOX_COMMAND, manifest.SANDBOX_ACK))
-    try:
+
+    def write(envelope: dict) -> None:
         # The broker passes on what stands in value.data, and nothing else.
         broker.patch_attrs(target, {"command": {"type": "Property",
-                                                "value": {"data": json.dumps(order)}}})
-        end = time.monotonic() + args.wait
-        while time.monotonic() < end:
-            found = broker.query_entities(manifest.SANDBOX_ACK)
-            for entity in found:
+                                                "value": {"data": json.dumps(envelope)}}})
+
+    def read() -> Optional[dict]:
+        for entity in broker.query_entities(manifest.SANDBOX_ACK):
+            if entity.get("id") == answer:
                 sample = values.read(values.attribute(entity, "ack"))
-                reply = values.document(sample.data) if sample else None
-                if entity.get("id") == answer and reply \
-                        and reply.get("command_id") == order["command_id"] \
-                        and reply.get("answered_at", 0) >= order["issued_at"]:
-                    print(json.dumps(reply))
-                    return 0 if reply.get("result") in ("executed", "duplicate") else 1
-            time.sleep(0.05)
-    except ContextBrokerError as exc:
-        print(f"The broker did not take the command: {exc}", file=sys.stderr)
-        return 1
-    print(f"No answer to command {order['command_id']}.", file=sys.stderr)
-    return 1
+                return values.document(sample.data) if sample else None
+        return None
+
+    got = sandbox.deliver(order, write, read, wait_s=max(0.0, args.wait),
+                          every_s=max(0.05, args.every))
+    again = f"written {got['writes']} times, " if got["writes"] != 1 else ""
+    if got["ack"] is not None:
+        print(json.dumps(got["ack"]))
+        if got["outcome"] in sandbox.DONE:
+            if got["writes"] != 1 or got["outcome"] == sandbox.DUPLICATE:
+                print(f"Command {order['command_id']}: {again}carried out once"
+                      + (", by an earlier delivery." if got["outcome"] == sandbox.DUPLICATE
+                         else "."), file=sys.stderr)
+            return 0
+        if got["outcome"] == sandbox.REFUSED:
+            return 1
+        print(f"Command {order['command_id']}: the receiver cannot say whether it was carried "
+              f"out ({got['ack'].get('reason')}) and has not carried it out now. That is not "
+              "known here either.", file=sys.stderr)
+        return 2
+    print(f"No answer to command {order['command_id']} in {got['waited_s']:.1f} s ({again}"
+          f"{got.get('error') or 'the broker took it'}). Whether it was carried out is not "
+          f"known. Ask with --id {order['command_id']}: the same id is answered, and never "
+          "carried out a second time.", file=sys.stderr)
+    return 2
 
 
 def main(argv: Optional[List[str]] = None) -> int:

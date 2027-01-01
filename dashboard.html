@@ -518,6 +518,15 @@
     .lv-sw{width:22px;height:16px;border-radius:3px;border:1px solid var(--border2);flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;line-height:1}
     .lv-chip{white-space:nowrap;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border2);border-radius:20px;padding:2px 9px;font-size:11px;color:var(--text2);background:var(--bg3)}
     .lv-chips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+    /* Return to charge: the charging policy, under the task list */
+    .lv-charge{display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--border);font-size:12px;color:var(--text2)}
+    .lv-charge .lv-head{margin-bottom:6px}
+    .lv-charge p{line-height:1.55;margin:0 0 8px}
+    .lv-charge td .lv-btn{padding:3px 9px;font-size:11px;margin:1px 4px 1px 0}
+    .lv-charge td.why{min-width:180px;max-width:420px;line-height:1.45;white-space:normal}
+    .lv-charge select{background:var(--bg3);color:var(--text);border:1px solid var(--border2);border-radius:6px;padding:3px 6px;font-size:11px;font-family:var(--sans)}
+    .lv-charge ul{margin:4px 0 0;padding-left:16px;line-height:1.5}
+    .lv-charge .chg-msg{margin-top:8px;color:var(--text)}
     details.lv-more{border:1px solid var(--border);border-radius:var(--r);background:var(--bg3)}
     details.lv-more>summary{cursor:pointer;padding:8px 11px;font-size:11px;font-weight:600;color:var(--text2);user-select:none}
     details.lv-more>div{padding:0 11px 10px;font-size:11px;color:var(--text2);line-height:1.55}
@@ -1119,6 +1128,7 @@
         </div>
         <div class="lv-day" id="lv-day" role="status"></div>
         <div id="lv-task-body" style="font-size:12px;color:var(--text3)">Loading task data…</div>
+        <div class="lv-charge" id="lv-charge" role="region" aria-label="Return to charge"></div>
       </section>
     </div><!-- /live-main -->
 
@@ -1774,6 +1784,25 @@ function rosAgo(unix){
   const s=Math.max(0,Date.now()/1000-unix);
   return s<3?'just now':s<90?Math.round(s)+' s ago':s<5400?Math.round(s/60)+' min ago':(s/3600).toFixed(1)+' h ago';
 }
+/* The camera topics are the ENGINE's, not the telemetry node's: this row repeats
+   what the running engine says about them.  Nothing here subscribes to them. */
+function rosCameraRow(c){
+  if(!c||!c.topics||!c.topics.length)return '';
+  const net=c.network||{};
+  const reach={loopback:'for programs on the computer that runs it',lan:'for every machine on the network',project:'for HARVEST’s containers'}[net.scope];
+  const where=(net.domain_id!=null?'ROS domain '+net.domain_id:'')+(reach?(net.domain_id!=null?', ':'')+reach:'');
+  let say;
+  if(c.available===true){
+    say='Isaac Sim publishes them from its own ROS 2 node'+(where?' ('+where+')':'')+', on demand: a camera is rendered and sent only while a program subscribes to its image topic. '
+      +(c.subscribed?`Now ${c.publishing} of ${c.cameras} sending${c.rate_hz?' at '+c.rate_hz+' Hz':''}, ${c.subscribed} subscribed`
+        :`Now none of ${c.cameras} is subscribed, so nothing is rendered for ROS 2`)
+      +(c.refused?`; ${c.refused} not rendered because more are subscribed than it renders at a time`:'')
+      +(c.failed?`; ${c.failed} could not be rendered`:'')+'. Pictures stay on ROS 2: FIWARE gets none.';
+  }else if(c.available===false){
+    say='Not published. '+(c.detail||'The running simulator gives no reason.');
+  }else say='Not published: no running simulator reports camera topics.';
+  return `<tr><td colspan="6"><span class="diag-note">Cameras (<code>/harvest/tractors/&lt;id&gt;/camera/{front,rear}/{image_raw,camera_info}</code>): ${escDiag(say)}</span></td></tr>`;
+}
 function renderRos(d){
   ROS.doc=d;
   const el=id=>document.getElementById(id);
@@ -1807,7 +1836,7 @@ function renderRos(d){
       <td>${t.sent==null?'—':change?escDiag(t.sent)+' messages':rate(t.sent_hz)}</td><td>${came}</td>
       <td>${t.sampled?escDiag(rosAgo(t.last_received_unix)):'—'}</td><td>${escDiag(t.stamp||'none')}</td>
       <td>${t.other_subscribers==null?'—':escDiag(t.other_subscribers)}</td></tr>`;}).join('')
-    +(d.unsupported.length?`<tr><td colspan="6"><span class="diag-note">Not available: ${d.unsupported.map(escDiag).join(', ')}. No engine supplies camera frames to ROS 2 yet; the browser's pictures are not sensor data.</span></td></tr>`:'');
+    +rosCameraRow(d.cameras);
   el('ros-how').hidden=!on;
   const how=`From this folder, without a ROS installation:<div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh ros topic list</span></div>
     <div class="diag-cmd"><span class="c">./run_harvest_dashboard.sh ros topic echo /harvest/tractors/tractor_1/odom --once</span></div>
@@ -2693,6 +2722,8 @@ function exportRoiCSV(){
      POST /api/simulator/restart-day  {"confirm":…}      Run another farm day (after confirming)
      POST /api/simulator/camera       one operation      camera selector, orbit, tilt, zoom, reset
      POST /api/simulator/session      {"token":…}        Operator sign-in
+     POST /api/simulator/charging     one request        Return to charge: its switch, or
+                                                         one tractor (chgAsk)
    It never touches the Operations controls, results or the ROI run.
 
    THREE KINDS OF PICTURE, never blurred together:
@@ -3002,6 +3033,7 @@ async function simPoll(){
     clearTimeout(timeout);if(SIM.ctl===ctl)SIM.ctl=null;
     if(epoch===LV.epoch&&LV.on&&!SIM.unsupported){
       liveRender();
+      liveRenderCharging();          // who may switch it is said by this document
       SIM.timer=setTimeout(simPoll,SIM.fails?liveBackoff(SIM.fails,SIM_STATUS_MS):SIM_STATUS_MS);
     }
   }
@@ -3689,7 +3721,8 @@ function fvRenderBars(m){
           +' Nothing else was selected for you.';
         startBlock=choice.label+' cannot run on this computer';
       }else if(choice){
-        whyHtml='<strong>'+lvEsc(choice.label)+'</strong>'+(choice.motion?' · '+lvEsc(choice.motion):'')+' was selected.';
+        whyHtml='<strong>'+lvEsc(choice.label)+'</strong>'+(choice.motion?' · '+lvEsc(choice.motion):'')+' was selected.'
+          +(choice.ros_cameras?' '+lvEsc(choice.ros_cameras):'');
       }
       if(pick)whyHtml+=' <strong>Farm:</strong> '+lvEsc(pick.label)+' — '+lvEsc(pick.summary||'')
         +(pick.study?' <em>Study scenario, not an installation.</em>':'');
@@ -4218,6 +4251,7 @@ function liveRenderTasks(){
     age.textContent=LV.tasksErr?'task data unavailable · retrying':'waiting for task data…';
     body.innerHTML=LV.tasksErr?`<span>Task data is unavailable (${lvEsc(LV.tasksErr)}). The camera does not depend on it.</span>`:'Loading task data…';
     idle.style.display='none';
+    liveRenderCharging();
     return;
   }
   const rows=Array.isArray(d.tasks)?d.tasks:[];
@@ -4230,10 +4264,11 @@ function liveRenderTasks(){
   const fleetById=Object.fromEntries(((LV.fleetDoc&&LV.fleetDoc.tractors)||[]).map(t=>[t.id,t]));
   const trRows=[...tractors].sort().map(id=>{
     const t=byId[assigned[id]]||rows.find(x=>x.assigned_tractor===id&&(x.state==='assigned'||x.state==='active'));
-    const f=fleetById[id];
+    const f=fleetById[id],p=chgRow(id);
     const doing=t?liveStateChip(t.state)+(t.state==='active'?` <span class="lv-hint">${(+t.progress_pct||0).toFixed(0)}% done</span>`
         :t.state==='assigned'?` <span class="lv-hint">${(+t.transit_progress_pct||0).toFixed(0)}% of the way</span>`:'')
-      :(f&&f.charging?'<span class="lv-chip">⚡ Charging</span>':'<span class="lv-chip">— No task assigned</span>');
+      :(p&&p.state!=='ready'?`<span class="lv-chip" title="${lvEsc(p.reason||'')}">${lvEsc(chgLabel(p))}</span>`
+        :f&&f.charging?'<span class="lv-chip">⚡ Charging</span>':'<span class="lv-chip">— No task assigned</span>');
     return `<tr><td style="font-family:var(--mono)">${lvEsc(id)}</td>
       <td>${t?lvEsc(t.name)+' <span class="lv-hint" style="font-family:var(--mono)">'+lvEsc(t.id)+'</span>':'—'}</td>
       <td>${doing}</td><td style="font-family:var(--mono)">${t?liveHM(t.deadline):'—'}</td></tr>`;
@@ -4271,7 +4306,117 @@ function liveRenderTasks(){
     ?empty[0]+' stands still because its battery is empty. It goes on after a charge. Select it for details.'
     :empty.join(', ')+' stand still because their batteries are empty. They go on after a charge. Select one for details.')+(note?' '+note:'');
   idle.textContent=note;idle.style.display=note?'block':'none';
+  liveRenderCharging();
   liveTaskAge();
+}
+
+/* ── return to charge: what the charging policy does, and what an operator may ask ──
+   The policy itself is harvest_integrations/charging.py; its state arrives inside
+   the task document, so this block asks for nothing by itself.  A click sends ONE
+   request through simPost (chgAsk), under the rules of every other operator action. */
+const CHG={busy:false,msg:'',sig:'',where:'',open:false};
+const CHG_NEED={required:'needed',top_up:'top-up',operator:'sent by an operator'};
+const chgDoc=()=>{const d=LV.tasksDoc&&LV.tasksDoc.charging;return d&&d.schema==='harvest-charging/1.0'?d:null;};
+const chgRow=id=>{const d=chgDoc();return (d&&d.active&&d.tractors&&d.tractors[id])||null;};
+const chgCan=()=>!!(SIM.doc&&SIM.doc.can_control&&SIM.doc.control&&SIM.doc.control.configured);
+const chgHM=m=>{const v=Math.max(0,Math.round(+m||0))%1440;return String(Math.floor(v/60)).padStart(2,'0')+':'+String(v%60).padStart(2,'0');};
+function chgLabel(p){                      // what one tractor does, in a few words
+  if(p.state==='returning')return '→ Going to '+(p.charger||'a charger');
+  if(p.state==='queued')return '⏳ Waiting for a charger'+(p.queue_position?' · no. '+p.queue_position+' in line':'');
+  if(p.state==='charging')return '⚡ Charging at '+(p.charger||'a charger')+(CHG_NEED[p.need]?' · '+CHG_NEED[p.need]:'');
+  if(p.state==='leaving')return '↩ Making room at the charger';
+  if(p.state==='stranded')return '✕ Battery empty';
+  return p.mode==='manual'?'Left alone (manual)':'Ready';
+}
+function liveRenderCharging(){
+  const box=lvEl('lv-charge'),d=chgDoc();
+  if(!box)return;
+  if(!d){box.style.display='none';CHG.sig='';return;}
+  const s=d.settings||{},can=chgCan(),rows=d.tractors||{},ids=Object.keys(rows).sort();
+  const last=(d.events||[]).slice(-5);
+  const sig=JSON.stringify([d.enabled,d.active,d.inactive_reason,can,CHG.busy,CHG.msg,s,d.chargers,d.queue,last,
+    ids.map(id=>{const p=rows[id];return [id,p.state,p.mode,p.need,p.charger,p.reason,p.queue_position,p.return_at_pct,p.blocked];})]);
+  if(sig!==CHG.sig){
+    CHG.sig=sig;
+    const off=CHG.busy?' disabled':'';
+    const pill=d.active?'<span class="lv-pill lv-live">on</span>'
+      :d.enabled?'<span class="lv-pill lv-wait">not active</span>':'<span class="lv-pill lv-off">off</span>';
+    const sw=can?`<button class="lv-btn" type="button" id="lv-chg-switch" aria-pressed="${d.enabled?'true':'false'}" onclick="chgSwitch(${d.enabled?'false':'true'})"${off}>${d.enabled?'Switch off':'Switch on'}</button>`:'';
+    const rules=`a simulated tractor goes back to a charger before its battery falls to the reserve of ${lvEsc(s.reserve_pct)} % (plus what the way there costs), is given no new task below ${lvEsc(s.no_new_work_below_pct)} %`
+      +(s.top_up_below_pct>0?`, and tops up when it has nothing to do below ${lvEsc(s.top_up_below_pct)} %`:'')
+      +`. A tractor that had to come back works again from ${lvEsc(s.resume_at_pct)} %; when others wait it gives its charger up from ${lvEsc(s.yield_at_pct)} %. HARVEST's scheduler still assigns every task.`;
+    let html=`<div class="lv-head"><span class="lv-title">Return to charge</span><span class="lv-status">${pill}${sw}</span></div>`;
+    if(!d.enabled)html+=`<p>Off: HARVEST sends no tractor to a charger by itself. Switched on, ${rules}</p>`;
+    else if(!d.active)html+=`<p>Switched on, but not active: ${lvEsc(d.inactive_reason||'')}.</p>`;
+    else{
+      const trs=ids.map(id=>{
+        const p=rows[id],auto=p.mode!=='manual';
+        let act='';
+        if(can){
+          if(!auto)act=`<button class="lv-btn" type="button" onclick="chgTractor('${lvEsc(id)}','auto')"${off}>Hand back to the policy</button>`;
+          else{
+            if(p.state==='ready')act+=`<button class="lv-btn" type="button" onclick="chgTractor('${lvEsc(id)}','charge')"${off}>Send to charge</button>`;
+            else if(p.state!=='stranded')act+=`<button class="lv-btn" type="button" onclick="chgTractor('${lvEsc(id)}','release')"${off}>${p.state==='charging'?'End charge':'Call off'}</button>`;
+            act+=`<button class="lv-btn" type="button" onclick="chgTractor('${lvEsc(id)}','manual')"${off}>Leave alone</button>`;
+          }
+        }
+        return `<tr><td style="font-family:var(--mono)">${lvEsc(id)}</td>
+          <td style="font-family:var(--mono)" id="lv-chg-soc-${lvEsc(id)}">—</td>
+          <td style="font-family:var(--mono)">${auto&&p.return_at_pct!=null?lvEsc((+p.return_at_pct).toFixed(1))+' %':'—'}</td>
+          <td><span class="lv-chip">${lvEsc(chgLabel(p))}</span></td>
+          <td class="why">${lvEsc(p.reason||'—')}${p.blocked?' <span class="w-bad">The simulator reports it blocked: '+lvEsc(p.blocked)+'.</span>':''}</td>
+          ${can?'<td>'+act+'</td>':''}</tr>`;
+      }).join('');
+      const chargers=Object.keys(d.chargers||{}).map(c=>{const x=d.chargers[c];
+        return `<span class="lv-chip">${lvEsc(c)}: ${x.occupied_by?lvEsc(x.occupied_by):x.kept_for?'kept for '+lvEsc(x.kept_for):x.being_left_by?'being left by '+lvEsc(x.being_left_by):x.blocked_by?lvEsc(x.blocked_by)+' stands in it':'free'}</span>`;}).join(' ');
+      html+=`<p>On: ${rules}</p>
+        <div style="overflow-x:auto"><table class="task-table"><thead><tr><th>Tractor</th><th>Battery</th><th>Goes back at</th><th>Charging policy</th><th>Why</th>${can?'<th>Operator</th>':''}</tr></thead>
+        <tbody>${trs||`<tr><td colspan="${can?6:5}" style="color:var(--text3)">The policy has not looked at the farm yet.</td></tr>`}</tbody></table></div>
+        <div class="lv-chips">${chargers}</div>`;
+      if(can)html+=`<div><label class="lv-hint" for="lv-chg-where">“Send to charge” goes to </label>
+        <select id="lv-chg-where" onchange="CHG.where=this.value"><option value="">the charger the policy chooses</option>${Object.keys(d.chargers||{}).map(c=>`<option value="${lvEsc(c)}"${CHG.where===c?' selected':''}>${lvEsc(c)}</option>`).join('')}</select></div>`;
+      if(last.length)html+=`<details class="lv-more" style="margin-top:8px"${CHG.open?' open':''} ontoggle="CHG.open=this.open"><summary>What the policy did last</summary><div><ul>${
+        last.slice().reverse().map(e=>`<li><span style="font-family:var(--mono)">${chgHM(e.clock_min)}</span> ${lvEsc(e.tractor)} — ${lvEsc(e.reason||e.event)}</li>`).join('')}</ul></div></details>`;
+    }
+    if(!can)html+=`<div class="lv-hint">${SIM.doc&&SIM.doc.control&&SIM.doc.control.configured
+      ?'Only an operator can switch it or send a tractor.'
+      :'This page has no operator controls in this launch. It is switched with HARVEST_AUTO_CHARGE=1, in the configuration, or with POST /api/charging.'}</div>`;
+    html+=`<div class="chg-msg" id="lv-chg-msg" role="status">${lvEsc(CHG.msg)}</div>`;
+    box.innerHTML=html;
+  }
+  // The battery column is refreshed in place: a button under the pointer stays where it is.
+  const fleet=Object.fromEntries(((LV.fleetDoc&&LV.fleetDoc.tractors)||[]).map(t=>[t.id,t]));
+  ids.forEach(id=>{
+    const cell=lvEl('lv-chg-soc-'+id);if(!cell)return;
+    const f=fleet[id],v=f&&isFinite(f.soc_pct)?+f.soc_pct:(rows[id].soc_pct!=null?+rows[id].soc_pct:null);
+    cell.textContent=v==null?'—':v.toFixed(0)+' %';
+  });
+  box.style.display='block';
+}
+/* click: the switch, or a request for one tractor.  The only sender of this block. */
+async function chgAsk(body,done){
+  if(CHG.busy||!chgCan())return;
+  CHG.busy=true;CHG.msg='';liveRenderCharging();
+  try{
+    const {status,json}=await simPost('charging',body);
+    if(status===200&&json.accepted){
+      if(json.charging&&LV.tasksDoc)LV.tasksDoc.charging=Object.assign({},LV.tasksDoc.charging,json.charging,{events:(json.charging.events||[]).slice(-5)});
+      CHG.msg=done;
+    }else CHG.msg=json.message||json.reason||'That was not accepted. Nothing was changed.';
+  }catch(e){CHG.msg='Could not reach the HARVEST server. Nothing was changed.';}
+  CHG.busy=false;liveRenderTasks();
+}
+function chgSwitch(on){
+  chgAsk({enabled:!!on},on?'Switched on. The policy acts at its next look at the farm.'
+    :'Switched off. A charge that is under way is not ended.');
+}
+function chgTractor(id,action){
+  const body={tractor:id,action};
+  if(action==='charge'&&CHG.where)body.charger=CHG.where;
+  chgAsk(body,{charge:id+' is sent to charge'+(body.charger?' at '+body.charger:'')+' at the policy\'s next look.',
+    release:'The charge of '+id+' is ended at the policy\'s next look.',
+    manual:id+' is left alone by the policy until it is handed back.',
+    auto:id+' is handed back to the policy.'}[action]||'Accepted.');
 }
 function liveTaskAge(){
   if(!LV.tasksDoc||!LV.on)return;

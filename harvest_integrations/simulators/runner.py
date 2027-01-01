@@ -39,6 +39,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from harvest_integrations import sensor_streams                      # noqa: E402
 from harvest_integrations.simulators import adapter as adapters      # noqa: E402
 from harvest_integrations.simulators.isaac import contract           # noqa: E402
 
@@ -76,6 +77,10 @@ class Runner:
         options = {"speed_mps": args.speed_mps} if args.speed_mps > 0 else {}
         self.adapter = adapters.create(args.engine, **options)
         self._stats: Dict[str, Any] = {}
+        # What this engine has on ROS 2 besides motion: said with every report,
+        # so that the sensor description and Diagnostics state it, not guess it.
+        self._sensors = {sensor_streams.KEY: self.adapter.capabilities().get(sensor_streams.KEY)
+                         or sensor_streams.unavailable(sensor_streams.NO_RENDERER)}
 
     # ---------------------------------------------------------------- http --
     def http(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None,
@@ -237,7 +242,7 @@ class Runner:
         self.http("POST", "/api/tasks/progress", {
             "kind": self.args.engine, "launch_id": self.launch_id, "seq": self.seq,
             "ts": round(time.time(), 3), "tractors": tractors,
-            "routes": self.adapter.routes(),
+            "routes": self.adapter.routes(), "sensors": self._sensors,
         }, timeout=2.0)
 
     def _status(self, health: Dict[str, Any]) -> None:

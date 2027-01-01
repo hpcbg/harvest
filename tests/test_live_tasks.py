@@ -7,6 +7,7 @@ division of responsibility the Isaac demonstrator rests on:
 * the simulator reports physical evidence and nothing else;
 * a report can move a task forward but can never create, reassign or invent one.
 """
+import math
 import unittest
 
 from harvest_control.interface import (ChargerLevel, ChargerState, CommandAck,
@@ -305,6 +306,84 @@ class TestDayRollover(unittest.TestCase):
         self.assertEqual(document["days_rolled"], 0,
                          "the roll cancelled a task that was being worked")
         self.assertEqual(document["assignments"].get(tractor), task_id)
+
+
+class TestTheClockModel(unittest.TestCase):
+    """With no simulator connected, the farm clock carries the work out."""
+
+    def test_a_day_without_a_simulator_gets_its_work_done(self):
+        """It did not.  The scheduler assigns and leaves the start of a transit
+        to whoever carries the plan out, and in a live run nobody noted it: a
+        tractor farther than the work radius from its task never arrived, and
+        twelve farm hours completed 0 of 20 tasks."""
+        runtime = FakeRuntime(clock_min=8 * 60)
+        service = _service(runtime)
+        self.addCleanup(service.stop)
+        for minute in range(8 * 60, 20 * 60):
+            runtime.clock_min = float(minute)
+            service.tick()
+        document = service.document()
+        self.assertEqual(document["execution"], "clock")
+        self.assertGreaterEqual(document["counts"]["completed"], 15)
+        self.assertEqual([row["id"] for row in document["tasks"]
+                          if row["phase"] == "TRANSIT"], [])
+        self.assertEqual({row["completed_by"] for row in document["tasks"]
+                          if row["state"] == "completed"}, {"clock"})
+
+    def test_a_transit_takes_as_long_as_the_distance_does(self):
+        runtime = FakeRuntime(clock_min=8 * 60)
+        service = _service(runtime)
+        self.addCleanup(service.stop)
+        speed_m_per_min = service.config.tractors_model.eco_speed_kmh * 1000.0 / 60.0
+        left, arrived = {}, {}
+        for minute in range(8 * 60, 14 * 60):
+            runtime.clock_min = float(minute)
+            service.tick()
+            for row in service.document()["tasks"]:
+                if row["phase"] == "TRANSIT":
+                    if left.get(row["id"], (None, None))[1] != row["assigned_tractor"]:
+                        left[row["id"]] = (minute, row["assigned_tractor"])
+                elif row["phase"] == "EXECUTING" and row["id"] in left:
+                    arrived.setdefault(row["id"], (minute, row["location"]))
+        self.assertGreaterEqual(len(arrived), 5)
+        for task_id, (minute, location) in arrived.items():
+            began, tractor = left[task_id]
+            needed = math.dist(runtime.pos[tractor], location) / speed_m_per_min
+            self.assertEqual(minute - began, max(1, math.ceil(needed)), task_id)
+
+    def test_work_in_hand_at_midnight_is_finished_and_then_the_day_rolls(self):
+        """The farm clock is a time of day.  A transit that began at 23:55 ends
+        after 00:00 -- and the day, which waits for work in hand, can roll."""
+        runtime = FakeRuntime(clock_min=23 * 60 + 55)
+        service = _service(runtime)
+        self.addCleanup(service.stop)
+        service.tick()
+        in_hand = set(service.document()["assignments"].values())
+        self.assertTrue(in_hand)
+        finished, minute = set(), 0
+        for minute in range(23 * 60 + 56, 24 * 60 + 240):
+            runtime.clock_min = float(minute % 1440)
+            service.tick()
+            document = service.document()
+            if document["days_rolled"]:
+                break
+            finished |= {row["id"] for row in document["tasks"]
+                         if row["state"] == "completed"}
+        self.assertEqual(document["days_rolled"], 1,
+                         "the day never rolled: the work in hand never ended")
+        self.assertGreater(minute, 24 * 60, "it rolled before the work was done")
+        self.assertTrue(in_hand <= finished, (in_hand, finished))
+
+    def test_a_repeated_clock_reading_is_no_time_at_all(self):
+        runtime = FakeRuntime(clock_min=8 * 60)
+        service = _service(runtime)
+        self.addCleanup(service.stop)
+        service._now_min = 600.0
+        self.assertEqual(service._elapsed_min(590.0), 10.0)
+        self.assertEqual(service._elapsed_min(601.0), 0.0)        # a reading again
+        self.assertEqual(service._elapsed_min(625.0), 0.0)
+        service._now_min = 5.0
+        self.assertEqual(service._elapsed_min(1435.0), 10.0)      # across midnight
 
 
 class TestSimulatorGoals(unittest.TestCase):

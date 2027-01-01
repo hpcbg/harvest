@@ -1,0 +1,152 @@
+{
+ "schema": "harvest-ros-camera-chain/1",
+ "captured_unix": 1798780422.2,
+ "what": "What HARVEST reports about ROS 2 camera topics while a CPU engine runs, at every stage from the engine's own account to the context broker and the Diagnostics page.",
+ "stack": {
+  "isolated": true,
+  "ros_domain_id": "67",
+  "engine": "mujoco",
+  "profile": "pilot6_grid"
+ },
+ "engine_choices": [
+  {
+   "id": "isaac",
+   "label": "Isaac Sim",
+   "available": true,
+   "renders": true,
+   "ros_cameras": "Publishes the front and rear cameras on ROS 2 (images, CameraInfo and the camera frames), on demand, from Isaac Sim's own node."
+  },
+  {
+   "id": "mujoco",
+   "label": "MuJoCo CPU",
+   "available": true,
+   "renders": false,
+   "ros_cameras": "No camera images on ROS 2: this engine computes motion on the processor and renders nothing."
+  },
+  {
+   "id": "lightweight",
+   "label": "Lightweight CPU",
+   "available": true,
+   "renders": false,
+   "ros_cameras": "No camera images on ROS 2: this engine computes motion on the processor and renders nothing."
+  }
+ ],
+ "state": {
+  "engine": "mujoco",
+  "simulator_state.sensors.ros_cameras": {
+   "schema": "harvest-ros-cameras/1",
+   "available": false,
+   "reason": "no_renderer",
+   "mode": null,
+   "encoding": null,
+   "qos": null,
+   "tf": null,
+   "rate_hz": null,
+   "network": null,
+   "rendering": null,
+   "sync": null,
+   "tf_check": null,
+   "streams": null
+  },
+  "broker.RosSensorSet:tractor_2.camera_streams": [
+   {
+    "name": "camera/front",
+    "kind": "rgb_camera",
+    "topic": "/harvest/tractors/tractor_2/camera/front/image_raw",
+    "type": "sensor_msgs/msg/Image",
+    "info_topic": "/harvest/tractors/tractor_2/camera/front/camera_info",
+    "state": "not_published",
+    "reason": "MuJoCo runs here headless and without OpenGL: it computes contact physics on the processor and renders nothing, so there is no camera image to publish. Isaac Sim publishes camera images on ROS 2.",
+    "image": {
+     "width_px": 640,
+     "height_px": 480,
+     "hfov_deg": 90.0,
+     "model": "pinhole"
+    },
+    "mount": {
+     "parent": "tractor_2/base_link",
+     "translation_m": [
+      1.24,
+      0.0,
+      1.94
+     ],
+     "rotation_wxyz": [
+      -0.463904,
+      0.53366,
+      -0.53366,
+      0.463904
+     ]
+    },
+    "calibration": "sim-estimate-2026.12-1"
+   },
+   {
+    "name": "camera/rear",
+    "kind": "rgb_camera",
+    "topic": "/harvest/tractors/tractor_2/camera/rear/image_raw",
+    "type": "sensor_msgs/msg/Image",
+    "info_topic": "/harvest/tractors/tractor_2/camera/rear/camera_info",
+    "state": "not_published",
+    "reason": "MuJoCo runs here headless and without OpenGL: it computes contact physics on the processor and renders nothing, so there is no camera image to publish. Isaac Sim publishes camera images on ROS 2.",
+    "image": {
+     "width_px": 640,
+     "height_px": 480,
+     "hfov_deg": 100.0,
+     "model": "pinhole"
+    },
+    "mount": {
+     "parent": "tractor_2/base_link",
+     "translation_m": [
+      0.16,
+      0.0,
+      2.22
+     ],
+     "rotation_wxyz": [
+      -0.342812,
+      0.61845,
+      0.61845,
+      -0.342812
+     ]
+    },
+    "calibration": "sim-estimate-2026.12-1"
+   }
+  ],
+  "broker.RosSensorSet:tractor_2.bytes": 3059,
+  "diagnostics.fact": null,
+  "diagnostics.ros.cameras": {
+   "topics": [
+    "camera/front/camera_info",
+    "camera/front/image_raw",
+    "camera/rear/camera_info",
+    "camera/rear/image_raw"
+   ],
+   "available": false,
+   "reason": "no_renderer",
+   "detail": "MuJoCo runs here headless and without OpenGL: it computes contact physics on the processor and renders nothing, so there is no camera image to publish. Isaac Sim publishes camera images on ROS 2.",
+   "mode": null,
+   "rate_hz": null,
+   "cameras": null,
+   "publishing": null,
+   "subscribed": null,
+   "refused": null,
+   "failed": null,
+   "sync": null,
+   "network": {
+    "domain_id": null,
+    "scope": null,
+    "where": null
+   },
+   "tf_check": {
+    "frames": null,
+    "max_m": null,
+    "max_deg": null,
+    "outside": null,
+    "tolerance_m": null,
+    "tolerance_deg": null
+   }
+  }
+ },
+ "broker": {
+  "dds_topics_loaded": 19,
+  "of_them_pictures_camera_info_or_transforms": []
+ }
+}

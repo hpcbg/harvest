@@ -17,6 +17,11 @@ These streams stay on ROS 2.  For Orion-LD the node only DESCRIBES them, in one
 short text per tractor (``/harvest/tractors/<id>/sensors``): which topics there
 are, of which type, in which frame, and whether anything is being sent.
 
+CAMERAS are not published here.  A picture comes from the engine that renders
+it (Isaac Sim's own node, on demand); the state document carries what the
+running engine says about its camera topics, and this node passes that on in
+the description and in ``diagnostics``.  An engine without a renderer says so.
+
 A state is published once.  When the simulator stops, publishing stops: nothing
 is repeated to look alive.  The decisions (what is new, signs, units, frames)
 are in ``telemetry_core.py``, the topic list in ``topics.py``.
@@ -40,7 +45,8 @@ from sensor_msgs.msg import BatteryState, JointState
 from std_msgs.msg import String
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
-from . import repo  # noqa: F401 -- before the next import
+from . import repo  # noqa: F401 -- before the next imports
+from harvest_integrations import sensor_streams  # noqa: E402
 from harvest_integrations.dds import describe  # noqa: E402
 
 from . import telemetry_core as core
@@ -121,6 +127,7 @@ class HarvestTelemetry(Node):
         self._battery: dict = {}                       # tractor -> newest battery reading
         self._battery_sent: dict = {}                  # tractor -> stamp last published
         self._farm_time = None
+        self._cameras = None                           # the engine's account of its camera topics
         self._framed: list = []                        # tractors whose odom frame is announced
         self._known: list = []                         # tractors of the current or last session
         self._started = time.time()
@@ -172,6 +179,10 @@ class HarvestTelemetry(Node):
                 self._states, self._battery_sent = {}, {}
                 self._known = [] if self._follow.session else self._known
                 self._clear_routes()
+            # What the engine of THIS session says now; an engine that has
+            # stopped reporting is not assumed to go on publishing pictures.
+            self._cameras = (sensor_streams.of_report(document)
+                             if self._follow.session and self._follow.reason is None else None)
             if rows is not None:
                 for tractor, state in rows.items():
                     self._publish_motion(tractor, state)
@@ -317,7 +328,8 @@ class HarvestTelemetry(Node):
                         tractor, reason=follow.reason, state=self._states.get(tractor),
                         battery=self._battery.get(tractor) if self._states else None,
                         missed=follow.missed, session=follow.session, engine=follow.engine,
-                        farm_time=self._farm_time, now=now, unsupported=sorted(topics.UNSUPPORTED)):
+                        farm_time=self._farm_time, now=now,
+                        camera_topics=sorted(topics.CAMERA_TOPICS), cameras=self._cameras):
                     array.status.append(DiagnosticStatus(
                         level=bytes([row["level"]]), name=row["name"], message=row["message"],
                         hardware_id=row["hardware_id"],
@@ -345,7 +357,8 @@ class HarvestTelemetry(Node):
                 "qos": "reliable, " + ("transient local" if suffix == "path" else "volatile"),
                 "state": describe.PUBLISHING if live else describe.IDLE})
         streams.extend(describe.cameras(lambda name: topics.tractor(tractor, name),
-                                        topics.frame(tractor, "base_link"), self._config))
+                                        topics.frame(tractor, "base_link"), self._config,
+                                        report=self._cameras, tractor=tractor))
         text = self._described.due(tractor, streams)
         if text is not None:
             key = (tractor, "sensors")
@@ -374,7 +387,9 @@ class HarvestTelemetry(Node):
                            for suffix, rate in self._rates.items()},
                 "publishers": {name: self.count_publishers(name) for name in names[:64]},
                 "descriptions": self._described.sent,
-                "unsupported": sorted(topics.UNSUPPORTED),
+                # Not this node's topics: the engine's own account of them.
+                "cameras": {"topics": sorted(topics.CAMERA_TOPICS),
+                            **sensor_streams.summary(self._cameras)},
             }
 
     def close(self) -> None:

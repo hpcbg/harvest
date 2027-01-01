@@ -256,6 +256,15 @@ same readings reach the broker over HTTP. Topics, frames, clocks and QoS:
 and behaviour during outages:
 [docs/dds-fiware-experimental-validation.md](docs/dds-fiware-experimental-validation.md).
 
+With Isaac Sim, the front and the rear camera of every tractor are ROS 2 topics too
+(`sensor_msgs/Image`, `CameraInfo`, the optical frames on TF), rendered only while somebody
+subscribes, each picture stamped with the physics step it shows. The two CPU engines say
+that they render nothing. Pictures stay on ROS 2 and are never mapped into FIWARE.
+`scripts/ros_tools.py` opens RViz2 or records and replays a rosbag2 beside a running stack,
+without a ROS installation
+([Camera images](docs/ros2-integration.md#camera-images-isaac-sim),
+[RViz2 and rosbag2](docs/ros2-integration.md#rviz2-and-rosbag2)).
+
 ### Live Farm: kiwi plantation, ZETRABOT and three simulation engines
 
 The Live Farm tab opens **stopped**, with a preview of the configured plantation, and
@@ -274,7 +283,11 @@ charging bays; a reconstruction from design assumptions, not surveyed data) with
 original **ZETRABOT-inspired vehicle model** (an approximation, not validated CAD),
 from one shared layout, route planner and asset bundle. Three farm profiles — grid
 baseline (10.5 kW, no PV or storage), off-grid solar and an agrivoltaics *study* —
-change the drawn equipment and the energy inputs together.
+change the drawn equipment and the energy inputs together. *Launch configuration*
+keeps the farm of `config.yaml` as it is; an optional *study* profile draws two
+cross-tracks through its vine rows, which halves the routed ways to the day's tasks
+(23.1 → 11.4 km on the shipped farm,
+[evaluation](docs/live-farm-simulation.md#cross-tracks-on-the-large-farm)).
 
 The picture is separate from the engine: **Browser 3D**, a **Farm map** that works
 without WebGL, and the shared **Isaac camera**, all with orbit, pan, zoom,
@@ -292,6 +305,21 @@ assumptions: [docs/live-farm-simulation.md](docs/live-farm-simulation.md).
 | [![The Live Farm page during a session; the simulator selector and the line above the picture both read MuJoCo CPU](docs/media/live-farm/mujoco-session-browser3d.jpg)](docs/media/live-farm/mujoco-session-browser3d.jpg)<br>*A MuJoCo CPU day on the Live Farm page; view and engine are named above the picture.* | [![Live Farm looking through a tractor's front camera down the middle of a kiwi lane](docs/media/live-farm/onboard-selector.jpg)](docs/media/live-farm/onboard-selector.jpg)<br>*Onboard view of a tractor in its lane. MuJoCo CPU, Browser 3D.* |
 
 These are captures of real sessions, not mock-ups.
+
+#### Return to charge
+
+Switched on (Live Farm, under the task list; `HARVEST_AUTO_CHARGE=1`; or the
+configuration), simulated tractors go back to a charger by themselves: before the battery
+reaches a configurable reserve plus what the way costs, to the nearest free charger, in a
+queue when both are taken, and back to work from a configurable level. A task that is
+interrupted for it keeps the work that was done, HARVEST's scheduler still assigns every
+task, and an operator can leave a tractor alone, send it to a charger of their choice or end
+its charge. It is **shipped switched off** and never commands real field devices unless that
+is configured. On the pilot farm a day with it ends with batteries at 65, 99 and 99 %
+instead of 65, 45 and 20 %, with the same six tasks done. In MuJoCo the charging bays are
+now entered along their axis and left backwards: the tractor that used to end up against the
+charger's cabinet and stay there docks 0.3 m from the pad and leaves with its trailer.
+[What it does, its settings, measurements and limits](docs/live-farm-simulation.md#return-to-charge).
 
 #### MuJoCo prepares itself
 
@@ -351,7 +379,7 @@ watched there **in any browser** with camera controls, or over NVIDIA's native
 loop anywhere. Tractors are PhysX
 vehicles (chassis, four wheels, velocity-driven joints) that **physically drive** to
 chargers and to task work zones drawn in the field, reporting measured poses and
-progress back over ROS 2 (`harvest-sim/1.2` contract).
+progress back over ROS 2 (`harvest-sim/1.3` contract).
 
 Task creation, assignment, progression and completion stay in HARVEST: the live task
 service calls HARVEST's own scheduler, and **Isaac contains no second scheduler**. The
@@ -492,7 +520,8 @@ dashboard, whose relay serves the newest frame to every viewer:
  Isaac Sim (host, GPU) ──frames──► /dev/shm/harvest-preview-<uid> ──read-only──► HARVEST API ──HTTP──► browsers
    simulation thread: capture          frame.bin + status.json                    /api/visualization          Live Farm
    worker thread: JPEG, once           (atomic replace, heartbeat)                 …/stream.mjpg  …/frame.jpg   (same origin)
- Isaac Sim ◄──── ROS 2 goals / telemetry ────► ROS 2 bridge ◄──► HARVEST API        (unchanged; no pixels on ROS)
+ Isaac Sim ◄──── ROS 2 goals / telemetry ────► ROS 2 bridge ◄──► HARVEST API        (unchanged; the bridge carries no pixels)
+ Isaac Sim ──── ROS 2 camera topics, on demand ► subscribers on this computer      (separate; see docs/ros2-integration.md)
  Isaac Sim ──── NVIDIA WebRTC, optional ─────► NVIDIA's native client               (separate; never proxied or embedded)
 ```
 
@@ -558,8 +587,16 @@ the model predicts **27.37 kWh — about 37 % over-prediction**. The configured
 **44.8 kWh** battery capacity is **broadly consistent** with the ≈ **43.3 kWh**
 effective capacity the mission implies (an estimate, not a ZETRABOT specification), so
 the mismatch lies mainly in the **operational-consumption assumptions**, above all
-`pto_power_kw`. One mission is not enough for final calibration; suggested parameter
-values are shown for review and never written to `config.yaml`. See
+`pto_power_kw`: the model charges the rated 10 kW for every hour the PTO is on, and that
+term alone is 8.5 kWh too high, while driving and standing are 1.1 kWh too low
+([why](docs/telemetry.md#why-the-model-is-37--high)). One mission is not enough for final
+calibration; suggested parameter values are shown for review and never written to
+`config.yaml`. A calibration is an optional setting of its own
+(`tractors.model.calibration`, switched off as shipped), and
+`python -m harvest_integrations.telemetry.calibration <mission.csv>` makes one and says
+what it is worth: held out inside mission 63 it is about 10 % off where the nominal model
+is 37 % high, and **no independent mission exists to validate it**
+([details](docs/telemetry.md#calibrating-the-consumption-model)). See
 [Real telemetry validation](#real-telemetry-validation).
 
 ### ROI & investment analysis
@@ -655,7 +692,12 @@ and stored; a day is still there after a restart.
 
 Formulas, alert rules, API, storage and recovery: [docs/analytics.md](docs/analytics.md). A
 real finding of the monitoring, a tractor that could never move again, is kept as a
-[reproducible case study](docs/case-study-tractor3-stall.md).
+[reproducible case study](docs/case-study-tractor3-stall.md). The alerts tell a tractor that
+waits (for a charger, for power) from one that is stuck, take no missing reading for zero,
+and say when charging is merely held back by the supply
+([Waiting or stalled](docs/analytics.md#waiting-or-stalled)). Three **experimental** rules
+compare a day with earlier comparable days of the same farm and show the usual range they
+compare with; they stay silent until five such days exist.
 
 **ROI & Investment** — built strictly on the latest successful Operations run: fleet,
 PV, tasks, seed and scenarios carry over read-only, and ROI is disabled or marked stale
@@ -956,7 +998,10 @@ numbers above are what the currently committed configuration reproduces.
 ## Limitations
 
 - **Field validation:** there is currently **one** real ZETRABOT mission. The
-  single-mission calibration candidates are proposals, not final model parameters.
+  single-mission calibration candidates are proposals, not final model parameters. A
+  calibration fitted to it has only been checked against held-out days of that same
+  mission; neither the nominal nor a calibrated consumption model is independently
+  validated.
 - **Telemetry content:** the supplied CSV has **no GPS stream** and **no charging
   state or charging cycle**, so charging behaviour cannot yet be validated.
 - **AWS:** the live AWS telemetry source is **not implemented** pending the ZETRABOT
@@ -979,7 +1024,8 @@ numbers above are what the currently committed configuration reproduces.
   not measured.
 - **Tractor batteries on Live Farm** are an estimate from configured values per kilometre,
   hour and task, the same with every engine. Slopes, soil, a towed load, temperature and
-  ageing are not modelled, and nothing charges a tractor by itself
+  ageing are not modelled, and as shipped nothing charges a tractor by itself: Return to
+  charge has to be switched on, and is for simulated tractors
   ([details](docs/live-farm-simulation.md#tractor-batteries)).
 - **Towing**: a few sequences of trailer tasks leave the pair where it cannot turn; the
   tractor then stops and says why, and the task stays open.

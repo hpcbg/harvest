@@ -29,6 +29,13 @@ STALL, LOSS, FROZEN = "no progress", "never arrived", "motion report repeats"
 class DiagnosticsCase(AnalyticsCase):
     """Beside the two days of the Analytics tests: one with three faults at once."""
 
+    #: A live day is played by a thread of its own, and it writes through the ONE
+    #: connection the test writes through too.  SQLite has one transaction on a
+    #: connection, so whoever writes while such a day runs takes a turn.  Without
+    #: it a test failed now and then (once in six runs of the whole suite) with
+    #: "cannot start a transaction within a transaction".
+    turn = threading.Lock()
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -62,14 +69,16 @@ class DiagnosticsCase(AnalyticsCase):
 
         def run():
             while not stop.wait(0.3):
-                day.farm.ms = int(time.time() * 1000)
-                day.play(1)
-                self.collector.heartbeat()
+                with self.turn:
+                    day.farm.ms = int(time.time() * 1000)
+                    day.play(1)
+                    self.collector.heartbeat()
 
         def finish():
             stop.set()
             thread.join(timeout=5)
-            day.close()
+            with self.turn:
+                day.close()
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
         self.addCleanup(finish)
@@ -120,12 +129,14 @@ class TestOneMixedDay(DiagnosticsCase):
         # A technical event is no news here, one on the farm is.
         spoken = "document.querySelector('#analytics-main [aria-live]').textContent"
         now = int(time.time() * 1000)
-        made_up_alerts(self.history, day.run_id, rule="dds.messages", category="quality", state="open",
-                       related=("dds",), prefix="second", first_ms=now)
+        with self.turn:
+            made_up_alerts(self.history, day.run_id, rule="dds.messages", category="quality",
+                           state="open", related=("dds",), prefix="second", first_ms=now)
         self.page.wait_for_timeout(3500)
         self.assertNotIn("dds", self.page.evaluate(spoken))
         self.assertEqual(self.tiles()["Open alerts"][0], "1")
-        made_up_alerts(self.history, day.run_id, state="open", prefix="second", first_ms=now)
+        with self.turn:
+            made_up_alerts(self.history, day.run_id, state="open", prefix="second", first_ms=now)
         self.page.wait_for_function(spoken + ".includes('Made up 0 grid.over_cap')", timeout=15000)
         self.assertEqual(self.tiles()["Open alerts"][0], "2")
 
@@ -299,7 +310,8 @@ class TestStatesOfTheServices(DiagnosticsCase):
             link.wait_for()
             self.assertIn("The context broker does not answer", link.get_attribute("title"))
             self.assertNotIn("broker", self.text(".an-banner"))
-        self.collector.heartbeat()
+        with self.turn:
+            self.collector.heartbeat()
 
     def test_a_farm_rule_that_failed_makes_a_running_day_doubtful(self):
         failed = {"tractor.stalled": {"error": "KeyError: 'x'", "title": "Tractor makes no progress",
@@ -310,7 +322,8 @@ class TestStatesOfTheServices(DiagnosticsCase):
             link = self.page.locator(".an-incomplete")
             link.wait_for()
             self.assertIn('"Tractor makes no progress" stopped with an error', link.get_attribute("title"))
-        self.collector.heartbeat()
+        with self.turn:
+            self.collector.heartbeat()
 
     def test_without_a_history_the_live_part_still_works(self):
         with mock.patch.dict(os.environ, {"HARVEST_HISTORY_DB": ""}):

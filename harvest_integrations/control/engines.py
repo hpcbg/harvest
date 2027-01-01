@@ -45,6 +45,16 @@ VIEWS = {
     "mujoco": ["browser3d", "map"],
     "lightweight": ["browser3d", "map"],
 }
+#: Whether an engine renders, and so whether it can publish the onboard
+#: cameras on ROS 2.  The CPU engines compute motion and render nothing: what
+#: the browser draws from their poses is no sensor reading.
+RENDERS = {"isaac": True, "mujoco": False, "lightweight": False}
+ROS_CAMERAS = {
+    True: "Publishes the front and rear cameras on ROS 2 (images, CameraInfo and the camera "
+          "frames), on demand, from Isaac Sim's own node.",
+    False: "No camera images on ROS 2: this engine computes motion on the processor and "
+           "renders nothing.",
+}
 
 #: Why an engine is unavailable: code -> sentence for the operator.
 UNAVAILABLE = {
@@ -181,7 +191,10 @@ class EngineRegistry:
     def _check(self, engine: str, refresh: bool = False,
                setup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         out: Dict[str, Any] = {"id": engine, "label": LABELS[engine], "motion": MOTION[engine],
-                               "views": list(VIEWS[engine]), "available": False,
+                               "views": list(VIEWS[engine]),
+                               "renders": RENDERS[engine],
+                               "ros_cameras": ROS_CAMERAS[RENDERS[engine]],
+                               "available": False,
                                "reason": None, "message": None, "version": None,
                                "repair": None, "source": None, "checked_unix": None}
         override = self.overrides.get(engine) or {}

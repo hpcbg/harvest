@@ -116,11 +116,51 @@ so the controller stops and pivots at corners sharper than 30°. A tractor that
 is told to move and makes neither 0.25 m nor 8° of progress in 5 s is reported
 `blocked`, and a blocked tractor cannot report arrival.
 
-**A charging bay right after a bend can be missed.** In a bend the vehicle runs about
-0.6 m/s faster than told and rolls past. On the Pilot 6 farm, tractor 3 sent to charge
-after its last task ends up behind the charger every time. Its battery is charged all
-the same, but it cannot drive away; Live Farm shows it as blocked, and Analytics reports
-it when it has work. Lightweight CPU and Isaac Sim did not show this.
+### Charging bays in MuJoCo
+
+Until Phase 4B a MuJoCo tractor sent to charge after a trailer task ended up against the
+charger's cabinet and could not drive away. Three things came together, and each was
+measured in a headless run before it was changed:
+
+- **It turned on the pad.** The route ended at the pad from the side, so the last quarter
+  turn was made there. A skid-steered pivot carried it up to 1.4 m off the pad, and it kept
+  chasing the pad's centre.
+- **It slid.** The model turns only by spinning its tyres, and MuJoCo lets a tyre that slips
+  fast leave the ground. A tractor told to slow down in a bend therefore rolled on, about
+  0.6 m/s faster than told.
+- **It could not couple.** Standing nose to the cabinet, with the shed behind, there is no
+  room for a trailer. Every engine then stood still (`trailer_no_room_to_couple`).
+
+What changed, all of it in the controller
+([`mujoco_backend.py`](../harvest_integrations/simulators/mujoco_backend.py)) and none of it
+in the physics: a bay is entered along its own axis, through a gate 4.5 m in front of the
+pad; the wheels are calmed whenever the body moves in a way it was not told to; a tractor
+parked within 0.9 m of its pad stays parked; and a bay is left backwards, straight out to
+the gate, before the tractor turns or couples a trailer. It waits while another vehicle is
+within 3.2 m behind it.
+
+| The same run, Pilot 6 farm | Before (d94fb3a) | Now |
+|---|---|---|
+| Arriving after a trailer task | touches the cabinet, 0.11 m into it | no contact, 1.29 m clear |
+| Farthest from the pad after arriving | 1.44 m | 0.40 m |
+| Turning on the pad | 573° | 6° |
+| Until it stands | 33.5 s | 0.5 s |
+| Standing while it charges | — | 0.0 m moved, 0.30 m from the pad's centre |
+| Leaving for a trailer task | never: blocked for good | out after 31 s, trailer coupled 4.4 m out of the bay |
+| Leaving with the mower | — | out after 30 s |
+| First turn of a day reported as blocked | 25 samples | none |
+
+The numbers are in [`evidence/charging-operations-4b.json`](evidence/charging-operations-4b.json)
+(`scripts/measure_charging.py` writes them again) and are asserted by `MujocoChargerTests` in
+`tests/test_sim_engines.py`. **Limits.** Measured on the Pilot 6 farm only. Bays are the ones
+the layout describes, and the gate has to be free ground. The approximations above stay. There
+is still no traffic coordination: two tractors that meet elsewhere can block each other.
+
+The other engines got the part that is theirs: a tractor with no room to couple where it
+stands pulls out along its route, alone, and couples where the trailer fits (at most 25 m,
+`COUPLE_REACH_M` in [`farm/trailer.py`](../harvest_integrations/farm/trailer.py)). This is
+tested in Lightweight and in the shared motion code that Isaac Sim uses; it has not yet
+been watched in a real Isaac Sim session.
 
 ### When tractors meet
 
@@ -149,9 +189,10 @@ than the physical engines and is not corrected here.
 look like tracks from above, but they are 4 m from row end to row end, and the anchors of the
 rows leave 1.2 m of that: no tractor fits, and the planner rightly closes them. From one lane to
 another the way leads round the far end, up to 700 m away, and the tractors share it. The ways
-from the depot to its 20 tasks add up to 23.1 km; with one real cross track (8 m wide, configured
-under `farm.layout.tracks`) it would be 11.4 km.
-The Pilot 6 profiles have two such tracks. Both are free from end to end and at their crossing,
+from the depot to its 20 tasks add up to 23.1 km; with real cross-tracks (configured under
+`farm.layout.tracks`) they are 11.4 km. That farm is available as the optional profile
+`default_cross_tracks`, evaluated in [Cross-tracks on the large farm](#cross-tracks-on-the-large-farm).
+The Pilot 6 profiles have two tracks. Both are free from end to end and at their crossing,
 also for the trailer (`tests/test_farm_model.py`, `CrossTrackTests`).
 
 ### Isaac Sim
@@ -239,21 +280,36 @@ whole percent; that is why the page shows two decimals. Twelve minutes of mowing
 **How good the estimate is.** Applied to the only recorded mission of a real ZETRABOT, the same
 formula gives 37 % more energy than was measured: too much for PTO work (+48 %), too little for
 driving (−65 %, from 1 km) and for standing with the power on (−21 %)
-([real mission against the model](telemetry.md#real-vs-harvest-model)). One mission is not enough to
-change the configured values.
+([real mission against the model](telemetry.md#real-vs-harvest-model)). The PTO term is the whole of
+the difference and more: the model charges the rated 10 kW for every hour the PTO is on, and the
+battery gave 7.4 kW while moving and 5.5 kW while standing
+([why the model is 37 % high](telemetry.md#why-the-model-is-37--high)). One mission is not enough to
+change the configured values, and they are not changed.
+
+**A calibration is a setting of its own.** `tractors.model.calibration` takes a PTO load factor and,
+if wanted, other rates for driving and standing; as shipped it is switched off and neutral. Switched
+on (in `config.local.yaml`), it is in every task's PTO power, in the two rates the simulated devices
+drain the batteries with, and in the cost of the way back to a charger, and Diagnostics names it
+under *Simulated batteries*. `python -m harvest_integrations.telemetry.calibration <mission.csv>`
+makes a block from a recorded mission and says what it is worth: for mission 63, a factor of 0.66
+that predicts a day it has not seen to about 10 % (18 % on the worst day) where the nominal model is
+37 % high — checked inside one mission only, **not independently validated**
+([calibrating the consumption model](telemetry.md#calibrating-the-consumption-model)).
 
 **When a battery runs low.** At 2 % it counts as empty: the tractor stops where it is, keeps its
-task, and Live Farm and Analytics say so. From 3 % it goes on. **Nothing in Live Farm charges a
-tractor by itself**: a charge is asked for over the API, ROS 2 or FIWARE
-(`request_charge`, [integrations.md](integrations.md)). Left alone, tractor 3 of the pilot farm,
-which begins with 30 %, is empty on its second farm day, 35 to 40 real minutes after the start.
-Each start gives every tractor its configured level again.
+task, and Live Farm and Analytics say so. From 3 % it goes on. **As shipped, nothing in Live Farm
+charges a tractor by itself**: a charge is asked for over the API, ROS 2 or FIWARE
+(`request_charge`, [integrations.md](integrations.md)), or [Return to charge](#return-to-charge) is
+switched on. Left alone, tractor 3 of the pilot farm, which begins with 30 %, is empty on its second
+farm day, 35 to 40 real minutes after the start. Each start gives every tractor its configured level
+again.
 
-**What a charge does.** The tractor drives to the first free charger and is charged to 100 %, before
-its task if it has one. Power flows from the moment of the request, also while it is still on its way.
-As long as it has nothing to do it stays there and is topped up from 98 %. When it is given a task
-the charge is over, and as soon as it has driven off, its charger is free for the next one. It is
-charged again only if somebody asks again.
+**What a charge does.** A request without a charger's name (`request_charge`) takes the first free
+charger; with a name, that one. The tractor drives there and is charged to 100 %, before its task if
+it has one. Power flows from the moment of the request, also while it is still on its way. As long as
+it has nothing to do it stays there and is topped up from 98 %. When it is given a task the charge is
+over, and as soon as it has driven off, its charger is free for the next one. It is charged again
+only if somebody asks again. Return to charge asks only once the tractor stands on the pad.
 
 **What is not billed.** While the farm day is paused, nothing flows in or out. A minute that no
 report of the engine covers is counted as unobserved and costs nothing; nothing is guessed. Jumps of
@@ -274,6 +330,92 @@ used must give the level.
 Operations plans with its own projected distances as before. Replays and real telemetry are never
 touched by this model.
 
+## Return to charge
+
+A policy that sends simulated tractors back to a charger in time
+([`charging.py`](../harvest_integrations/charging.py)). **It is shipped switched off**, so a farm
+behaves as before until somebody turns it on:
+
+| Where | How |
+|---|---|
+| Live Farm | **Return to charge → Switch on**, under the task list (operators) |
+| Launch | `HARVEST_AUTO_CHARGE=1 ./run_harvest_dashboard.sh` |
+| Configuration | `integrations.charging_policy.enabled: true` (`config.local.yaml`) |
+| API | `POST /api/charging` with `{"enabled": true}` ([integrations.md](integrations.md#return-to-charge)) |
+
+It decides when a tractor goes back, to which charger, who waits, and when it may work again.
+**Which tractor does which task is still decided by HARVEST's scheduler.** The policy only keeps a
+tractor from the scheduler while it has to charge, and the engine does the driving.
+
+| Rule | Setting | Shipped |
+|---|---|---|
+| Go back now, also out of a task, when the battery is about to reach the reserve plus what the way to the nearest charger costs | `reserve_pct`, `trip_margin` | 10 %, × 2 |
+| No new task below this level before a charge | `no_new_work_below_pct` | 25 % |
+| With nothing to do, top up below this level if a charger is free and nobody waits | `top_up_below_pct` | 60 % (0 = never) |
+| A tractor that had to come back may work again from | `resume_at_pct` | 50 % |
+| With others waiting, it gives its charger up from | `yield_at_pct` | 80 % |
+| Which charger | `selection` | `nearest` free one, or `first` |
+| Who is next when both are taken | `queue` | `need` (lowest battery), or `fifo` |
+
+*The way costs* straight-line metres × `trip_margin` × the driving consumption of the battery
+model. *About to reach* means within two farm minutes at the rate the battery is falling: a stop
+takes that long to reach a tractor at PTO work. Without this a mower at 10 kW arrived with 9.6 %
+instead of its 10 % reserve; with it, it arrives with 10.4 %. The document of the policy gives the
+level for each tractor (`return_at_pct`) and every decision with its reason in words.
+
+**Chargers and the queue.** A charge is asked for at a **named** charger, and only when the engine
+reports the tractor standing within 2 m of that pad (`arrive_radius_m`). A tractor that needs a
+charge and cannot have a charger waits at its parking place, is not charged there, and is given no
+work. A top-up never waits, and gives way to a tractor whose battery is 10 points lower. The charger
+of a tractor that leaves is given to the next one when it is 6 m away (`clear_radius_m`), so two
+tractors are never sent into one bay.
+
+**A task that is interrupted is continued.** The task goes back to the scheduler as deferred and
+keeps the work that was done; whoever is given it next does only the rest. Twelve minutes of mowing
+at 10 kW cost 2 kWh in total, however often they are interrupted.
+
+**What a person can do** (Live Farm, or the API): switch it off and on; leave a tractor alone
+(*manual*: the policy then does nothing for it, whatever its battery says); send a tractor to a
+charger of their choice; end a charge. Ending the charge of a tractor that is at its return level
+is refused with the reason. A charge or a release that reaches the devices another way (the fleet
+API, FIWARE, ROS 2) is respected: the policy sees it in the devices and goes on from there. After
+such a release it sends that tractor to a charger again within 30 farm minutes
+(`release_hold_min`) only if it reaches its return level.
+
+**What it never does.** It does not drive, does not avoid other tractors and does not reserve a
+route. It does not rescue a tractor that ran empty out in the field: that needs a person, and the
+page says so. And it is **not active for real field devices** unless
+`allow_field_devices: true` is set: it was tested on simulated tractors only.
+
+**Measured** on the Pilot 6 farm, Lightweight engine, whole farm days in virtual time
+([`evidence/charging-operations-4b.json`](evidence/charging-operations-4b.json)):
+
+| Day | Result |
+|---|---|
+| As shipped (80, 55, 30 %) | Tractors 2 and 3 top up from 08:07 and leave for work at 09:01 and 09:36. All 6 tasks done, none interrupted, no battery below its level of the morning. The day ends with 65, 99 and 99 %. The same day without the policy also finishes its 6 tasks, and ends with 65, 45 and 20 %. |
+| Back in the middle of a task (13.5 %, mowing at 10 kW) | Sent back at 09:28 with 10.9 %, stands at its charger at 09:53 with 10.4 %. The task waits at 48.9 % done, is given to the same tractor at 12:45 and finished at 13:18. |
+| Three tractors, two chargers (14, 18, 12 %) | The two lowest take their nearest chargers at 08:08. The third waits 3 h 26 min at its place and never falls below 15.6 %. Tractor 1 gives charger 1 up at 30.1 %, and the third stands on it 6 farm minutes later. All 6 tasks done by 15:08, nobody ran empty. |
+
+In MuJoCo, with physics: two tractors dock 0.3 m from their pads facing the cabinet, the third
+does not move; at the hand-over the first backs out and the charger is kept for the next one when
+the first is 9.4 m away; a tractor whose charge ends for a trailer task is out of the bay after
+34 s with the trailer coupled. No contact and no blocked sample in any of it
+(`MujocoChargingPolicyTests`).
+
+**Limits.**
+
+- On the Pilot 6 grid profile two chargers share what the 10.5 kW connection leaves: about 2 kW
+  each, 4.5 % of a battery per farm hour. A fleet that starts empty spends the morning charging.
+- The scheduler takes a charging tractor for work from 40 % (its own rule), so a `resume_at_pct`
+  below 40 changes nothing by itself.
+- The pilot's tasks are dated. After midnight of a farm day they are all due at once, at 00:00.
+  This is older than the policy and was left as it is.
+- Isaac Sim: the policy and the goals it gives are the same for every engine, but a whole day with
+  it has so far been measured in Lightweight and MuJoCo only. In Isaac Sim one charging sequence was
+  watched on an isolated stack: two tractors drove to the chargers and charged, a third that an
+  operator sent stood in the queue for 145 s, an operator ended one charge, that tractor left its bay
+  and the queued one drove in ([`evidence/monitoring-live-4b.json`](evidence/monitoring-live-4b.json)).
+
 ## Farm profiles
 
 A profile changes the drawn equipment **and** the simulation inputs together.
@@ -284,9 +426,105 @@ A profile changes the drawn equipment **and** the simulation inputs together.
 | `pilot6_grid` (default for the launcher) | 10.5 kW connection (distinct from the 6.6 kW per charger) | none | none | orchard, depot, two charging bays |
 | `pilot6_offgrid_solar` | none (0 kW; imports stay zero) | 20 kWp ground array for charging and irrigation | only if configured (none by default) | + ground PV array; unmet demand is reported when energy runs out |
 | `pilot6_agrivoltaics` | 10.5 kW | 12 kWp elevated panels over rows 3–6 of Block B | none | + panel tables over those rows; labelled *Study scenario* |
+| `default` (*Launch configuration*) | as in `config.yaml` | as in `config.yaml` | as in `config.yaml` | the 800 × 500 m farm of the KPI results, unchanged |
+| `default_cross_tracks` | as launched | as launched | as launched | the launch farm + two 10 m cross-tracks; labelled *Study scenario* |
 
 The agrivoltaics profile is a study input. HARVEST models no shading or crop
 effect and claims no energy saving from it.
+
+### Cross-tracks on the large farm
+
+The large farm (`default` as shipped: 800 × 500 m, 284 rows running east–west) has no way from
+one lane to another but the headlands at the field's edge. `default_cross_tracks` is the same
+launch configuration with **two 10 m farm tracks drawn across the rows** and nothing else
+changed: the same tractors, chargers, tasks, tariff and energy inputs. `default` itself stays
+exactly what was launched. Nothing selects the new profile unless a person does (the profile
+chooser of Simulation, or `profile=default_cross_tracks` of `POST /api/simulator/start`).
+
+| Track | Asked for as | On the shipped farm | Why there |
+|---|---|---|---|
+| `track_cross_yard` | `at: yard_east` | `[77.5, 0, 87.5, 500]` | on the seam east of the service yard, where the blocks beside the yard meet the big block; their rows end 4 m apart there, which the trellis anchors close. From the yard it opens every lane of the big block |
+| `track_cross_block` | `at: block_middle` | `[432.75, 0, 442.75, 500]` | through the middle of the largest block (700 m long): lane-to-lane ways inside it no longer lead round its far end |
+
+The tracks are **placed from the farm**, not given in metres (`farm.layout.cross_tracks`, a list
+of `{id, name, at, width_m, block, surface}`; `farm/layout.py`). *Launch configuration* is
+whatever farm was launched, and a computer's own `config.local.yaml` may make that another farm
+than the shipped one: on a 300 × 200 m launch farm the same profile draws `[77.5, 0, 87.5, 200]`
+and `[182.75, 0, 192.75, 200]`. A track that cannot be placed or does not fit on the farm at its
+full width is not drawn. `farm.layout.tracks` (rectangles in metres) is unchanged; a rectangle
+that lies outside the farm is now left out instead of being kept with its sides reversed.
+
+What was measured (`scripts/evaluate_cross_track.py`, report in
+[`docs/evidence/cross-track-evaluation-4b.json`](evidence/cross-track-evaluation-4b.json);
+one generated day, seed of `config.yaml`, 20 tasks, three tractors parked at the yard):
+
+| | No track (`default`) | Yard track only | Block track only | Both (`default_cross_tracks`) |
+|---|---|---|---|---|
+| Row length given up | — | 654 m (0.88 %) | 1067 m (1.43 %) | 1722 m (2.30 %) |
+| Depot to the 20 tasks, routed | 23.13 km | 11.39 km | 13.85 km | **11.37 km** |
+| … longest single way | 1848 m | 951 m | 1130 m | 949 m |
+| … against the straight line | × 2.46 | × 1.21 | × 1.47 | × 1.21 |
+| Between tasks (190 pairs), mean | 808 m | 653 m | 423 m | **412 m** |
+| Reachable with the bin trailer | 19 of 20 | 20 of 20 | 20 of 20 | 20 of 20 |
+| Trailer ways, depot to tasks | 22.15 km (19 tasks) | 11.40 km | 13.87 km | 11.38 km |
+| Farm day, policy off: completed / missed | 9 / 4 | 11 / 3 | 14 / 3 | **15 / 3** |
+| … fleet distance, per completed task | 9.56 km, 1.06 km | 8.82 km, 0.80 km | 7.05 km, 0.50 km | 6.46 km, 0.43 km |
+| … driving energy | 4.78 kWh | 4.41 kWh | 3.53 kWh | 3.23 kWh |
+| Farm day, policy on: completed / missed | 7 / 4 | 7 / 4 | 11 / 4 | 11 / 4 |
+
+- **Routing is feasible.** Both tracks are free from end to end for the route planner, and for a
+  tractor with the bin trailer in both directions (3.25 m clearance on the track). A trailer turns
+  in from a lane and out into another ten rows on, or across the track, at every place tried
+  (hitch angle no more than 42.1° of the 55° limit). No way to a task becomes longer.
+- **One task becomes reachable with a trailer.** Without a track the way round to `task_004` ends
+  in a turn on the east headland that tractor and trailer cannot make
+  (`trailer_no_clearance`); over the tracks it is 498 m.
+- **The day gains tasks, not only metres.** The farm clock runs sixty times as fast as a tractor
+  drives, so a kilometre of road is six farm hours. Nine tasks are completed without a track,
+  fifteen with both. The fleet distance of a day is therefore not the measure of the saving (more
+  tasks are reached): the routed ways and the distance per completed task are.
+- **The batteries end lower with the tracks** (9–12 % against 25–48 %, policy off): more PTO work
+  is done, and with the policy off nothing charges a tractor. With
+  [Return to charge](#return-to-charge) switched on no battery falls below 10.7 % in any variant;
+  the walk to the charger then costs tasks on this farm (7 and 11 completed), for the same reason
+  a kilometre costs six farm hours.
+- **MuJoCo drives it.** The most shortened way (`task_019`) is 1845 m and 688 s round the block
+  and 417 m and 164 s over the tracks, with no contact and no blocked sample. With the trailer
+  `task_004` is reached in 244 s and 493 m; without tracks the pair stays blocked at the start
+  (`trailer_no_clearance`), as the planner says. Isaac Sim was not run for this evaluation.
+
+**Why 10 m and not 8 m.** A row ends 0.5 m outside a drawn track, and its end post and anchor
+need 4.1 m of room. A 10 m track leaves the planner a strip of 2.8 m; an 8 m one leaves 0.8 m,
+which is less than one of the planner's 1 m cells on a farm above 6 ha. Tried at ten positions a
+tenth of a metre apart, a 10 m track is usable at all ten, an 8 m track at eight (not when it is
+centred on a whole metre, which is how one would type it), a 6 m track at none. The Pilot 6
+tracks are 8 m, but they lie between blocks (16 m from row end to row end) on 0.5 m cells.
+
+**What it does not say.**
+
+- The strip of 2.8 m is one vehicle wide. Two tractors meeting on a track are not coordinated;
+  [When tractors meet](#when-tractors-meet) applies unchanged.
+- The cost is row length only. No yield, no cost of building a track and no survey of a real
+  parcel are behind the 2.3 %, which is why the profile is labelled a study.
+- One generated day on one farm, played on the Lightweight engine; three ways driven in MuJoCo.
+- **A finding that the tracks do not change:** the rows of the block north of the yard
+  (`parcel_c`, 86 rows, 4.4 km of rows) lie half a metre out of step with the other blocks. On
+  the planner's 1 m cells none of its 85 lanes has a free cell in the middle, so the planner does
+  not drive them; a goal there is approached from the nearest free point. None of the day's 20
+  tasks lies in that block. The Pilot 6 farm (0.5 m cells) has no such block. The evaluation
+  reports it under `lanes`; correcting it would move rows of the original farm or change the
+  planner for every engine, and was left for a decision.
+
+The numbers are those of the shipped farm (`config.yaml` alone). To ask what the profile, or a
+rectangle of one's own, is worth:
+
+```bash
+.venv/bin/python scripts/evaluate_cross_track.py --report report.json      # the profile, about 5 min
+.venv/bin/python scripts/evaluate_cross_track.py --track 255,0,265,500 --no-days --no-mujoco
+```
+
+The program starts nothing and writes only the report. `tests/test_cross_track.py` asserts the
+numbers above, and `tests/test_sim_stack.py` starts the profile on a live test stack.
 
 ### Sources and assumptions
 
@@ -383,6 +621,9 @@ the shared inventory.
 * `POST /api/simulator/onboard` — `{"session_id", "tractor", "mount"}` or
   `{"session_id", "release": true}`; operators, Isaac sessions only.
   `GET /api/simulator/onboard` and `…/onboard.jpg` read the newest frame.
+* `POST /api/simulator/charging` — what the page sends for [Return to charge](#return-to-charge):
+  `{"enabled": bool}`, or `{"tractor", "action", "charger"}`; operators only, under the
+  rules of every other action here. `GET` and `POST /api/charging` are the same for programs.
 
 Loopback binding by default, operator sign-in for remote access, CSRF checks,
 the private controller socket and process-ownership checks are unchanged. Engine
@@ -420,7 +661,8 @@ replay, the Snapshot button and dataset export are unrelated and unchanged.
 | Automatic chose Lightweight CPU | The line under the selector says why (no GPU, Isaac Sim not found, MuJoCo not installed). |
 | MuJoCo is "unavailable here" | The page gives the reason and the repair; `mujoco_setup.log` has the detail. After repairing it, run `./run_harvest_dashboard.sh` again (a running stack is left as it is). |
 | MuJoCo has to be checked or repaired by hand | `./scripts/setup_mujoco.sh --check` diagnoses and installs nothing; without an option it does what the launcher does; `--recreate` rebuilds an environment it made. `python3 -m harvest_integrations.control mujoco-check` lists every interpreter tried. |
-| A tractor stands still and its battery says *empty* | It stopped at 2 % and keeps its task. Ask for a charge (`request_charge`); from 3 % it goes on. A new start also gives every tractor its configured charge. |
+| A tractor stands still and its battery says *empty* | It stopped at 2 % and keeps its task. Ask for a charge (`request_charge`); from 3 % it goes on. A new start also gives every tractor its configured charge. [Return to charge](#return-to-charge) keeps it from happening. |
+| A tractor waits at its place although it has no task | With Return to charge on, it may be waiting for a charger: the table under the task list says so, and why. |
 | A tractor with the trailer stops | The selection card gives the reason, for example no clearance or a turn too tight for the pair. The task stays open. |
 | Start is disabled | The chosen engine cannot run here; choose another or Automatic. |
 | No engine can start | Choose Lightweight CPU (it needs no GPU, Isaac Sim or MuJoCo). If that fails too, the card gives the actual cause and Diagnostics has the detail; no recording is shown in its place. |

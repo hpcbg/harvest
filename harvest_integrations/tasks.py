@@ -29,6 +29,17 @@ to hand work to a charging tractor (except a well-charged one as a last resort,
 which it then releases from the charger), and the fleet backend already refuses
 to send a tractor with an active task to a charger.  Both of those are HARVEST's
 existing rules and this service simply lets them apply.
+
+WHEN a tractor goes back to charge is a separate question, and it has its own
+module (``charging.py``).  It is asked once per cycle, before the scheduler, and
+it can do three things here: keep a tractor out of the scheduler's hands, take a
+task away from a tractor that must go back now, and send charge commands.  It is
+off unless ``integrations.charging_policy.enabled`` is set, and then nothing in
+this file behaves differently from before.
+
+A task that is taken away in the middle of the work KEEPS the work that was done
+(``_resume_from``): whoever is given it next is told only the rest, and its
+progress goes on from where it stood.
 """
 from __future__ import annotations
 
@@ -41,6 +52,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from harvest_control.interface import Command, FleetSnapshot
+from harvest_integrations import charging, intent
 
 _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO) not in sys.path:
@@ -68,6 +80,8 @@ DEFAULT_WORK_RADIUS_M = 6.0
 #: 30 s to watch and HARVEST's clock-based progress and the simulator's
 #: wall-clock work timer agree without either having to know about the other.
 DEFAULT_SECONDS_PER_WORK_MINUTE = 1.0
+#: How many of the charging policy's last events the task document carries.
+BRIEF_EVENTS = 5
 
 
 class LiveTaskService:
@@ -140,6 +154,12 @@ class LiveTaskService:
         self._tasks = {t.task_id: t for t in self.config.tasks}
         self._day = self.config.start_time.replace(
             hour=0, minute=0, second=0, microsecond=0)
+        #: When a tractor goes back to charge, and to which charger (charging.py).
+        from harvest_integrations.runtime import source_kind    # noqa: PLC0415
+        self.charging = charging.ChargePolicy.from_config(
+            raw_cfg, simulated=source_kind(raw_cfg) == "simulation")
+        #: task -> percent of its work that was done when it was taken away.
+        self._resume_from: Dict[str, float] = {}
 
         # Physical reports, per tractor, from whichever simulator is connected.
         self._physical: Dict[str, Dict[str, Any]] = {}
@@ -148,6 +168,8 @@ class LiveTaskService:
         # Bookkeeping for the transitions this service owns.
         self._arrived_at: Dict[str, float] = {}      # task_id -> clock_min
         self._started_work: Dict[str, float] = {}    # task_id -> clock_min
+        #: task_id -> (tractor, clock_min) of the moment its transit began.
+        self._departed_at: Dict[str, Tuple[Optional[str], float]] = {}
         self._completed_by: Dict[str, str] = {}      # task_id -> "physical"|"clock"
         # Seeded with the real starting state (no task), so the first tick does
         # not emit a preempt for every idle tractor just to say "still idle".
@@ -244,6 +266,7 @@ class LiveTaskService:
             self._record_end("new_day")
             self._load_day()
             self._day_serial += 1
+            self.charging.reset()
             self._physical, self._physical_ts, self._physical_kind = {}, 0.0, ""
             self._now_min = float(self.config.start_time.hour * 60
                                   + self.config.start_time.minute)
@@ -284,7 +307,9 @@ class LiveTaskService:
         self._tasks = {task.task_id: task for task in fresh.tasks}
         self._arrived_at.clear()
         self._started_work.clear()
+        self._departed_at.clear()
         self._completed_by.clear()
+        self._resume_from.clear()
         # Nothing is holding a task from the day that just ended.
         for tractor in self._tractors.values():
             tractor.current_task_id = None
@@ -442,6 +467,7 @@ class LiveTaskService:
                     self._settle_token, self._settle = None, []
                     self._load_day()
                     self._day_serial += 1
+                    self.charging.reset()
                     self._prev_clock_min = None
                     started = "launch"
             self._held = False
@@ -454,16 +480,19 @@ class LiveTaskService:
                                    snapshot)
             self._sync_from_fleet(snapshot)
             self._advance_phases(now)
+            # Who has to go back to charge, before anybody is given work.
+            charge_commands = self._charge_policy(snapshot, now)
             if self._recorder is not None:
                 # Before AND after the scheduler: it may take a task away in the
                 # very tick its tractor arrived, and both happened.
                 self._record_observe()
             # HARVEST'S OWN SCHEDULER decides everything about assignment.
             self.scheduler.assign_tasks(now)
+            self._note_departures(now)
             if self._recorder is not None:
                 self._record_observe(snapshot)
             self._count_activity(snapshot)
-            commands = self._assignment_commands()
+            commands = self._assignment_commands() + charge_commands
         if commands:
             # Outside the lock: submitting goes to the device layer over the
             # wire, and holding a lock across I/O is how a slow Modbus read
@@ -496,10 +525,110 @@ class LiveTaskService:
                 tractor.location = (float(state.position[0]),
                                     float(state.position[1]))
 
+    # ------------------------------------------------------ return to charge --
+    def _charge_policy(self, snapshot: FleetSnapshot, now: datetime) -> List[Command]:
+        """Ask the charging policy, and do here what only this service can do:
+        keep tractors from the scheduler and take tasks away.  Returns the charge
+        commands it wants sent."""
+        physical = self._fresh_physical()
+        seen = []
+        for state in snapshot.tractors:
+            tractor = self._tractors.get(state.id)
+            if tractor is None:
+                continue                    # not one of the fleet (a replayed real one)
+            task = self._tasks.get(tractor.current_task_id or "")
+            seen.append(charging.seen_from(
+                state.id, state.soc_pct, position=tractor.location,
+                report=physical.get(state.id),
+                task=task.task_id if task is not None else None,
+                exhausted=state.id in self._exhausted))
+        decision = self.charging.decide(
+            self._now_min, seen, {c.id: c.occupied_by for c in snapshot.chargers})
+        for tractor_id, reason in decision.interrupt.items():
+            self._take_away(tractor_id, reason, now)
+        for tractor_id in decision.withhold:
+            if tractor_id in self._tractors:
+                self._tractors[tractor_id].enabled = False
+        if self._recorder is not None and decision.events:
+            note = getattr(self._recorder, "note", None)
+            for event in decision.events if note is not None else ():
+                note("charging." + str(event["event"]), tractor_id=event["tractor"],
+                     subject=event.get("charger"), clock_min=self._now_min,
+                     data={"reason": event["reason"]})
+        return list(decision.commands)
+
+    def _take_away(self, tractor_id: str, reason: str, now: datetime) -> None:
+        """A tractor that must go back to charge gives its task back.
+
+        The task is queued again exactly as the scheduler queues one it preempts
+        (INTERRUPTED, six more hours) -- with one difference: work that was done
+        stays done.  The scheduler alone decides who continues it.
+        """
+        tractor = self._tractors.get(tractor_id)
+        if tractor is None:
+            return
+        task = self._tasks.get(tractor.current_task_id or "")
+        tractor.current_task_id = None
+        if task is None or task.phase not in ("TRANSIT", "EXECUTING"):
+            return
+        if task.phase == "EXECUTING":
+            self._resume_from[task.task_id] = max(0.0, min(99.0, float(task.progress_pct)))
+        self._started_work.pop(task.task_id, None)
+        self._arrived_at.pop(task.task_id, None)
+        self._departed_at.pop(task.task_id, None)
+        task.phase = "INTERRUPTED"
+        task.assigned_tractor_id = None
+        task.started_at = None
+        task.transit_progress_pct = 0.0
+        task.interruption_count += 1
+        relaxed = now + timedelta(hours=6)
+        if task.relaxed_finish is None or relaxed > task.relaxed_finish:
+            task.relaxed_finish = relaxed
+        task.delay_reason = f"{tractor_id} went back to charge at {now.strftime('%H:%M')}"
+
     def _fresh_physical(self) -> Dict[str, Dict[str, Any]]:
         if time.time() - self._physical_ts > PHYSICAL_STALE_S:
             return {}
         return self._physical
+
+    # ------------------------------------------------------------ clock model --
+    def _note_departures(self, now: datetime) -> None:
+        """Note when each transit began, right after the scheduler decided it.
+
+        The scheduler assigns and leaves the start of the transit to whoever
+        carries the plan out: main.Simulator stamps it in a batch run, and in a
+        live run nobody did.  The clock model below therefore had nothing to
+        count from -- with no simulator connected a tractor farther than the
+        work radius from its task never arrived, and a farm day completed
+        nothing (measured on the default profile: 0 of 20 tasks in twelve farm
+        hours, three of them "in transit" all day).
+
+        Kept as a time of day beside the tractor it belongs to, so a task that
+        is handed to another tractor starts its transit again.
+        """
+        for task in self._tasks.values():
+            if task.phase != "TRANSIT":
+                self._departed_at.pop(task.task_id, None)
+                continue
+            known = self._departed_at.get(task.task_id)
+            if known is None or known[0] != task.assigned_tractor_id \
+                    or task.started_at is None:
+                self._departed_at[task.task_id] = (task.assigned_tractor_id, self._now_min)
+                task.started_at = now
+
+    def _elapsed_min(self, since_min: float) -> float:
+        """Farm minutes from a time of day until now.
+
+        The farm clock wraps at midnight and work in hand is finished before
+        the day rolls, so a start before midnight is still a start: more than
+        half an hour "backwards" is the wrap, which is the rule
+        :meth:`_maybe_roll_day` reads the same clock by.  A smaller step back is
+        a repeated reading and counts as no time at all.
+        """
+        elapsed = self._now_min - float(since_min)
+        if elapsed < -30.0:
+            elapsed += 1440.0
+        return max(0.0, elapsed)
 
     # ------------------------------------------------------- phase advancing --
     def _advance_phases(self, now: datetime) -> None:
@@ -541,26 +670,30 @@ class LiveTaskService:
                 if arrived:
                     task.phase = "EXECUTING"
                     task.transit_progress_pct = 100.0
-                    task.progress_pct = 0.0
+                    # Work that was done before the task was taken away stays done.
+                    task.progress_pct = self._resume_from.get(task.task_id, 0.0)
                     task.started_at = now
                     self._arrived_at[task.task_id] = self._now_min
                     self._started_work[task.task_id] = self._now_min
                 continue
 
-            # EXECUTING
+            # EXECUTING.  A task that is being continued was told to the engine
+            # as its REST only, so the engine's 0..100 % is the rest of the work.
+            done_before = self._resume_from.get(task.task_id, 0.0)
             if report and reported_task == task.task_id:
+                reported = min(100.0, float(report.get("task_progress_pct", 0.0)))
                 task.progress_pct = max(
                     task.progress_pct,
-                    min(100.0, float(report.get("task_progress_pct", 0.0))))
+                    done_before + (100.0 - done_before) * reported / 100.0)
                 done = bool(report.get("task_complete")) or task.progress_pct >= 99.5
                 source = "physical"
             elif self.require_simulator:
                 continue
             else:
                 started = self._started_work.get(task.task_id, self._now_min)
-                elapsed_min = max(0.0, self._now_min - started)
+                elapsed_min = self._elapsed_min(started)
                 duration = max(1.0, float(task.duration_minutes))
-                task.progress_pct = min(100.0, elapsed_min / duration * 100.0)
+                task.progress_pct = min(100.0, done_before + elapsed_min / duration * 100.0)
                 done = task.progress_pct >= 99.5
                 source = "clock"
             if done:
@@ -575,8 +708,10 @@ class LiveTaskService:
             return True
         speed_m_per_min = self.config.tractors_model.eco_speed_kmh * 1000.0 / 60.0
         needed_min = distance_m / max(1e-6, speed_m_per_min)
-        started = task.started_at or self._now()
-        return (self._now() - started).total_seconds() / 60.0 >= needed_min
+        departed = self._departed_at.get(task.task_id)
+        if departed is None:
+            return False                  # assigned in this very tick: it has not left
+        return self._elapsed_min(departed[1]) >= needed_min
 
     def _complete(self, task: Any, now: datetime, source: str) -> None:
         """HARVEST declares the task done.  Isaac only ever reports evidence."""
@@ -585,6 +720,7 @@ class LiveTaskService:
         task.progress_pct = 100.0
         task.completed_at = now
         self._completed_by[task.task_id] = source
+        self._resume_from.pop(task.task_id, None)
         tractor = self._tractors.get(task.assigned_tractor_id or "")
         if tractor is not None and tractor.current_task_id == task.task_id:
             tractor.current_task_id = None
@@ -665,8 +801,10 @@ class LiveTaskService:
                     "assigned_tractor": task.assigned_tractor_id,
                     "priority": task.priority,
                     "progress_pct": round(float(task.progress_pct), 1),
+                    # Of a task that is being continued, only the rest.
                     "work_seconds": round(
-                        float(task.duration_minutes) * self.seconds_per_work_minute, 1),
+                        float(task.duration_minutes) * self.seconds_per_work_minute
+                        * (1.0 - self._resume_from.get(task.task_id, 0.0) / 100.0), 1),
                     # Strong emphasis only for the few tasks that matter now --
                     # a field of eighty equally-bright markers is unreadable.
                     "emphasis": state in ("assigned", "active"),
@@ -679,7 +817,30 @@ class LiveTaskService:
                 tid: tr.current_task_id
                 for tid, tr in self._tractors.items() if tr.current_task_id}
             return {"tasks": tasks, "assignments": assignments,
-                    "work_radius_m": self.work_radius_m}
+                    "work_radius_m": self.work_radius_m,
+                    # Where the charging policy wants a tractor that it is moving
+                    # (charging.py).  Empty while it is off.
+                    "charging": self.charging.goals()}
+
+    def intents(self) -> Dict[str, Dict[str, Any]]:
+        """What each tractor is meant to be doing, and why it stands still when
+        it does (intent.py): from the scheduler's assignment, the charging
+        policy's plan and the engine's newest report.  It travels with the
+        motion summary, so that a wait is never taken for a stall."""
+        with self._lock:
+            physical = self._fresh_physical()
+            plans = self.charging.plans()
+            out: Dict[str, Dict[str, Any]] = {}
+            for tractor_id, tractor in self._tractors.items():
+                task = self._tasks.get(tractor.current_task_id or "")
+                out[tractor_id] = intent.derive(
+                    report=physical.get(tractor_id),
+                    task=task.task_id if task is not None else None,
+                    working=task is not None and task.phase == "EXECUTING",
+                    plan=plans.get(tractor_id),
+                    charging=bool(getattr(tractor, "is_charging", False)),
+                    exhausted=tractor_id in self._exhausted)
+            return out
 
     def _implement_of(self, task_id: str) -> Optional[str]:
         table = getattr(self, "_implements", None)
@@ -760,7 +921,78 @@ class LiveTaskService:
                     tid: tr.current_task_id
                     for tid, tr in self._tractors.items() if tr.current_task_id},
                 "tasks": rows,
+                # The charging policy, as the Live Farm page shows it (with
+                # every event it kept: GET /api/charging).
+                "charging": self._charging_brief(),
+                # A calibration of the consumption model that has a say; None
+                # for the nominal model (energy_calibration.py).
+                "energy_calibration": self.energy_calibration(),
             }
+
+    def energy_calibration(self) -> Optional[Dict[str, Any]]:
+        """The calibration of the consumption model when it changes a number or
+        was written down and refused; None when the nominal model counts."""
+        given = self.config.energy_calibration
+        if given and (given.get("changes") or given.get("state") == "refused"):
+            return dict(given)
+        return None
+
+    def _charging_brief(self) -> Dict[str, Any]:
+        """The charging policy inside the task document: what the Live Farm page
+        shows, so that the page asks for nothing more than it did -- the
+        settings, every tractor and charger, and the last events only."""
+        document = self.charging.document()
+        document["events"] = document["events"][-BRIEF_EVENTS:]
+        # Who stands still on purpose (so that nobody calls it stuck).
+        document["waits"] = self.charging.waits()
+        return document
+
+    def charging_document(self) -> Dict[str, Any]:
+        """``GET /api/charging``: the charging policy, its settings and reasons."""
+        with self._lock:
+            document = self.charging.document()
+            document["resumable_tasks"] = {
+                task_id: round(done, 1) for task_id, done in self._resume_from.items()}
+            return document
+
+    def charging_command(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """``POST /api/charging``: what a person asks of the charging policy.
+
+        ``{"enabled": bool}`` and any other setting change the policy as it runs
+        (``{"settings": {...}}``); ``{"tractor": id, "action": "auto" | "manual" |
+        "charge" | "release", "charger": id}`` is for one tractor.  Nothing here
+        moves a tractor at once: the policy acts on it at its next look.
+        """
+        if not isinstance(payload, dict):
+            return {"accepted": False, "reason": "expected a JSON object"}
+        unknown = sorted(set(payload) - {"enabled", "settings", "tractor", "action", "charger"})
+        if unknown:
+            return {"accepted": False, "reason": "not part of a charging request: "
+                                                 + ", ".join(map(str, unknown))}
+        if "settings" in payload and not isinstance(payload["settings"], dict):
+            return {"accepted": False, "reason": "settings: expected an object of settings"}
+        with self._lock:
+            answer: Dict[str, Any] = {"accepted": True}
+            changes = dict(payload.get("settings") or {}) if isinstance(
+                payload.get("settings"), dict) else {}
+            if "enabled" in payload:
+                changes["enabled"] = payload["enabled"]
+            if changes:
+                wanted = self.charging.configure(changes)
+                if wanted.problems:
+                    # Nothing was changed: a wrong value is refused, not adjusted.
+                    return {"accepted": False, "reason": "; ".join(wanted.problems),
+                            "charging": self.charging.document()}
+            if payload.get("tractor") is not None or payload.get("action") is not None:
+                answer.update(self.charging.operator(
+                    str(payload.get("tractor")), str(payload.get("action")),
+                    None if payload.get("charger") in (None, "") else str(payload["charger"])))
+            elif not changes:
+                return {"accepted": False,
+                        "reason": "nothing to do: give 'enabled', 'settings' or "
+                                  "'tractor' with 'action'"}
+            answer["charging"] = self.charging.document()
+            return answer
 
     def summary_lines(self, limit: int = 6) -> List[str]:
         """Compact per-tractor lines for Diagnostics.
@@ -778,15 +1010,30 @@ class LiveTaskService:
                 snap = self._runtime.snapshot()
                 snapshot_chargers = {c.occupied_by: c.id for c in snap.chargers
                                      if c.occupied_by}
-                charging = {t.id for t in snap.tractors if t.charging}
+                on_charge = {t.id for t in snap.tractors if t.charging}
             except Exception:                                  # noqa: BLE001
-                charging = set()
+                on_charge = set()
 
             lines: List[str] = []
+            plans = self.charging.document()
             for tractor_id, tractor in sorted(self._tractors.items()):
-                if tractor_id in charging:
+                if tractor_id in on_charge:
                     charger = snapshot_chargers.get(tractor_id, "a charger")
                     lines.append(f"{tractor_id} -> {charger}, charging")
+                    continue
+                plan = (plans["tractors"].get(tractor_id) or {}) if plans["active"] else {}
+                if plan.get("state") == "returning":
+                    lines.append(f"{tractor_id} -> {plan.get('charger')}, on its way to charge")
+                    continue
+                if plan.get("state") == "queued":
+                    lines.append(f"{tractor_id} -> waiting for a charger "
+                                 f"(place {plan.get('queue_position')} in the queue)")
+                    continue
+                if plan.get("state") == "leaving":
+                    lines.append(f"{tractor_id} -> making room at its charger")
+                    continue
+                if plan.get("state") == "stranded":
+                    lines.append(f"{tractor_id} -> battery empty, stands where it stopped")
                     continue
                 task_id = tractor.current_task_id
                 if not task_id or task_id not in self._tasks:

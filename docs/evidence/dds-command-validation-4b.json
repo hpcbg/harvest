@@ -1,0 +1,145 @@
+{
+ "schema": "harvest-dds-validation/1",
+ "at": "2026-12-31T22:30:16+00:00",
+ "passed": true,
+ "images": {
+  "fiware/orion-ld:1.13.0-PRE-1835": "fiware/orion-ld@sha256:947f2ed731910ed46e52de9d85fd767b20cc60de8cfe5818a5e69f14423119ab",
+  "eprosima/vulcanexus:jazzy-desktop": "eprosima/vulcanexus@sha256:f81742b65a07217f2e6dd70963fcae4f82f3526585ec3b89969a4d8640ee63d9",
+  "harvest:ros2-vulcanexus": "sha256:bba7151dfbc4f0585207a1e7ff3bed069d87b6cc273efba53ec77417973a38ec",
+  "mongo:7.0": "mongo@sha256:8ecb514b00bdcc0bde67ef4e6c330385377a9dc68e24ee94e28c07c891647348"
+ },
+ "broker": {
+  "orionld version": "post-v1.12.0",
+  "orion version": "1.15.0-next"
+ },
+ "broker_command": "[\"-dbhost\",\"mongodb\",\"-wip\",\"dds\",\"-mongocOnly\",\"-logLevel\",\"ERR\",\"-disableFileLog\"]",
+ "network": "a private Docker bridge network, UDP only; no host network, no host IPC, no privileges",
+ "domain": 67,
+ "docker": "29.9.2",
+ "revision": "d94fb3a with local changes",
+ "parts": {
+  "stack": {
+   "checks": [
+    {
+     "what": "The test stack starts",
+     "ok": true,
+     "detail": "project harvest-ddstest-8a4934a9"
+    }
+   ],
+   "facts": {},
+   "took_s": 11.7
+  },
+  "command": {
+   "checks": [
+    {
+     "what": "A node with nothing but a lamp to switch hears the broker, and is heard",
+     "ok": true,
+     "detail": "after 0.1 s"
+    },
+    {
+     "what": "Written into the broker, carried out on ROS 2, answered under its id",
+     "ok": true,
+     "detail": "executed, 6.6 ms"
+    },
+    {
+     "what": "Its answer says that the record of it outlives the node",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "ROS 2 received exactly one message for it",
+     "ok": true,
+     "detail": 1
+    },
+    {
+     "what": "The answer is an attribute of the broker, on an entity of its own",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "The same command delivered three times more is not carried out again",
+     "ok": true,
+     "detail": "switched 1 time"
+    },
+    {
+     "what": "Nor when it is signed anew under the same id: the id decides, not the time",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "The same id with another action is refused",
+     "ok": true,
+     "detail": "id_used_before"
+    },
+    {
+     "what": "A command without a valid signature is refused",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "what": "An old command is refused",
+     "ok": true,
+     "detail": "expired"
+    },
+    {
+     "what": "After a restart of the broker nothing is carried out again",
+     "ok": true,
+     "detail": "0 deliveries, switched 1 time"
+    },
+    {
+     "what": "A command written while its receiver is away is not delivered to it later",
+     "ok": true,
+     "detail": "published once, never answered"
+    },
+    {
+     "what": "What was carried out before the node was restarted is answered as done and left alone: the old envelope, and the same id signed anew",
+     "ok": true,
+     "detail": "duplicate, duplicate, lamp of the new node switched 0 times"
+    },
+    {
+     "what": "The command it missed, written again unchanged, is carried out once: a node that knows what it did knows what it did not",
+     "ok": true,
+     "detail": "executed, then duplicate"
+    },
+    {
+     "what": "A first delivery that is lost costs a repetition: the same envelope is written until it is answered, and carried out once",
+     "ok": true,
+     "detail": "executed after 4 writes and 3.12 s"
+    },
+    {
+     "what": "Without a ledger file a restarted node does not guess: the command of before is neither carried out nor called new",
+     "ok": true,
+     "detail": "indeterminate (issued_before_start)"
+    },
+    {
+     "what": "The farm's own command entity was never used",
+     "ok": true,
+     "detail": "no command"
+    }
+   ],
+   "facts": {
+    "new_ledger_vouches_after_s": 5.0,
+    "retried_delivery": {
+     "outcome": "executed",
+     "writes": 4,
+     "waited_s": 3.12
+    },
+    "answer": {
+     "schema": "harvest-sandbox-ack/1",
+     "command_id": "d008c85d-f3da-470f-8b16-b716a5d1ae2d",
+     "result": "executed",
+     "lamp": "on",
+     "lamp_switched": 1,
+     "answered_at": 1798756202.709,
+     "durable": true,
+     "vouches_from": 1798756202.407,
+     "deliveries": 1,
+     "executed_at": 1798756202.71,
+     "ms": 6.6
+    },
+    "path_open_after_s": 0.1
+   },
+   "took_s": 16.3
+  }
+ }
+}

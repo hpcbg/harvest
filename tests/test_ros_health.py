@@ -2,13 +2,14 @@
 import time
 import unittest
 
-from harvest_integrations import diagnostics, ros_health
+from harvest_integrations import diagnostics, ros_health, sensor_streams
 from harvest_integrations.dds import health as dds_health
 from harvest_integrations.fiware.entities import integration_entity, iso_from_epoch
 from tests.test_analytics_rules import RulesCase
 
 SWITCH = {"supported": True, "wanted": True, "required": False, "service": "ros2-telemetry",
-          "phase": "on", "since_unix": None, "reason": None, "message": None, "next_action": None}
+          "phase": "on", "since_unix": None, "asked_unix": None, "stopped_unix": None,
+          "reason": None, "message": None, "next_action": None}
 MOVING = {"session": "launch:a", "engine": "mujoco", "stale": False}
 
 
@@ -16,6 +17,9 @@ class HealthCase(unittest.TestCase):
     def setUp(self):
         self.clients = diagnostics.ClientRegistry()
         self.switch, self.motion = dict(SWITCH), dict(MOVING)
+        #: What the running engine says about its camera topics (a CPU engine here).
+        self.cameras = sensor_streams.summary(
+            sensor_streams.unavailable(sensor_streams.NO_RENDERER))
 
     def report(self, telemetry=True, probe=True, arrived=1.0, started=100.0, **groups):
         """``arrived``: seconds since the last message, None = never one."""
@@ -24,8 +28,9 @@ class HealthCase(unittest.TestCase):
             self.clients.report("ros2-telemetry", {
                 "ros": {"domain_id": 42, "rmw": "rmw_fastrtps_cpp", "transport": "UDPv4",
                         "scope": "project"}, "source": {"missed": 3},
-                "unsupported": [f"camera/{place}/{name}" for place in ("front", "rear")
-                                for name in ("camera_info", "image_raw")],
+                "cameras": {"topics": [f"camera/{place}/{name}" for place in ("front", "rear")
+                                       for name in ("camera_info", "image_raw")],
+                            **self.cameras},
                 "topics": {"odom": {"published": 100, "rate_hz": 15.0, "type": "nav_msgs/msg/Odometry",
                                     "expected_hz": 5.0, "stamp": "the engine's step"}}})
         if probe:
@@ -48,20 +53,67 @@ class StateTest(HealthCase):
     def test_off_is_off_and_no_fault(self):
         self.switch.update(wanted=False, phase="off")
         got = self.health()
-        self.assertEqual((got["state"], got["expected"]), ("disabled", False))
+        self.assertEqual((got["state"], got["expected"], got["desired"]),
+                         ("disabled", False, "off"))
 
     def test_the_last_reports_of_a_node_that_was_stopped_do_not_count(self):
         """They stay fresh for some seconds after Docker confirmed the stop."""
         self.report()
         self.switch.update(wanted=False, phase="stopping", since_unix=time.time())
         got = self.health()
-        self.assertEqual((got["message"], got["stopped_unix"]), ("Switching off.", None))
-        self.switch.update(phase="off", since_unix=time.time())
+        self.assertEqual((got["message"], got["stopped_unix"], got["disabled_unix"]),
+                         ("Switching off.", None, None))
+        now = time.time()
+        self.switch.update(phase="off", since_unix=now, stopped_unix=now)
         got = self.health()
-        self.assertEqual((got["state"], got["stopped_unix"]), ("disabled", self.switch["since_unix"]))
+        self.assertEqual((got["state"], got["stopped_unix"], got["disabled_unix"]),
+                         ("disabled", now, now))
         self.assertTrue(got["message"].startswith("Switched off."), got["message"])
         self.switch["since_unix"] -= 60                     # and somebody still reports
         self.assertIn("started in another way", self.health()["message"])
+
+    # -- review finding 4: three answers that used to be one -----------------------
+    def test_switched_off_is_confirmed_only_by_the_stop_itself(self):
+        """"Off" since the controller began is an assumption: nobody stopped
+        anything, and somebody may have started the node in another way."""
+        self.switch.update(wanted=False, phase="off", since_unix=time.time() - 30)
+        got = self.health()
+        self.assertEqual((got["state"], got["desired"], got["disabled_unix"]),
+                         ("disabled", "off", None))
+
+    def test_a_stop_that_failed_is_a_fault_and_not_off(self):
+        self.report()
+        self.switch.update(wanted=False, phase="failed", since_unix=time.time(),
+                           reason="stop_failed", message="It could not be stopped.",
+                           next_action="Switch it off again.")
+        got = self.health()
+        self.assertEqual((got["state"], got["desired"], got["disabled_unix"], got["expected"]),
+                         ("failed", "off", None, False))
+        self.assertEqual((got["message"], got["next_action"]),
+                         ("It could not be stopped.", "Switch it off again."))
+
+    def test_without_a_controller_nobody_knows_what_was_asked_for(self):
+        """A node that stops reporting where nothing controls it: that is what
+        a crash looks like, so it is never called "switched off"."""
+        self.switch = None
+        self.clients.mark("ros2-bridge")
+        got = self.health()
+        self.assertEqual((got["expected"], got["desired"], got["disabled_unix"]),
+                         (True, "unknown", None))
+        self.clients = diagnostics.ClientRegistry()         # its heartbeat is gone
+        got = self.health()
+        self.assertEqual((got["state"], got["expected"], got["desired"], got["disabled_unix"]),
+                         ("unavailable", False, "unknown", None))
+        entity = integration_entity("ros2", got, observed_at="2026-06-01T08:00:00Z")
+        self.assertEqual((entity["desired"]["value"], entity["disabledAt"]["value"]),
+                         ("unknown", "none"))
+
+    def test_a_controller_from_before_is_taken_at_its_word(self):
+        """It runs on until the launcher is stopped, and says "off" without
+        saying when Docker confirmed it."""
+        del self.switch["stopped_unix"]
+        self.switch.update(wanted=False, phase="off", since_unix=1_800_000_000.0)
+        self.assertEqual(self.health()["disabled_unix"], 1_800_000_000.0)
 
     def test_a_launch_without_control_names_the_prerequisite(self):
         self.switch = None
@@ -161,6 +213,62 @@ class StateTest(HealthCase):
             self.assertIn(self.health()["state"], ros_health.STATES)
 
 
+class CameraTest(HealthCase):
+    """The camera topics are the engine's.  The verdict repeats what the engine
+    says about them; nothing here claims that a picture arrived."""
+    TOPICS = ["camera/front/camera_info", "camera/front/image_raw",
+              "camera/rear/camera_info", "camera/rear/image_raw"]
+
+    def test_an_engine_without_a_renderer_publishes_none_and_says_why(self):
+        self.report()
+        cameras = self.health()["cameras"]
+        self.assertEqual((cameras["topics"], cameras["available"], cameras["reason"]),
+                         (self.TOPICS, False, "no_renderer"))
+        self.assertIn("renders nothing", cameras["detail"])
+        self.assertEqual(self.health()["state"], "delivering")          # and that is no fault
+
+    def test_isaac_sim_publishes_them_on_demand(self):
+        self.cameras = sensor_streams.summary(sensor_streams.checked({
+            "available": True, "mode": "on_demand", "rate_hz": 5.0,
+            "network": {"domain_id": "42", "scope": "loopback", "where": "Isaac Sim's node"},
+            "sync": "reference_time", "tf_check": {"frames": 40, "max_m": 0.0001, "max_deg": 0.004},
+            "streams": {"t1": {"front": {"state": "publishing", "subscribers": 2},
+                               "rear": {"state": "idle", "subscribers": 0}},
+                        "t2": {"front": {"state": "refused", "subscribers": 1},
+                               "rear": {"state": "idle", "subscribers": 0}}}}))
+        self.report()
+        cameras = self.health()["cameras"]
+        self.assertEqual((cameras["available"], cameras["mode"], cameras["rate_hz"]),
+                         (True, "on_demand", 5.0))
+        self.assertEqual((cameras["cameras"], cameras["publishing"], cameras["subscribed"],
+                          cameras["refused"], cameras["failed"]), (4, 1, 2, 1, 0))
+        for name in ("cameras", "publishing", "subscribed", "refused", "failed"):
+            self.assertIsInstance(cameras[name], int, name)             # counts, not 2.0
+        self.assertEqual(cameras["tf_check"], {"frames": 40, "max_m": 0.0001, "max_deg": 0.004,
+                                               "outside": None, "withheld": None,
+                                               "tolerance_m": None,
+                                               "tolerance_deg": None})
+        self.assertEqual(cameras["network"],
+                         {"domain_id": "42", "scope": "loopback", "where": "Isaac Sim's node"})
+        self.assertEqual(cameras["sync"], "reference_time")
+
+    def test_nothing_said_is_nothing_known(self):
+        self.cameras = sensor_streams.summary(None)
+        self.report()
+        cameras = self.health()["cameras"]
+        self.assertEqual((cameras["topics"], cameras["available"]), (self.TOPICS, None))
+        for junk in (None, "x", 7, {"topics": "x"}, {"cameras": float("inf"), "failed": -1,
+                                                     "tf_check": {"frames": 1.5, "more": "x" * 999}}):
+            self.clients.report("ros2-telemetry", {"cameras": junk})
+            got = self.health()["cameras"]
+            self.assertIsNone(got["available"])
+            self.assertIsInstance(got["topics"], list)
+            self.assertEqual((got["cameras"], got["failed"]), (None, None))
+            self.assertEqual(set(got["tf_check"].values()), {None})
+        self.clients = diagnostics.ClientRegistry()                       # and no telemetry node
+        self.assertEqual(self.health()["cameras"]["topics"], [])
+
+
 class RowTest(HealthCase):
     def row(self):
         document = diagnostics.collect(None, self.clients, ros=self.health())
@@ -192,8 +300,21 @@ class EntityTest(HealthCase):
         self.assertEqual((entity["id"], entity["type"]),
                          ("urn:ngsi-ld:IntegrationHealth:ros2", "IntegrationHealth"))
         self.assertEqual({k: v["value"] for k, v in entity.items() if isinstance(v, dict)},
-                         {"expected": True, "state": "delivering", "runId": "none"},
+                         {"expected": True, "state": "delivering", "runId": "none",
+                          "desired": "on", "disabledAt": "none"},
                          "nothing that was measured on ROS 2: that comes over DDS")
+
+    def test_a_confirmed_stop_reaches_the_broker_with_its_time(self):
+        self.switch.update(wanted=False, phase="off", since_unix=1_800_000_000.5,
+                           stopped_unix=1_800_000_000.5)
+        entity = integration_entity("ros2", self.health(), observed_at="2026-06-01T08:00:00Z")
+        self.assertEqual({k: entity[k]["value"] for k in ("expected", "desired", "disabledAt")},
+                         {"expected": False, "desired": "off",
+                          "disabledAt": "2027-01-15T08:00:00.500Z"})
+        # Switched on again, the time is taken back: left out it would stay in the broker.
+        self.switch.update(wanted=True, phase="starting", stopped_unix=None)
+        entity = integration_entity("ros2", self.health(), observed_at="2026-06-01T08:00:05Z")
+        self.assertEqual((entity["desired"]["value"], entity["disabledAt"]["value"]), ("on", "none"))
 
 
 class AlertTest(RulesCase):

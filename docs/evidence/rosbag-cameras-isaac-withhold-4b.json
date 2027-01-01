@@ -1,0 +1,600 @@
+{
+  "schema": "harvest-rosbag-check/1",
+  "checked_unix": 1798782764.1,
+  "island": "isaac",
+  "what": "Isaac Sim's camera images, CameraInfo and the transforms of their frames",
+  "recorded_beside": "harvest4bc-ros2-bridge-isaac-1",
+  "image": "harvest4bc:ros2",
+  "live": {
+    "ros_domain_id": 67,
+    "rmw_implementation": "rmw_fastrtps_cpp",
+    "fastdds_builtin_transports": "UDPv4",
+    "fastdds_default_profiles_file": "/harvest/docker/fastdds/loopback.xml",
+    "harvest_dds_scope": "loopback"
+  },
+  "record_seconds": 15.0,
+  "bag_bytes": 387479345,
+  "replay": {
+    "network": "none",
+    "ros_domain_id": 168,
+    "took_s": 26.6,
+    "why": "a replayed message is indistinguishable from a fresh one; without a network and in another domain it reaches no farm, bridge or broker"
+  },
+  "topics": {
+    "/harvest/tractors/tractor_1/camera/front/camera_info": {
+      "type": "sensor_msgs/msg/CameraInfo",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.804,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_1/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 320.0,
+        "fy": 320.0,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_1/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 320.0,
+        "fy": 320.0,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      }
+    },
+    "/harvest/tractors/tractor_1/camera/front/image_raw": {
+      "type": "sensor_msgs/msg/Image",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.793,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_1/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_1/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      }
+    },
+    "/harvest/tractors/tractor_1/camera/rear/camera_info": {
+      "type": "sensor_msgs/msg/CameraInfo",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.804,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_1/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 268.5119,
+        "fy": 268.5119,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_1/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 268.5119,
+        "fy": 268.5119,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      }
+    },
+    "/harvest/tractors/tractor_1/camera/rear/image_raw": {
+      "type": "sensor_msgs/msg/Image",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.793,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_1/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_1/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      }
+    },
+    "/harvest/tractors/tractor_2/camera/front/camera_info": {
+      "type": "sensor_msgs/msg/CameraInfo",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.804,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_2/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 320.0,
+        "fy": 320.0,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_2/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 320.0,
+        "fy": 320.0,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      }
+    },
+    "/harvest/tractors/tractor_2/camera/front/image_raw": {
+      "type": "sensor_msgs/msg/Image",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.793,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_2/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_2/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      }
+    },
+    "/harvest/tractors/tractor_2/camera/rear/camera_info": {
+      "type": "sensor_msgs/msg/CameraInfo",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.804,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_2/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 268.5119,
+        "fy": 268.5119,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_2/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 268.5119,
+        "fy": 268.5119,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      }
+    },
+    "/harvest/tractors/tractor_2/camera/rear/image_raw": {
+      "type": "sensor_msgs/msg/Image",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.793,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_2/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_2/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      }
+    },
+    "/harvest/tractors/tractor_3/camera/front/camera_info": {
+      "type": "sensor_msgs/msg/CameraInfo",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.804,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_3/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 320.0,
+        "fy": 320.0,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_3/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 320.0,
+        "fy": 320.0,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      }
+    },
+    "/harvest/tractors/tractor_3/camera/front/image_raw": {
+      "type": "sensor_msgs/msg/Image",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.794,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_3/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_3/camera_front_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      }
+    },
+    "/harvest/tractors/tractor_3/camera/rear/camera_info": {
+      "type": "sensor_msgs/msg/CameraInfo",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.804,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_3/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 268.5119,
+        "fy": 268.5119,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_3/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "fx": 268.5119,
+        "fy": 268.5119,
+        "cx": 320.0,
+        "cy": 240.0,
+        "distortion_model": "plumb_bob"
+      }
+    },
+    "/harvest/tractors/tractor_3/camera/rear/image_raw": {
+      "type": "sensor_msgs/msg/Image",
+      "recorded": 70,
+      "replayed": 70,
+      "identical": true,
+      "recorded_over_s": 13.794,
+      "first": {
+        "stamp_unix": 1798782722.9866161,
+        "frame_id": "tractor_3/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frame_id": "tractor_3/camera_rear_optical_frame",
+        "width": 640,
+        "height": 480,
+        "encoding": "rgb8",
+        "bytes": 921600
+      }
+    },
+    "/tf": {
+      "type": "tf2_msgs/msg/TFMessage",
+      "recorded": 73,
+      "replayed": 73,
+      "identical": true,
+      "recorded_over_s": 14.169,
+      "first": {
+        "stamp_unix": 1798782722.6737385,
+        "frames": [
+          "tractor_1/odom -> tractor_1/base_link",
+          "tractor_2/odom -> tractor_2/base_link",
+          "tractor_3/odom -> tractor_3/base_link"
+        ]
+      },
+      "last": {
+        "stamp_unix": 1798782736.7946987,
+        "frames": [
+          "tractor_1/odom -> tractor_1/base_link",
+          "tractor_2/odom -> tractor_2/base_link",
+          "tractor_3/odom -> tractor_3/base_link"
+        ]
+      }
+    },
+    "/tf_static": {
+      "type": "tf2_msgs/msg/TFMessage",
+      "recorded": 1,
+      "replayed": 1,
+      "identical": true,
+      "recorded_over_s": 0.0,
+      "first": {
+        "stamp_unix": 1798782310.8041048,
+        "frames": [
+          "map -> tractor_1/odom",
+          "map -> tractor_2/odom",
+          "map -> tractor_3/odom",
+          "tractor_1/base_link -> tractor_1/camera_front_link",
+          "tractor_1/base_link -> tractor_1/camera_rear_link",
+          "tractor_1/camera_front_link -> tractor_1/camera_front_optical_frame",
+          "tractor_1/camera_rear_link -> tractor_1/camera_rear_optical_frame",
+          "tractor_2/base_link -> tractor_2/camera_front_link",
+          "tractor_2/base_link -> tractor_2/camera_rear_link",
+          "tractor_2/camera_front_link -> tractor_2/camera_front_optical_frame",
+          "tractor_2/camera_rear_link -> tractor_2/camera_rear_optical_frame",
+          "tractor_3/base_link -> tractor_3/camera_front_link"
+        ]
+      },
+      "last": {
+        "stamp_unix": 1798782310.8041048,
+        "frames": [
+          "map -> tractor_1/odom",
+          "map -> tractor_2/odom",
+          "map -> tractor_3/odom",
+          "tractor_1/base_link -> tractor_1/camera_front_link",
+          "tractor_1/base_link -> tractor_1/camera_rear_link",
+          "tractor_1/camera_front_link -> tractor_1/camera_front_optical_frame",
+          "tractor_1/camera_rear_link -> tractor_1/camera_rear_optical_frame",
+          "tractor_2/base_link -> tractor_2/camera_front_link",
+          "tractor_2/base_link -> tractor_2/camera_rear_link",
+          "tractor_2/camera_front_link -> tractor_2/camera_front_optical_frame",
+          "tractor_2/camera_rear_link -> tractor_2/camera_rear_optical_frame",
+          "tractor_3/base_link -> tractor_3/camera_front_link"
+        ]
+      }
+    }
+  },
+  "messages_recorded": 914,
+  "messages_replayed": 914,
+  "complete_and_identical": true,
+  "play_status": 0,
+  "cameras": {
+    "/harvest/tractors/tractor_1/camera/front/image_raw": {
+      "pictures": 70,
+      "frame": "tractor_1/camera_front_optical_frame",
+      "frame_chain": [
+        "tractor_1/camera_front_optical_frame",
+        "tractor_1/camera_front_link",
+        "tractor_1/base_link"
+      ],
+      "one_frame_and_size": true,
+      "same_frame_as_camera_info": true,
+      "stamps_increase": true,
+      "optical_rotation_xyzw": [
+        -0.5,
+        0.5,
+        -0.5,
+        0.5
+      ],
+      "optical_rotation_is_rep103": true,
+      "at_the_edges": 0,
+      "checked": 70,
+      "with_camera_info_of_the_same_stamp": 70,
+      "with_transform_of_the_same_stamp": 70,
+      "transform_checked": "tractor_1/odom -> tractor_1/base_link",
+      "rate_hz": 5.0,
+      "synchronised": true,
+      "last_picture": {
+        "mean": 82.7,
+        "darkest": 0,
+        "brightest": 156,
+        "different_values": 152
+      }
+    },
+    "/harvest/tractors/tractor_1/camera/rear/image_raw": {
+      "pictures": 70,
+      "frame": "tractor_1/camera_rear_optical_frame",
+      "frame_chain": [
+        "tractor_1/camera_rear_optical_frame",
+        "tractor_1/camera_rear_link",
+        "tractor_1/base_link"
+      ],
+      "one_frame_and_size": true,
+      "same_frame_as_camera_info": true,
+      "stamps_increase": true,
+      "optical_rotation_xyzw": [
+        -0.5,
+        0.5,
+        -0.5,
+        0.5
+      ],
+      "optical_rotation_is_rep103": true,
+      "at_the_edges": 0,
+      "checked": 70,
+      "with_camera_info_of_the_same_stamp": 70,
+      "with_transform_of_the_same_stamp": 70,
+      "transform_checked": "tractor_1/odom -> tractor_1/base_link",
+      "rate_hz": 5.0,
+      "synchronised": true,
+      "last_picture": {
+        "mean": 56.3,
+        "darkest": 1,
+        "brightest": 204,
+        "different_values": 183
+      }
+    },
+    "/harvest/tractors/tractor_2/camera/front/image_raw": {
+      "pictures": 70,
+      "frame": "tractor_2/camera_front_optical_frame",
+      "frame_chain": [
+        "tractor_2/camera_front_optical_frame",
+        "tractor_2/camera_front_link",
+        "tractor_2/base_link"
+      ],
+      "one_frame_and_size": true,
+      "same_frame_as_camera_info": true,
+      "stamps_increase": true,
+      "optical_rotation_xyzw": [
+        -0.5,
+        0.5,
+        -0.5,
+        0.5
+      ],
+      "optical_rotation_is_rep103": true,
+      "at_the_edges": 0,
+      "checked": 70,
+      "with_camera_info_of_the_same_stamp": 70,
+      "with_transform_of_the_same_stamp": 70,
+      "transform_checked": "tractor_2/odom -> tractor_2/base_link",
+      "rate_hz": 5.0,
+      "synchronised": true,
+      "last_picture": {
+        "mean": 78.2,
+        "darkest": 0,
+        "brightest": 156,
+        "different_values": 148
+      }
+    },
+    "/harvest/tractors/tractor_2/camera/rear/image_raw": {
+      "pictures": 70,
+      "frame": "tractor_2/camera_rear_optical_frame",
+      "frame_chain": [
+        "tractor_2/camera_rear_optical_frame",
+        "tractor_2/camera_rear_link",
+        "tractor_2/base_link"
+      ],
+      "one_frame_and_size": true,
+      "same_frame_as_camera_info": true,
+      "stamps_increase": true,
+      "optical_rotation_xyzw": [
+        -0.5,
+        0.5,
+        -0.5,
+        0.5
+      ],
+      "optical_rotation_is_rep103": true,
+      "at_the_edges": 0,
+      "checked": 70,
+      "with_camera_info_of_the_same_stamp": 70,
+      "with_transform_of_the_same_stamp": 70,
+      "transform_checked": "tractor_2/odom -> tractor_2/base_link",
+      "rate_hz": 5.0,
+      "synchronised": true,
+      "last_picture": {
+        "mean": 57.0,
+        "darkest": 0,
+        "brightest": 204,
+        "different_values": 186
+      }
+    },
+    "/harvest/tractors/tractor_3/camera/front/image_raw": {
+      "pictures": 70,
+      "frame": "tractor_3/camera_front_optical_frame",
+      "frame_chain": [
+        "tractor_3/camera_front_optical_frame",
+        "tractor_3/camera_front_link",
+        "tractor_3/base_link"
+      ],
+      "one_frame_and_size": true,
+      "same_frame_as_camera_info": true,
+      "stamps_increase": true,
+      "optical_rotation_xyzw": [
+        -0.5,
+        0.5,
+        -0.5,
+        0.5
+      ],
+      "optical_rotation_is_rep103": true,
+      "at_the_edges": 0,
+      "checked": 70,
+      "with_camera_info_of_the_same_stamp": 70,
+      "with_transform_of_the_same_stamp": 70,
+      "transform_checked": "tractor_3/odom -> tractor_3/base_link",
+      "rate_hz": 5.0,
+      "synchronised": true,
+      "last_picture": {
+        "mean": 79.8,
+        "darkest": 0,
+        "brightest": 173,
+        "different_values": 154
+      }
+    },
+    "/harvest/tractors/tractor_3/camera/rear/image_raw": {
+      "pictures": 70,
+      "frame": "tractor_3/camera_rear_optical_frame",
+      "frame_chain": [
+        "tractor_3/camera_rear_optical_frame",
+        "tractor_3/camera_rear_link",
+        "tractor_3/base_link"
+      ],
+      "one_frame_and_size": true,
+      "same_frame_as_camera_info": true,
+      "stamps_increase": true,
+      "optical_rotation_xyzw": [
+        -0.5,
+        0.5,
+        -0.5,
+        0.5
+      ],
+      "optical_rotation_is_rep103": true,
+      "at_the_edges": 0,
+      "checked": 70,
+      "with_camera_info_of_the_same_stamp": 70,
+      "with_transform_of_the_same_stamp": 70,
+      "transform_checked": "tractor_3/odom -> tractor_3/base_link",
+      "rate_hz": 5.0,
+      "synchronised": true,
+      "last_picture": {
+        "mean": 61.9,
+        "darkest": 0,
+        "brightest": 215,
+        "different_values": 203
+      }
+    }
+  },
+  "cameras_synchronised": true
+}

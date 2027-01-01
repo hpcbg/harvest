@@ -16,14 +16,16 @@ listed in ``harvest_integrations/dds/manifest.py``, with their entities: the
 scalars here, the numbered ``.../observation`` documents that repeat them with
 source, time and farm day, ``/harvest/farm/run`` and ``/harvest/farm/event``, and
 ``.../sensors``, which DESCRIBES the streams of ``PER_TRACTOR`` and
-``UNSUPPORTED``.  Those streams themselves stay on ROS 2.
+``CAMERA_TOPICS``.  Those streams themselves stay on ROS 2.
 
 Single-writer discipline: every topic has one owner.  The fleet bridge
 (``harvest_fleet_bridge``) owns the fleet, grid, farm, ``soc_pct`` and
 ``observation`` topics, the telemetry node (``harvest_telemetry``) the other
-per-tractor topics and the transforms of its frames.  FLEET_COMMAND belongs to
-decision/operator nodes; a bridge started read-only does not even subscribe to
-it.
+per-tractor topics and the transforms of its frames.  The camera topics
+(``CAMERA_TOPICS``) belong to the simulator that renders them: Isaac Sim's own
+node (``simulators/isaac/ros_cameras.py``), which also sends the transforms of
+the camera frames.  FLEET_COMMAND belongs to decision/operator nodes; a bridge
+started read-only does not even subscribe to it.
 """
 import re
 
@@ -74,14 +76,19 @@ PER_TRACTOR = {
     "path": ("nav_msgs/msg/Path", None, "when the plan was first seen",
              "The planned route in map; empty when there is none"),
     "diagnostics": ("diagnostic_msgs/msg/DiagnosticArray", 1.0, "when it was judged",
-                    "Validity of each source, missed samples, unsupported sensors"),
+                    "Validity of each source, missed samples, state of the cameras"),
 }
 #: suffix -> (the frame a message is given in, the frame it describes).
 FRAMES = {"odom": ("odom", "base_link"), "battery_state": ("base_link", None),
           "path": ("map", None)}
-#: Announced, not published: no engine hands this node camera frames yet, and a
-#: picture of the browser view would not be a sensor reading.
-UNSUPPORTED = {
+#: The onboard cameras.  NOT published by this package: a picture comes from the
+#: engine that renders it.  Isaac Sim sends these from its own ROS 2 node, on
+#: demand (``harvest_integrations/simulators/isaac/ros_cameras.py`` builds the
+#: same names; tests/test_isaac_ros_cameras.py holds the two together).  The CPU
+#: engines render nothing and publish none.  The telemetry node DESCRIBES them
+#: from what the running engine reports, and a picture of the browser view would
+#: not be a sensor reading.
+CAMERA_TOPICS = {
     "camera/front/image_raw": "sensor_msgs/msg/Image",
     "camera/front/camera_info": "sensor_msgs/msg/CameraInfo",
     "camera/rear/image_raw": "sensor_msgs/msg/Image",

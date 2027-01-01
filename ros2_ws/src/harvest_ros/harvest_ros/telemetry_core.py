@@ -267,11 +267,56 @@ def battery_states(snapshot: Any, now: float, only: Optional[Sequence[str]] = No
 # --------------------------------------------------------------------------- #
 #  Diagnostics
 # --------------------------------------------------------------------------- #
+def camera_status(tractor: str, report: Optional[Dict[str, Any]]) -> Tuple[int, str, Dict[str, Any]]:
+    """(level, sentence, values) for one tractor's cameras, from what the
+    running engine says about its camera topics (``sensor_streams``; None when
+    no engine says anything).
+
+    Not publishing is no fault where nothing could be published (an engine
+    without a renderer) or nobody asked (on demand, no subscriber).  A camera
+    that somebody subscribed to and that is not rendered is one.
+    """
+    if not report:
+        return OK, "Not published: no running simulator reports camera topics.", {}
+    if not report.get("available"):
+        return OK, f"Not published: {report.get('detail') or report.get('reason')}", {
+            "reason": report.get("reason")}
+    streams = (report.get("streams") or {}).get(tractor) or {}
+    network = report.get("network") or {}
+    values = {"mode": report.get("mode"), "rate_hz": report.get("rate_hz"),
+              "domain_id": network.get("domain_id"), "scope": network.get("scope"),
+              "published_by": network.get("where"), "stamped_with": report.get("sync")}
+    if not streams:
+        return OK, "Not published: the simulator has no camera on this tractor.", values
+    words, level = [], OK
+    for camera, stream in sorted(streams.items()):
+        state, listeners = stream.get("state"), stream.get("subscribers") or 0
+        values[f"{camera}_subscribers"] = listeners
+        if state == "publishing":
+            rate = stream.get("rate_hz")
+            words.append(f"{camera} publishing" + (f" at {rate:.1f} Hz" if rate else ""))
+        elif state == "starting":
+            words.append(f"{camera} starting")
+        elif state == "refused":
+            level = max(level, WARN)
+            words.append(f"{camera} not rendered: more cameras are subscribed than the "
+                         "simulator renders at a time")
+        elif state == "failed":
+            level = max(level, WARN)
+            words.append(f"{camera} could not be rendered")
+        else:
+            words.append(f"{camera} on demand, nobody subscribes")
+    return level, "; ".join(words) + ".", values
+
+
 def diagnostics(tractor: str, *, reason: Optional[str], state: Optional[Dict[str, Any]],
                 battery: Optional[Dict[str, Any]], missed: int, session: Optional[str],
                 engine: Optional[str], farm_time: Optional[str], now: float,
-                unsupported: Sequence[str] = ()) -> List[Dict[str, Any]]:
-    """The statuses of one tractor's DiagnosticArray."""
+                camera_topics: Sequence[str] = (),
+                cameras: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The statuses of one tractor's DiagnosticArray.  ``camera_topics``: the
+    names the cameras have; ``cameras``: what the running engine says about
+    them (:func:`camera_status`)."""
     def status(name: str, level: int, message: str, **values: Any) -> Dict[str, Any]:
         return {"name": f"harvest/{tractor}/{name}", "level": level, "message": message,
                 "hardware_id": tractor,
@@ -296,9 +341,9 @@ def diagnostics(tractor: str, *, reason: Optional[str], state: Optional[Dict[str
         cell = status("battery", OK, "Reported by the device; voltage and current are not measured.",
                       age_s=round(battery["age_s"], 1))
     out = [pose, cell]
-    if unsupported:
-        out.append(status("cameras", OK, "Not published: no engine supplies sensor frames here yet.",
-                          topics=", ".join(unsupported)))
+    if camera_topics:
+        level, message, values = camera_status(tractor, cameras)
+        out.append(status("cameras", level, message, topics=", ".join(camera_topics), **values))
     return out
 
 
@@ -337,5 +382,6 @@ class Rivals:
 
 
 __all__ = ["BARE", "BATTERY_MAX_AGE_S", "HITCH_JOINT", "REASONS", "Rate", "Rivals", "SCHEMA",
-           "StateFollower", "WHEEL_JOINTS", "battery_states", "diagnostics", "number", "path_points",
+           "StateFollower", "WHEEL_JOINTS", "battery_states", "camera_status", "diagnostics",
+           "number", "path_points",
            "quaternion", "tractor_state", "trailer_state", "without_broker", "wrap"]

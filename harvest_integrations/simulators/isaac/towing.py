@@ -6,7 +6,11 @@ its pose.  It decides, per tractor and per loop iteration:
 
 * ``aligning``  the goal carries a towed implement and the trailer is not
   coupled yet: the tractor, still alone, may turn on the spot to face its
-  route.  Once it faces it, is at rest and has room behind, couple.
+  route.  Once it faces it, is at rest and has room behind, couple.  With no
+  room behind where it stands (on a charger's pad the cabinet and the shed are
+  there) it pulls out along its ordinary route, still alone, and couples where
+  the trailer fits.  Standing on the pad for ever instead was the stuck
+  departure with a trailer task.
 * ``attached``  follow a path a tractor WITH a trailer can drive (the shared
   planner, ``farm/trailer.py``): bounded curvature, swept clearance checked,
   never a turn on the spot.  The steering point is a look-ahead on that path.
@@ -46,6 +50,8 @@ class TowState:
         self.blocked_reason: Optional[str] = None
         self.plan: Optional[Dict[str, Any]] = None
         self.stalled = 0                   # updates spent pushing without moving
+        self.clearing = False              # pulling out, alone, to find room to couple
+        self.cleared_from: Optional[Tuple[float, float]] = None   # where that began
 
 
 def decide(state: TowState, *, implement: Optional[str], target: Optional[Sequence[float]],
@@ -80,6 +86,18 @@ def decide(state: TowState, *, implement: Optional[str], target: Optional[Sequen
             state.blocked_reason = "trailer_no_clearance"
             out.update(action="hold")
             return out
+        behind = trailer_model.footprint_circles(pose, heading_deg, heading_deg)
+        room = trailer_model.clearance(behind, shapes)[0] if shapes else math.inf
+        if state.clearing:
+            if room >= trailer_model.COUPLE_GAP_M:
+                state.clearing = False             # here: come to rest, face the route, couple
+            elif math.hypot(pose[0] - state.cleared_from[0], pose[1] - state.cleared_from[1]) \
+                    >= trailer_model.COUPLE_REACH_M:
+                state.blocked_reason = "trailer_no_room_to_couple"
+                out.update(action="hold")
+                return out
+            else:
+                return out                         # the ordinary route, alone
         first = math.degrees(math.atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]))
         error = (first - heading_deg + 180.0) % 360.0 - 180.0
         if abs(error) > ALIGN_DEG or speed_mps > 0.15:
@@ -89,11 +107,15 @@ def decide(state: TowState, *, implement: Optional[str], target: Optional[Sequen
                                pose[1] + 30.0 * math.sin(math.radians(first))),
                        pivot_only=True)
             return out
-        behind = trailer_model.footprint_circles(pose, heading_deg, heading_deg)
-        if shapes and trailer_model.clearance(behind, shapes)[0] < 0.0:
-            state.blocked_reason = "trailer_no_room_to_couple"
-            out.update(action="hold")
-            return out
+        if room < 0.0:
+            if trailer_model.COUPLE_REACH_M <= 0.0:
+                state.blocked_reason = "trailer_no_room_to_couple"    # pulling out is off
+                out.update(action="hold")
+                return out
+            if state.cleared_from is None:
+                state.cleared_from = (float(pose[0]), float(pose[1]))
+            state.clearing, state.blocked_reason = True, None
+            return out                             # pull out along the ordinary route
         if not _plan_tow(state, pose, heading_deg, goal, arrive_radius_m, plan, shapes):
             out.update(action="hold")
             return out

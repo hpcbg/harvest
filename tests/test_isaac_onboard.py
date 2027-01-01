@@ -259,6 +259,53 @@ class TestTowingDecisions(unittest.TestCase):
             self.assertEqual(state.blocked_reason, reason)
             self.assertIn(reason, trailer.REASONS)
 
+    def test_with_no_room_behind_it_pulls_out_alone_and_couples_where_it_fits(self):
+        """On a charger's pad: the cabinet is behind.  Holding there for ever was
+        the stuck departure with a trailer task."""
+        cabinet = [{"id": "cabinet", "type": "box", "pos": [-3.0, 0.0], "size": [1.0, 4.0]}]
+        state = towing.TowState()
+        out = self.go(state, shapes=cabinet)
+        self.assertEqual((out["action"], out["couple"], out["towing"]), ("drive", False, False))
+        self.assertIsNone(state.blocked_reason)
+        self.assertEqual(state.mode, "aligning", "the word on the wire does not change")
+        # rolling out along the ordinary route: still alone, still no pivot
+        out = self.go(state, shapes=cabinet, pose=[1.0, 0.0], speed_mps=1.5)
+        self.assertEqual((out["action"], out["couple"]), ("drive", False))
+        self.assertFalse(out.get("pivot_only"))
+        # far enough: it comes to rest first ...
+        out = self.go(state, shapes=cabinet, pose=[6.0, 0.0], speed_mps=1.5)
+        self.assertEqual((out["action"], out["couple"]), ("steer", False))
+        self.assertTrue(out["pivot_only"])
+        # ... and then couples, and tows from there
+        out = self.go(state, shapes=cabinet, pose=[6.2, 0.0], speed_mps=0.0)
+        self.assertTrue(out["couple"] and out["towing"])
+        self.assertEqual(state.mode, "attached")
+
+    def test_where_there_is_no_room_at_all_it_holds_and_says_so(self):
+        wall = [{"id": "wall", "type": "box", "pos": [50.0, 0.0], "size": [200.0, 1.0]}]
+        state = towing.TowState()
+        self.assertEqual(self.go(state, shapes=wall)["action"], "drive")
+        within = self.go(state, shapes=wall, pose=[trailer.COUPLE_REACH_M - 1.0, 0.0])
+        self.assertEqual(within["action"], "drive")
+        beyond = self.go(state, shapes=wall, pose=[trailer.COUPLE_REACH_M + 1.0, 0.0])
+        self.assertEqual((beyond["action"], state.blocked_reason),
+                         ("hold", "trailer_no_room_to_couple"))
+        # a new goal is a new try
+        again = self.go(state, shapes=wall, pose=[trailer.COUPLE_REACH_M + 1.0, 0.0],
+                        target=[80.0, 30.0], heading_deg=45.6)
+        self.assertIsNone(state.blocked_reason)
+        self.assertIn(again["action"], ("drive", "steer"))
+
+    def test_with_no_reach_it_holds_where_it_stands_as_before(self):
+        from unittest import mock
+        wall = [{"id": "wall", "type": "box", "pos": [50.0, 0.0], "size": [200.0, 1.0]}]
+        state = towing.TowState()
+        with mock.patch.object(trailer, "COUPLE_REACH_M", 0.0):
+            out = self.go(state, shapes=wall)
+        self.assertEqual((out["action"], out["couple"], state.blocked_reason),
+                         ("hold", False, "trailer_no_room_to_couple"))
+        self.assertFalse(state.clearing)
+
     def test_no_route_is_not_a_drive(self):
         state = towing.TowState()
         out = self.go(state, plan=lambda *a: {"ok": False, "points": []})

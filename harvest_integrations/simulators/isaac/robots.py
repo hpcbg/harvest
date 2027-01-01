@@ -770,6 +770,23 @@ class TractorRobot:
         except Exception as exc:                     # noqa: BLE001
             self.attach_error = f"pose read failed: {type(exc).__name__}: {exc}"
 
+    def body_pose(self) -> Optional[Tuple[Tuple[float, float, float],
+                                          Tuple[float, float, float, float]]]:
+        """Position (m) and orientation (w, x, y, z) of the chassis body in the
+        world, read from PhysX NOW: all six degrees of freedom, where ``pose``
+        and ``heading_deg`` keep the two that HARVEST plans with.  None when
+        the articulation cannot be read."""
+        if self.articulation is None:
+            return None
+        try:
+            positions, orientations = self.articulation.get_world_poses()
+            position = positions.numpy()[0]
+            quat = orientations.numpy()[0]
+            return ((float(position[0]), float(position[1]), float(position[2])),
+                    (float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])))
+        except Exception:                            # noqa: BLE001
+            return None
+
     @property
     def pose(self) -> Tuple[float, float]:
         return self._pose

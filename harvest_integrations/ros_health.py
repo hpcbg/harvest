@@ -1,7 +1,7 @@
 """One honest answer to "is ROS 2 working?", from three independent accounts.
 
-* the CONTROLLER says what was asked for (switched on or off) and whether
-  starting it failed;
+* the CONTROLLER says what was asked for (switched on or off), whether
+  starting it failed, and whether stopping it was CONFIRMED;
 * the NODES say what they published (processes that run and answer);
 * the PROBE, a subscriber in a process of its own, says what ARRIVED over DDS.
 
@@ -16,9 +16,23 @@ the launcher's `full` mode), which can be switched with every engine.  Isaac Sim
 additionally exchanges its goals and poses through a bridge of its own on the
 host's network; that one follows the simulation, and is only mentioned here.
 
+Three things are kept apart, because the history decides by them where a farm
+day's readings come from (analytics/origins.py):
+
+``desired``        what an operator asked for: ``on``, ``off``, or ``unknown``
+                   when nothing here controls the service (no controller, or it
+                   does not answer)
+``disabled_unix``  since when it is CONFIRMED off: switched off, and Docker
+                   stopped the service then.  None in every other case -- also
+                   when it was switched off and the stop failed
+``expected``       it is in use as far as anybody can tell: asked for, or
+                   running without a controller.  False does NOT mean it was
+                   switched off: a publisher that died without a controller
+                   looks the same.
+
 States (``STATES``): ``unavailable`` this launch cannot switch it | ``disabled``
 switched off, which is no fault | ``starting`` | ``failed`` it could not be
-started or does not report | ``unverified`` it runs, and nothing says whether
+started, could not be stopped, or does not report | ``unverified`` it runs, and nothing says whether
 its messages arrive | ``silent`` it publishes and nothing was ever received |
 ``interrupted`` it was received before and is not now | ``waiting`` it works; no
 simulation is running, so there is no motion to send | ``delivering`` everything
@@ -92,6 +106,8 @@ def document(clients: Any, controller: Optional[Dict[str, Any]] = None,
     running = telemetry is not None or (bridge_age is not None and bridge_age < BRIDGE_MAX_AGE_S)
     # Without a controller a bridge that runs was started on purpose.
     expected = bool(switch.get("wanted")) or (running and not switch.get("supported"))
+    desired = "unknown" if not switch.get("supported") else "on" if switch.get("wanted") else "off"
+    stopped = _stopped(switch) if desired == "off" else None
     session = _mapping(motion)
     active = bool(session.get("session")) and not session.get("stale")
 
@@ -101,12 +117,13 @@ def document(clients: Any, controller: Optional[Dict[str, Any]] = None,
     received = round(sum(row["received_hz"] or 0.0 for row in topics), 1)
     return {
         "schema": SCHEMA, "state": state, "expected": expected,
+        "desired": desired, "disabled_unix": stopped,
         "required": bool(switch.get("required")) or (not switch and isaac is not None),
         "wanted": bool(switch.get("wanted")), "supported": bool(switch.get("supported")),
         "message": detail or MESSAGES[state], "next_action": _next_action(state, switch),
         "since_unix": _number(switch.get("since_unix")),
         # Docker confirmed the stop then: older messages are not from now.
-        "stopped_unix": _number(switch.get("since_unix")) if switch.get("phase") == "off" else None,
+        "stopped_unix": stopped,
         "engine": status.get("engine") or session.get("engine"),
         "service": (switch.get("service") if switch.get("supported") else
                     "ros2-bridge" if running else None),
@@ -129,8 +146,49 @@ def document(clients: Any, controller: Optional[Dict[str, Any]] = None,
         "missed_samples": _mapping(_mapping(telemetry).get("source")).get("missed"),
         "duplicate_publishers": [str(t) for t in (probe or {}).get("duplicate_publishers") or ()],
         "topics": topics,
-        "unsupported": [str(t) for t in (telemetry or {}).get("unsupported") or ()],
+        "cameras": _cameras(telemetry),
     }
+
+
+def _cameras(telemetry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The camera topics, as the telemetry node passes on the ENGINE's account
+    of them.  They are not that node's topics, the probe does not subscribe to
+    them (a subscriber would make the simulator render), and so nothing here
+    says that a picture ARRIVED: ``available`` is what the engine says it can
+    do, ``publishing`` how many cameras it says it sends now."""
+    told = _mapping(_mapping(telemetry).get("cameras"))
+    network, check = _mapping(told.get("network")), _mapping(told.get("tf_check"))
+    names = told.get("topics") if isinstance(told.get("topics"), (list, tuple)) else ()
+
+    def count(value: Any) -> Optional[int]:
+        number = _number(value)
+        return int(number) if number is not None and 0 <= number < 1e9 and number == int(number) \
+            else None
+    return {
+        "topics": [str(t) for t in names][:16],
+        "available": told.get("available") if isinstance(told.get("available"), bool) else None,
+        "reason": told.get("reason"), "detail": told.get("detail"),
+        "mode": told.get("mode"), "rate_hz": _number(told.get("rate_hz")),
+        "cameras": count(told.get("cameras")), "publishing": count(told.get("publishing")),
+        "subscribed": count(told.get("subscribed")), "refused": count(told.get("refused")),
+        "failed": count(told.get("failed")), "sync": told.get("sync"),
+        "network": {key: network.get(key) for key in ("domain_id", "scope", "where")},
+        "tf_check": {"frames": count(check.get("frames")), "max_m": _number(check.get("max_m")),
+                     "max_deg": _number(check.get("max_deg")),
+                     "outside": count(check.get("outside")),
+                     "withheld": count(check.get("withheld")),
+                     "tolerance_m": _number(check.get("tolerance_m")),
+                     "tolerance_deg": _number(check.get("tolerance_deg"))},
+    }
+
+
+def _stopped(switch: Dict[str, Any]) -> Optional[float]:
+    """Since when the service is known to be stopped, by Docker's own word."""
+    if "stopped_unix" in switch:
+        return _number(switch.get("stopped_unix"))
+    # A controller from before it said so (it runs on until the launcher is
+    # stopped): its "off" is the best there is.
+    return _number(switch.get("since_unix")) if switch.get("phase") == "off" else None
 
 
 def _documents(bridge: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -178,6 +236,9 @@ def _state(expected, switch, telemetry, probe, running, active, topics, now):
     if not expected:
         if phase == "stopping":
             return "disabled", "Switching off."
+        if phase == "failed":
+            # Asked to stop, and Docker did not confirm it: it may still publish.
+            return "failed", switch.get("message") or "The ROS 2 service could not be stopped."
         if running and since is not None and now - since > BRIDGE_MAX_AGE_S:
             return "disabled", ("Switched off here, but a HARVEST node that was started in "
                                 "another way still reports.")

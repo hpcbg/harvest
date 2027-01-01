@@ -80,8 +80,11 @@ class SimEntity:
     # ---- the implement of the current task (farm/vehicle.py IMPLEMENTS) ------
     implement: Optional[str] = None
     #: "none" (nothing towed), "aligning" (turning to face the route before
-    #: coupling) or "attached".
+    #: coupling), "clearing" (pulling out, alone, to where the trailer fits
+    #: behind it; "aligning" on the wire) or "attached".
     tow_state: str = "none"
+    #: Metres driven alone to find room to couple, for the goal in hand.
+    tow_clear_m: float = 0.0
     trailer: Optional[Any] = None                # farm.trailer.TrailerState
     tow_path: Optional[List[List[float]]] = None  # [[x, y, heading_deg], ...]
     tow_plan: Optional[Dict[str, Any]] = None    # what the path was checked for
@@ -211,6 +214,7 @@ class FieldKinematics:
     # -- towing ---------------------------------------------------------------
     def _uncouple(self, ent: SimEntity) -> None:
         ent.tow_state, ent.trailer, ent.tow_path, ent.tow_plan = "none", None, None, None
+        ent.tow_clear_m = 0.0
         if ent.blocked_reason and ent.blocked_reason.startswith("trailer_"):
             ent.blocked, ent.blocked_reason = False, None
             ent.route, ent.route_goal = None, None            # plan again, untowed
@@ -231,6 +235,8 @@ class FieldKinematics:
         the pair can drive.  Returns False when the tractor has to stay put."""
         shapes = self.tow["shapes"]
         route = self.tow["plan"](list(ent.pose), list(ent.target), 0.0)
+        if ent.route_goal != ent.target:
+            ent.tow_clear_m = 0.0
         ent.route_goal = list(ent.target)
         points = route.get("points") or [list(ent.pose)]
         if ent.tow_state != "attached":
@@ -243,8 +249,19 @@ class FieldKinematics:
             gap, _who = trailer_model.clearance(trailer_model.footprint_circles(
                 ent.pose, ent.heading_deg, ent.heading_deg), shapes)
             if gap < 0.0:
-                ent.tow_state = "aligning"
-                return self._tow_blocked(ent, "trailer_no_room_to_couple", points)
+                # No room behind for the trailer where the tractor stands: on a
+                # charger's pad the cabinet and the shed are there.  Standing
+                # there for ever was the stuck departure with a trailer task
+                # (measured).  Alone, it pulls out along its route until the
+                # trailer fits, and couples there.
+                if len(points) < 2 or ent.tow_clear_m >= trailer_model.COUPLE_REACH_M:
+                    ent.tow_state = "aligning"
+                    return self._tow_blocked(ent, "trailer_no_room_to_couple", points)
+                ent.tow_state, ent.tow_path = "clearing", None
+                ent.route = [list(p[:2]) for p in points]
+                ent.route_index, ent.route_ok, ent.route_reason = 1, True, None
+                ent.blocked, ent.blocked_reason = False, None
+                return False
             ent.trailer = trailer_model.attach(ent.pose, ent.heading_deg)
             ent.tow_state = "attached"
         path, used = trailer_model.plan_with_replans(
@@ -264,6 +281,38 @@ class FieldKinematics:
         ent.blocked, ent.blocked_reason = False, None
         return True
 
+    def _clear_to_couple(self, ent: SimEntity, dt_s: float) -> None:
+        """Alone along the route, as any tractor without a trailer, until the
+        trailer fits behind it; then couple there (:meth:`_couple`)."""
+        budget, moved = self.speed_mps * dt_s, 0.0
+        while budget > 1e-9 and ent.route_index < len(ent.route):
+            wp = ent.route[ent.route_index]
+            dx, dy = wp[0] - ent.pose[0], wp[1] - ent.pose[1]
+            seg = math.hypot(dx, dy)
+            if seg <= 1e-6:
+                ent.route_index += 1
+                continue
+            step = min(budget, seg)
+            ent.pose[0] += dx / seg * step
+            ent.pose[1] += dy / seg * step
+            ent.heading_deg = math.degrees(math.atan2(dy, dx))
+            moved += step
+            budget -= step
+            if step >= seg - 1e-9:
+                ent.route_index += 1
+        ent.travelled_m += moved
+        ent.tow_clear_m += moved
+        ent.speed_mps = moved / dt_s if dt_s > 1e-9 else 0.0
+        ent.moving = moved > 1e-6
+        gap, _who = trailer_model.clearance(trailer_model.footprint_circles(
+            ent.pose, ent.heading_deg, ent.heading_deg), self.tow["shapes"])
+        if gap >= trailer_model.COUPLE_GAP_M:
+            ent.tow_state, ent.route_goal = "aligning", None    # couple here, next step
+        elif (ent.tow_clear_m >= trailer_model.COUPLE_REACH_M
+              or ent.route_index >= len(ent.route)):
+            ent.tow_state = "aligning"
+            self._tow_blocked(ent, "trailer_no_room_to_couple", ent.route)
+
     def _tow_blocked(self, ent: SimEntity, reason: str, points: List[List[float]]) -> bool:
         ent.blocked, ent.blocked_reason = True, reason
         ent.route_ok, ent.route_reason = False, trailer_model.REASONS.get(reason, reason)
@@ -275,6 +324,9 @@ class FieldKinematics:
     def _follow_tow(self, ent: SimEntity, dt_s: float) -> None:
         """Drive the checked tow path: arcs no tighter than the trailer allows,
         the heading turning continuously along them (nothing pivots)."""
+        if ent.tow_state == "clearing" and ent.route_goal == ent.target and ent.route:
+            self._clear_to_couple(ent, dt_s)
+            return
         if ent.route_goal != ent.target or (ent.tow_path is None and not ent.blocked):
             if not self._couple(ent):
                 return
@@ -431,7 +483,7 @@ class FieldKinematics:
         # The route ended outside the work radius (the goal is inside an
         # obstacle, or beyond what the route network reaches): standing there
         # is not arriving.  Say so instead of waiting silently for ever.
-        waiting = ent.tow_state == "aligning"
+        waiting = ent.tow_state in ("aligning", "clearing")
         if dist > ent.work_radius_m and not ent.moving and not waiting:
             ent.stalled_steps += 1
             if ent.stalled_steps >= STALL_STEPS:
@@ -526,7 +578,9 @@ class FieldKinematics:
             return trailer_model.telemetry(None, ent.pose, ent.heading_deg, attachment="detached",
                                            implement=str(ent.implement), timestamp=ent.state_ts,
                                            reason="towing_not_simulated")
-        attachment = ent.tow_state if ent.tow_state in trailer_model.ATTACH_STATES else "detached"
+        # Pulling out to find room is still getting ready to couple.
+        state = "aligning" if ent.tow_state == "clearing" else ent.tow_state
+        attachment = state if state in trailer_model.ATTACH_STATES else "detached"
         return trailer_model.telemetry(
             ent.trailer, ent.pose, ent.heading_deg, attachment=attachment,
             implement=str(ent.implement), timestamp=round(ent.state_ts, 3),

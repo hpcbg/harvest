@@ -1,0 +1,154 @@
+# HARVEST in RViz2: Isaac Sim's onboard cameras and their frames.
+#
+#   python3 scripts/ros_tools.py rviz --island isaac
+#
+# Isaac Sim's own ROS 2 node publishes the front and rear camera of every
+# tractor on this computer's own network, ON DEMAND: a camera is rendered only
+# while a program subscribes to its image topic.  This layout subscribes to the
+# two cameras of tractor_1, so two of the cameras render while it is open.
+#
+# "Front camera over the scene" draws the 10 m ground grid and the frames INTO
+# the picture, from the picture's own optical frame, CameraInfo and stamp: the
+# grid lies on the ground of the picture only if the three belong together.
+#
+# Fixed frame "map": metres, x east, y north.  Times are real time (UTC); leave
+# use_sim_time off.  Odometry, routes and the trailers' frames are on HARVEST's
+# Docker network: harvest.rviz (ros_tools.py rviz).
+Panels:
+  - Class: rviz_common/Displays
+    Help Height: 0
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.55
+    Tree Height: 150
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.5
+      Cell Size: 10
+      Class: rviz_default_plugins/Grid
+      Color: 150; 150; 150
+      Enabled: true
+      Line Style:
+        Line Width: 0.03
+        Value: Lines
+      Name: Ground (10 m)
+      Normal Cell Count: 0
+      Offset:
+        X: 90
+        Y: 90
+        Z: 0
+      Plane: XY
+      Plane Cell Count: 18
+      Reference Frame: map
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Frame Timeout: 5
+      Frames:
+        All Enabled: false
+        map:
+          Value: false
+        tractor_1/odom:
+          Value: false
+        tractor_1/camera_front_link:
+          Value: false
+        tractor_1/camera_rear_link:
+          Value: false
+        tractor_2/odom:
+          Value: false
+        tractor_2/camera_front_link:
+          Value: false
+        tractor_2/camera_rear_link:
+          Value: false
+        tractor_3/odom:
+          Value: false
+        tractor_3/camera_front_link:
+          Value: false
+        tractor_3/camera_rear_link:
+          Value: false
+      Marker Scale: 0.8
+      Name: TF
+      Show Arrows: false
+      Show Axes: true
+      Show Names: true
+      Update Interval: 0
+      Value: true
+    - Class: rviz_default_plugins/Camera
+      Enabled: true
+      Far Plane Distance: 200
+      Image Rendering: background and overlay
+      Name: Front camera over the scene
+      Overlay Alpha: 0.6
+      Topic:
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_1/camera/front/image_raw
+      Value: true
+      Visibility:
+        Ground (10 m): true
+        TF: true
+        Value: true
+      Zoom Factor: 1
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: Rear camera tractor_1
+      Normalize Range: true
+      Topic:
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /harvest/tractors/tractor_1/camera/rear/image_raw
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 38; 42; 46
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: true
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 6.5
+      Enable Stereo Rendering:
+        Value: false
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 1.2
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05
+      Invert Z Axis: false
+      Name: Current View
+      Near Clip Distance: 0.01
+      Pitch: 0.35
+      Target Frame: tractor_1/base_link
+      Value: Orbit (rviz_default_plugins)
+      Yaw: 1.9
+    Saved: ~
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 1000
+  Hide Left Dock: false
+  Hide Right Dock: false
+  Width: 1640
+  X: 0
+  Y: 0

@@ -12,6 +12,16 @@ published, and a value may be from yesterday.  So "uninitialized" is no sample,
 and the age of one is known in two ways only: from the time inside the message,
 or because this program saw it replace another (:class:`Memory`).
 
+Nor is one PART taken for the whole.  The newest message on any topic says
+nothing about the others, a plain value that was stored says nothing about the
+farm day, and a subscription that delivers says nothing about the one beside
+it.  So the history is asked three things of its own (``recorder``): when a
+reading of the FARM DAY was last stored, how far it is behind the broker on
+each topic (:func:`behind`), and which of the two forms it is no longer told of
+and has to read back.  Messages that arrive and are stored, but not all of them
+or not the way they should be, are ``degraded``, which is neither ``recorded``
+nor ``not_recorded``.
+
 Standard library only.
 """
 from __future__ import annotations
@@ -25,10 +35,17 @@ from . import manifest, mapping, observations, values
 SCHEMA = "harvest-dds-health/1"
 LINKS = ("broker", "mapping", "types", "samples", "history")
 STATES = ("off", "broker_unreachable", "dds_not_enabled", "mapping_differs", "no_sample",
-          "no_type_information", "stale", "arriving", "not_recorded", "recorded")
+          "no_type_information", "stale", "arriving", "not_recorded", "degraded", "recorded")
 #: Readings are published every second, a run every ten, a description every thirty.
 FRESH_S = {manifest.OBSERVATION: 6.0, manifest.RUN: 25.0, manifest.SENSORS: 75.0}
 PLAIN_FRESH_S, RECORDED_S = 12.0, 12.0
+#: A form the broker does not notify of is read back instead.  For a moment
+#: that is how every collector starts; for longer than this it is a finding.
+READ_BACK_S = 12.0
+#: The collector's account is a few seconds old, and so many messages of a
+#: topic may be newer than it without anything being wrong.
+_BEHIND_SLACK = 2
+_FORM_WORDS = {"documents": "the documents", "values": "the plain values"}
 #: Something is published every second, and the run every ten seconds: with no
 #: message at all for longer than this, none arrive.
 ALIVE_S = 12.0
@@ -44,6 +61,8 @@ _MESSAGES = {
     "stale": "Messages arrived over DDS before and do not arrive now.",
     "arriving": "Messages arrive in the context broker over DDS.",
     "not_recorded": "Messages arrive in the context broker, but the history does not store them.",
+    "degraded": "Messages arrive over DDS and the history stores them, but not all of them the "
+                "way it should.",
     "recorded": "Messages go from ROS 2 over DDS into the context broker and into the history.",
 }
 _ACTIONS = {
@@ -58,6 +77,8 @@ _ACTIONS = {
                            "types (docs/ros2-integration.md).",
     "stale": "Check that the publisher is running and uses the broker's ROS_DOMAIN_ID.",
     "not_recorded": "Read the collector's log: ./run_harvest_dashboard.sh logs history",
+    "degraded": "Read the logs of the collector and the broker (./run_harvest_dashboard.sh logs "
+                "history, logs orion). Diagnostics, Communication, lists what was lost.",
 }
 
 
@@ -164,6 +185,58 @@ def _fresh(row: Dict[str, Any]) -> bool:
     return row["state"] == values.REAL and row["age_s"] is not None and row["age_s"] <= limit
 
 
+def behind(rows: List[Dict[str, Any]], recorder: Optional[Dict[str, Any]], now_ms: int
+           ) -> List[Dict[str, Any]]:
+    """The topics on which the history lags the broker, each on its own.
+
+    For every topic of numbered documents that holds a current message, the
+    collector's account of the SAME publisher is compared with it: the time of
+    the newest message it has (both are the publisher's ``sent_at``, so no two
+    clocks meet), and how many numbers lie between.  The account is a few
+    seconds old; that age, and the messages it allows for, are no lag.
+
+    A topic of which the collector has nothing yet, or has another publisher's
+    messages, is not judged here: lost messages and second publishers are
+    counted where they happen.
+    """
+    if not isinstance(recorder, dict):
+        return []
+    known = {(t.get("topic"), t.get("stream")): t for t in recorder.get("topics") or ()
+             if isinstance(t, dict)}
+    told = recorder.get("updated_ms")
+    age_s = max(0.0, now_ms - told) / 1000.0 if _is_number(told) else 0.0
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        if row["content"] not in (manifest.OBSERVATION, manifest.RUN) or not _fresh(row):
+            continue
+        have = known.get((row["topic"], row.get("stream")))
+        if have is None or not _is_number(have.get("last_ms")) \
+                or not _is_number(have.get("last_seq")) or not _is_number(row.get("seq")):
+            continue
+        late = (row["published_ms"] - have["last_ms"]) / 1000.0 - age_s
+        numbers = row["seq"] - have["last_seq"]
+        if late > RECORDED_S and numbers > _BEHIND_SLACK + age_s:
+            out.append({"topic": row["topic"], "behind_s": round(late, 1), "seq": row["seq"],
+                        "stored_seq": have["last_seq"]})
+    return out
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _read_back(recorder: Dict[str, Any], now_ms: int) -> List[str]:
+    """The forms the broker has not notified the collector of for a while."""
+    out = []
+    for name in _FORM_WORDS:
+        form = (recorder.get("forms") or {}).get(name)
+        since = form.get("polling_since_ms") if isinstance(form, dict) else None
+        if isinstance(form, dict) and form.get("mode") == "polling" and _is_number(since) \
+                and now_ms - since >= READ_BACK_S * 1000:
+            out.append(name)
+    return out
+
+
 def document(broker: ContextBrokerClient, expected: Dict[str, Any], *,
              wanted: Optional[bool] = None, stopped_ms: Optional[int] = None,
              recorder: Optional[Dict[str, Any]] = None, memory: Optional[Memory] = None,
@@ -220,9 +293,18 @@ def document(broker: ContextBrokerClient, expected: Dict[str, Any], *,
         if oversized:
             say("samples", False, "a message was too large for the broker and is lost: "
                                   + ", ".join(oversized[:3]))
+    lagging: List[Dict[str, Any]] = []
+    concerns: List[str] = []
     if recorder is not None:
-        old, heard = (None if recorder.get(key) is None else max(0, now_ms - recorder[key]) / 1000.0
-                      for key in ("stored_ms", "received_ms"))
+        # The farm day, if one is being made of documents: what was stored of
+        # anything else (plain values, kept as a recording of their own) is
+        # not a reading of it.
+        day = next((run for run in recorder.get("runs") or () if isinstance(run, dict)
+                    and run.get("form") == "documents"), None)
+        kept = recorder.get("stored_ms") if day is None else day.get("stored_ms")
+        old, heard = (None if at is None else max(0, now_ms - at) / 1000.0
+                      for at in (kept, recorder.get("received_ms")))
+        of_the_day = " of the farm day" if day is not None else ""
         idle = heard is not None and heard <= RECORDED_S and not recorder.get("recording")
         if old is not None and old <= RECORDED_S:
             say("history", True, f"last stored {_words(old)} ago")
@@ -230,7 +312,18 @@ def document(broker: ContextBrokerClient, expected: Dict[str, Any], *,
             say("history", None, "messages arrive; no farm day is running, so there is nothing to store")
         else:
             say("history", False if links["samples"]["ok"] else None,
-                "nothing stored yet" if old is None else f"last stored {_words(old)} ago")
+                f"nothing{of_the_day} stored yet" if old is None
+                else f"last reading{of_the_day} stored {_words(old)} ago")
+        lagging = behind(rows, recorder, now_ms)
+        if lagging:
+            worst = max(lagging, key=lambda row: row["behind_s"])
+            concerns.append(
+                f"the history is behind on {len(lagging)} of {len(readings)} topics "
+                f"({', '.join(row['topic'] for row in lagging[:3])}"
+                f"{', ...' if len(lagging) > 3 else ''}), by up to {_words(worst['behind_s'])}")
+        for name in _read_back(recorder, now_ms):
+            concerns.append(f"the broker does not notify the history of {_FORM_WORDS[name]}, "
+                            "which are read back from it instead")
 
     if verdict == "unreachable":
         state = "broker_unreachable"
@@ -242,15 +335,23 @@ def document(broker: ContextBrokerClient, expected: Dict[str, Any], *,
         state = "mapping_differs"
     elif links["samples"]["ok"]:
         state = {True: "recorded", False: "not_recorded"}.get(links["history"]["ok"], "arriving")
+        if concerns and state != "not_recorded":
+            state = "degraded"
+            links["history"]["detail"] += "; " + "; ".join(concerns)
     elif untyped and not real:
         state = "no_type_information"
     else:
         state = "stale" if real or oversized else "no_sample"
+    message = _MESSAGES[state]
+    if state == "degraded":
+        text = "; ".join(concerns)
+        message = f"{message} {text[0].upper()}{text[1:]}."
     return {
-        "schema": SCHEMA, "state": state, "message": _MESSAGES[state],
+        "schema": SCHEMA, "state": state, "message": message,
         "next_action": _ACTIONS.get(state), "links": [links[name] for name in LINKS],
         "newest_ms": newest, "digest": mapping.digest(loaded[1]) if loaded[1] else None,
-        "topics": rows, "recorder": recorder}
+        "topics": rows, "behind": lagging, "concerns": concerns if state == "degraded" else [],
+        "recorder": recorder}
 
 
 def _words(seconds: Optional[float]) -> str:
@@ -262,4 +363,5 @@ def _words(seconds: Optional[float]) -> str:
     return f"{seconds:.0f} s"
 
 
-__all__ = ["FRESH_S", "LINKS", "Memory", "SCHEMA", "STATES", "compare", "document", "loaded_mapping", "rows_of"]
+__all__ = ["FRESH_S", "LINKS", "Memory", "READ_BACK_S", "SCHEMA", "STATES", "behind", "compare",
+           "document", "loaded_mapping", "rows_of"]

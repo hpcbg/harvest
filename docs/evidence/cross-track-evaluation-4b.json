@@ -1,0 +1,1294 @@
+{
+ "schema": "harvest-cross-track-evaluation/1",
+ "measured_utc": "2027-01-01T02:03:30Z",
+ "how": ".venv/bin/python scripts/evaluate_cross_track.py --report <this file>",
+ "farm": {
+  "profile": "default",
+  "bounds": [
+   0.0,
+   0.0,
+   800.0,
+   500.0
+  ],
+  "yard": [
+   32.5,
+   32.5,
+   77.5,
+   57.5
+  ],
+  "rows": 284,
+  "row_length_m": 74721.0,
+  "row_direction": "x",
+  "parked_at": [
+   50.0,
+   50.0
+  ],
+  "tasks_of_the_day": 20
+ },
+ "tracks_from": "profile default_cross_tracks",
+ "tracks_evaluated": [
+  {
+   "id": "track_cross_yard",
+   "rect": [
+    77.5,
+    0.0,
+    87.5,
+    500.0
+   ]
+  },
+  {
+   "id": "track_cross_block",
+   "rect": [
+    432.75,
+    0.0,
+    442.75,
+    500.0
+   ]
+  }
+ ],
+ "variants": [
+  "none",
+  "track_cross_yard",
+  "track_cross_block",
+  "all"
+ ],
+ "original_profile_unchanged": true,
+ "limits": [
+  "One generated day (the configuration's seed) on one farm.",
+  "Ways are those of HARVEST's route planner; the days are played on the Lightweight engine in virtual time, a few ways are driven in MuJoCo, none in Isaac Sim.",
+  "The planner's strip on a 10 m track is 2.8 m: one vehicle. Two tractors meeting on a track is not modelled (no traffic coordination).",
+  "Lanes the planner cannot drive (see 'lanes') stay so with a track: a goal in such a block is approached from the nearest free point.",
+  "The cost is row length only: no yield, no cost of building a track, no survey."
+ ],
+ "layout": {
+  "none": {
+   "rows": 284,
+   "row_length_m": 74721.0,
+   "row_length_given_up_m": 0.0,
+   "row_length_given_up_pct": 0.0,
+   "tracks": []
+  },
+  "track_cross_yard": {
+   "rows": 284,
+   "row_length_m": 74066.5,
+   "row_length_given_up_m": 654.5,
+   "row_length_given_up_pct": 0.88,
+   "tracks": [
+    {
+     "id": "track_cross_yard",
+     "rect": [
+      77.5,
+      0.0,
+      87.5,
+      500.0
+     ],
+     "width_m": 10.0
+    }
+   ]
+  },
+  "track_cross_block": {
+   "rows": 381,
+   "row_length_m": 73654.0,
+   "row_length_given_up_m": 1067.0,
+   "row_length_given_up_pct": 1.43,
+   "tracks": [
+    {
+     "id": "track_cross_block",
+     "rect": [
+      432.75,
+      0.0,
+      442.75,
+      500.0
+     ],
+     "width_m": 10.0
+    }
+   ]
+  },
+  "all": {
+   "rows": 381,
+   "row_length_m": 72999.5,
+   "row_length_given_up_m": 1721.5,
+   "row_length_given_up_pct": 2.3,
+   "tracks": [
+    {
+     "id": "track_cross_yard",
+     "rect": [
+      77.5,
+      0.0,
+      87.5,
+      500.0
+     ],
+     "width_m": 10.0
+    },
+    {
+     "id": "track_cross_block",
+     "rect": [
+      432.75,
+      0.0,
+      442.75,
+      500.0
+     ],
+     "width_m": 10.0
+    }
+   ]
+  }
+ },
+ "lanes": {
+  "none": {
+   "parcel_a": {
+    "rows": 97,
+    "lanes": 96,
+    "lanes_the_planner_drives": 96,
+    "row_length_m": 1600.5
+   },
+   "parcel_b": {
+    "rows": 97,
+    "lanes": 96,
+    "lanes_the_planner_drives": 96,
+    "row_length_m": 68530.5
+   },
+   "parcel_c": {
+    "rows": 86,
+    "lanes": 85,
+    "lanes_the_planner_drives": 0,
+    "row_length_m": 4386.0
+   },
+   "parcel_d": {
+    "rows": 4,
+    "lanes": 3,
+    "lanes_the_planner_drives": 3,
+    "row_length_m": 204.0
+   }
+  },
+  "track_cross_yard": {
+   "parcel_a": {
+    "rows": 97,
+    "lanes": 96,
+    "lanes_the_planner_drives": 96,
+    "row_length_m": 1600.5
+   },
+   "parcel_b": {
+    "rows": 97,
+    "lanes": 96,
+    "lanes_the_planner_drives": 96,
+    "row_length_m": 68191.0
+   },
+   "parcel_c": {
+    "rows": 86,
+    "lanes": 85,
+    "lanes_the_planner_drives": 0,
+    "row_length_m": 4085.0
+   },
+   "parcel_d": {
+    "rows": 4,
+    "lanes": 3,
+    "lanes_the_planner_drives": 3,
+    "row_length_m": 190.0
+   }
+  },
+  "track_cross_block": {
+   "parcel_a": {
+    "rows": 97,
+    "lanes": 96,
+    "lanes_the_planner_drives": 96,
+    "row_length_m": 1600.5
+   },
+   "parcel_b": {
+    "rows": 194,
+    "lanes": 192,
+    "lanes_the_planner_drives": 192,
+    "row_length_m": 67463.5
+   },
+   "parcel_c": {
+    "rows": 86,
+    "lanes": 85,
+    "lanes_the_planner_drives": 0,
+    "row_length_m": 4386.0
+   },
+   "parcel_d": {
+    "rows": 4,
+    "lanes": 3,
+    "lanes_the_planner_drives": 3,
+    "row_length_m": 204.0
+   }
+  },
+  "all": {
+   "parcel_a": {
+    "rows": 97,
+    "lanes": 96,
+    "lanes_the_planner_drives": 96,
+    "row_length_m": 1600.5
+   },
+   "parcel_b": {
+    "rows": 194,
+    "lanes": 192,
+    "lanes_the_planner_drives": 192,
+    "row_length_m": 67124.0
+   },
+   "parcel_c": {
+    "rows": 86,
+    "lanes": 85,
+    "lanes_the_planner_drives": 0,
+    "row_length_m": 4085.0
+   },
+   "parcel_d": {
+    "rows": 4,
+    "lanes": 3,
+    "lanes_the_planner_drives": 3,
+    "row_length_m": 190.0
+   }
+  }
+ },
+ "tracks": [
+  {
+   "id": "track_cross_yard",
+   "rect": [
+    77.5,
+    0.0,
+    87.5,
+    500.0
+   ],
+   "free_end_to_end": true,
+   "trailer_one_way": {
+    "ok": true,
+    "reason": null,
+    "min_clearance_m": 3.25
+   },
+   "trailer_back": {
+    "ok": true,
+    "reason": null,
+    "min_clearance_m": 3.25
+   },
+   "turns_with_trailer": [
+    {
+     "from_side": "east",
+     "turn": "ten_rows_north",
+     "start": [
+      127.5,
+      172.0
+     ],
+     "goal": [
+      127.5,
+      222.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 137.5,
+     "max_hitch_angle_deg": 42.1,
+     "min_clearance_m": 0.1
+    },
+    {
+     "from_side": "east",
+     "turn": "ten_rows_south",
+     "start": [
+      127.5,
+      332.0
+     ],
+     "goal": [
+      127.5,
+      282.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 137.5,
+     "max_hitch_angle_deg": 42.1,
+     "min_clearance_m": 0.1
+    }
+   ],
+   "sides_without_lanes_to_drive": [
+    "west"
+   ]
+  },
+  {
+   "id": "track_cross_block",
+   "rect": [
+    432.75,
+    0.0,
+    442.75,
+    500.0
+   ],
+   "free_end_to_end": true,
+   "trailer_one_way": {
+    "ok": true,
+    "reason": null,
+    "min_clearance_m": 3.25
+   },
+   "trailer_back": {
+    "ok": true,
+    "reason": null,
+    "min_clearance_m": 3.25
+   },
+   "turns_with_trailer": [
+    {
+     "from_side": "east",
+     "turn": "ten_rows_north",
+     "start": [
+      482.8,
+      172.0
+     ],
+     "goal": [
+      482.8,
+      222.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 138.0,
+     "max_hitch_angle_deg": 42.1,
+     "min_clearance_m": 0.1
+    },
+    {
+     "from_side": "east",
+     "turn": "ten_rows_south",
+     "start": [
+      482.8,
+      332.0
+     ],
+     "goal": [
+      482.8,
+      282.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 138.0,
+     "max_hitch_angle_deg": 42.1,
+     "min_clearance_m": 0.1
+    },
+    {
+     "from_side": "east",
+     "turn": "across",
+     "start": [
+      482.8,
+      172.0
+     ],
+     "goal": [
+      392.8,
+      197.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 112.2,
+     "max_hitch_angle_deg": 41.8,
+     "min_clearance_m": 0.4
+    },
+    {
+     "from_side": "west",
+     "turn": "ten_rows_north",
+     "start": [
+      392.8,
+      172.0
+     ],
+     "goal": [
+      392.8,
+      222.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 137.0,
+     "max_hitch_angle_deg": 42.1,
+     "min_clearance_m": 0.1
+    },
+    {
+     "from_side": "west",
+     "turn": "ten_rows_south",
+     "start": [
+      392.8,
+      332.0
+     ],
+     "goal": [
+      392.8,
+      282.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 137.0,
+     "max_hitch_angle_deg": 42.1,
+     "min_clearance_m": 0.1
+    },
+    {
+     "from_side": "west",
+     "turn": "across",
+     "start": [
+      392.8,
+      172.0
+     ],
+     "goal": [
+      482.8,
+      197.0
+     ],
+     "ok": true,
+     "reason": null,
+     "uses_the_track": true,
+     "length_m": 112.2,
+     "max_hitch_angle_deg": 41.8,
+     "min_clearance_m": 0.4
+    }
+   ],
+   "sides_without_lanes_to_drive": []
+  }
+ ],
+ "ways": {
+  "none": {
+   "depot_to_tasks_km": 23.13,
+   "depot_to_task_longest_m": 1847.8,
+   "depot_to_task_detour": 2.46,
+   "tasks_not_reachable": [],
+   "between_tasks_pairs": 190,
+   "between_tasks_not_connected": 0,
+   "between_tasks_mean_m": 807.6,
+   "between_tasks_longest_m": 1603.8,
+   "between_tasks_detour": 2.98,
+   "depot_to_task_m": {
+    "task_001": 415.8,
+    "task_002": 566.5,
+    "task_003": 1366.8,
+    "task_004": 1004.8,
+    "task_005": 1441.6,
+    "task_006": 1045.8,
+    "task_007": 1069.1,
+    "task_008": 1130.8,
+    "task_009": 1093.8,
+    "task_010": 1220.8,
+    "task_011": 1167.8,
+    "task_012": 1258.8,
+    "task_013": 1301.8,
+    "task_014": 1143.8,
+    "task_015": 411.6,
+    "task_016": 1099.8,
+    "task_017": 1371.8,
+    "task_018": 1563.8,
+    "task_019": 1847.8,
+    "task_020": 1607.8
+   }
+  },
+  "track_cross_yard": {
+   "depot_to_tasks_km": 11.39,
+   "depot_to_task_longest_m": 951.4,
+   "depot_to_task_detour": 1.21,
+   "tasks_not_reachable": [],
+   "between_tasks_pairs": 190,
+   "between_tasks_not_connected": 0,
+   "between_tasks_mean_m": 653.1,
+   "between_tasks_longest_m": 1067.2,
+   "between_tasks_detour": 2.41,
+   "depot_to_task_m": {
+    "task_001": 415.5,
+    "task_002": 566.5,
+    "task_003": 376.4,
+    "task_004": 498.0,
+    "task_005": 241.5,
+    "task_006": 937.4,
+    "task_007": 854.1,
+    "task_008": 682.4,
+    "task_009": 709.4,
+    "task_010": 682.4,
+    "task_011": 385.4,
+    "task_012": 604.4,
+    "task_013": 951.4,
+    "task_014": 649.4,
+    "task_015": 411.5,
+    "task_016": 543.4,
+    "task_017": 471.4,
+    "task_018": 339.1,
+    "task_019": 421.1,
+    "task_020": 645.4
+   }
+  },
+  "track_cross_block": {
+   "depot_to_tasks_km": 13.85,
+   "depot_to_task_longest_m": 1129.8,
+   "depot_to_task_detour": 1.47,
+   "tasks_not_reachable": [],
+   "between_tasks_pairs": 190,
+   "between_tasks_not_connected": 0,
+   "between_tasks_mean_m": 423.3,
+   "between_tasks_longest_m": 929.2,
+   "between_tasks_detour": 1.56,
+   "depot_to_task_m": {
+    "task_001": 415.8,
+    "task_002": 566.5,
+    "task_003": 648.8,
+    "task_004": 498.6,
+    "task_005": 723.6,
+    "task_006": 937.8,
+    "task_007": 854.5,
+    "task_008": 682.8,
+    "task_009": 709.8,
+    "task_010": 682.8,
+    "task_011": 449.8,
+    "task_012": 604.8,
+    "task_013": 951.8,
+    "task_014": 649.8,
+    "task_015": 411.6,
+    "task_016": 543.8,
+    "task_017": 653.8,
+    "task_018": 845.8,
+    "task_019": 1129.8,
+    "task_020": 889.8
+   }
+  },
+  "all": {
+   "depot_to_tasks_km": 11.37,
+   "depot_to_task_longest_m": 949.4,
+   "depot_to_task_detour": 1.21,
+   "tasks_not_reachable": [],
+   "between_tasks_pairs": 190,
+   "between_tasks_not_connected": 0,
+   "between_tasks_mean_m": 411.8,
+   "between_tasks_longest_m": 929.2,
+   "between_tasks_detour": 1.52,
+   "depot_to_task_m": {
+    "task_001": 415.5,
+    "task_002": 566.5,
+    "task_003": 376.4,
+    "task_004": 498.0,
+    "task_005": 241.5,
+    "task_006": 935.0,
+    "task_007": 851.7,
+    "task_008": 680.4,
+    "task_009": 707.0,
+    "task_010": 680.4,
+    "task_011": 385.4,
+    "task_012": 602.5,
+    "task_013": 949.4,
+    "task_014": 647.4,
+    "task_015": 411.5,
+    "task_016": 541.0,
+    "task_017": 471.4,
+    "task_018": 339.1,
+    "task_019": 421.1,
+    "task_020": 645.4
+   }
+  }
+ },
+ "trailer": {
+  "none": {
+   "reachable": 19,
+   "of": 20,
+   "blocked": [
+    {
+     "task": "task_004",
+     "reason": "trailer_no_clearance",
+     "where": [
+      793.9,
+      69.9
+     ]
+    }
+   ],
+   "depot_to_tasks_km": 22.15,
+   "longest_m": 1848.8,
+   "tightest_clearance_m": 0.1,
+   "depot_to_task_m": {
+    "task_001": 417.0,
+    "task_002": 569.2,
+    "task_003": 1367.8,
+    "task_005": 1442.5,
+    "task_006": 1046.8,
+    "task_007": 1070.0,
+    "task_008": 1131.8,
+    "task_009": 1094.8,
+    "task_010": 1221.8,
+    "task_011": 1168.8,
+    "task_012": 1259.8,
+    "task_013": 1302.8,
+    "task_014": 1144.8,
+    "task_015": 414.2,
+    "task_016": 1100.8,
+    "task_017": 1372.8,
+    "task_018": 1564.8,
+    "task_019": 1848.8,
+    "task_020": 1608.8
+   }
+  },
+  "track_cross_yard": {
+   "reachable": 20,
+   "of": 20,
+   "blocked": [],
+   "depot_to_tasks_km": 11.4,
+   "longest_m": 952.0,
+   "tightest_clearance_m": 0.11,
+   "depot_to_task_m": {
+    "task_001": 417.0,
+    "task_002": 569.2,
+    "task_003": 377.0,
+    "task_004": 498.5,
+    "task_005": 242.0,
+    "task_006": 938.0,
+    "task_007": 854.7,
+    "task_008": 683.0,
+    "task_009": 710.0,
+    "task_010": 683.0,
+    "task_011": 386.0,
+    "task_012": 605.0,
+    "task_013": 952.0,
+    "task_014": 650.0,
+    "task_015": 414.2,
+    "task_016": 544.0,
+    "task_017": 472.0,
+    "task_018": 339.7,
+    "task_019": 421.8,
+    "task_020": 646.0
+   }
+  },
+  "track_cross_block": {
+   "reachable": 20,
+   "of": 20,
+   "blocked": [],
+   "depot_to_tasks_km": 13.87,
+   "longest_m": 1130.8,
+   "tightest_clearance_m": 0.1,
+   "depot_to_task_m": {
+    "task_001": 417.0,
+    "task_002": 569.2,
+    "task_003": 649.8,
+    "task_004": 498.9,
+    "task_005": 724.5,
+    "task_006": 938.8,
+    "task_007": 855.5,
+    "task_008": 683.7,
+    "task_009": 710.7,
+    "task_010": 683.7,
+    "task_011": 450.8,
+    "task_012": 605.7,
+    "task_013": 952.8,
+    "task_014": 650.7,
+    "task_015": 414.2,
+    "task_016": 544.7,
+    "task_017": 654.8,
+    "task_018": 846.8,
+    "task_019": 1130.8,
+    "task_020": 890.8
+   }
+  },
+  "all": {
+   "reachable": 20,
+   "of": 20,
+   "blocked": [],
+   "depot_to_tasks_km": 11.38,
+   "longest_m": 949.7,
+   "tightest_clearance_m": 0.11,
+   "depot_to_task_m": {
+    "task_001": 417.0,
+    "task_002": 569.2,
+    "task_003": 377.0,
+    "task_004": 498.5,
+    "task_005": 242.0,
+    "task_006": 935.2,
+    "task_007": 852.0,
+    "task_008": 680.5,
+    "task_009": 707.2,
+    "task_010": 680.5,
+    "task_011": 386.0,
+    "task_012": 602.5,
+    "task_013": 949.7,
+    "task_014": 647.5,
+    "task_015": 414.2,
+    "task_016": 541.2,
+    "task_017": 472.0,
+    "task_018": 339.7,
+    "task_019": 421.8,
+    "task_020": 646.0
+   }
+  }
+ },
+ "days": {
+  "none": {
+   "policy_off": {
+    "charging_policy": "off (as shipped)",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 9,
+    "missed": [
+     "task_002",
+     "task_007",
+     "task_009",
+     "task_010"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_004 (assigned)",
+     "task_005 (assigned)",
+     "task_011 (deferred)",
+     "task_013 (deferred)",
+     "task_014 (deferred)",
+     "task_017 (assigned)"
+    ],
+    "fleet_km": 9.56,
+    "km_per_completed_task": 1.06,
+    "driving_kwh": 4.78,
+    "pto_kwh": 20.04,
+    "standby_kwh": 1.48,
+    "battery_at_end_pct": {
+     "tractor_1": 47.8,
+     "tractor_2": 33.9,
+     "tractor_3": 24.6
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 47.8,
+     "tractor_2": 33.9,
+     "tractor_3": 24.6
+    },
+    "ran_empty": [],
+    "charges_asked_for": 0,
+    "wall_s": 3.4
+   },
+   "policy_on": {
+    "charging_policy": "on",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 7,
+    "missed": [
+     "task_002",
+     "task_007",
+     "task_009",
+     "task_018"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_004 (deferred)",
+     "task_005 (deferred)",
+     "task_010 (assigned)",
+     "task_011 (deferred)",
+     "task_013 (deferred)",
+     "task_014 (deferred)",
+     "task_017 (assigned)",
+     "task_020 (assigned)"
+    ],
+    "fleet_km": 8.89,
+    "km_per_completed_task": 1.27,
+    "driving_kwh": 4.45,
+    "pto_kwh": 20.32,
+    "standby_kwh": 2.09,
+    "battery_at_end_pct": {
+     "tractor_1": 58.8,
+     "tractor_2": 50.0,
+     "tractor_3": 48.6
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 58.8,
+     "tractor_2": 50.0,
+     "tractor_3": 10.7
+    },
+    "ran_empty": [],
+    "charges_asked_for": 2,
+    "wall_s": 30.0
+   }
+  },
+  "track_cross_yard": {
+   "policy_off": {
+    "charging_policy": "off (as shipped)",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 11,
+    "missed": [
+     "task_007",
+     "task_009",
+     "task_010"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_004 (assigned)",
+     "task_014 (deferred)",
+     "task_017 (deferred)",
+     "task_019 (deferred)",
+     "task_020 (assigned)"
+    ],
+    "fleet_km": 8.82,
+    "km_per_completed_task": 0.8,
+    "driving_kwh": 4.41,
+    "pto_kwh": 24.05,
+    "standby_kwh": 1.95,
+    "battery_at_end_pct": {
+     "tractor_1": 75.2,
+     "tractor_2": 11.9,
+     "tractor_3": 10.0
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 75.2,
+     "tractor_2": 11.9,
+     "tractor_3": 10.0
+    },
+    "ran_empty": [],
+    "charges_asked_for": 0,
+    "wall_s": 32.6
+   },
+   "policy_on": {
+    "charging_policy": "on",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 7,
+    "missed": [
+     "task_007",
+     "task_009",
+     "task_010",
+     "task_018"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_004 (deferred)",
+     "task_005 (deferred)",
+     "task_011 (deferred)",
+     "task_013 (deferred)",
+     "task_014 (deferred)",
+     "task_017 (active)",
+     "task_019 (assigned)",
+     "task_020 (active)"
+    ],
+    "fleet_km": 8.8,
+    "km_per_completed_task": 1.26,
+    "driving_kwh": 4.4,
+    "pto_kwh": 23.75,
+    "standby_kwh": 2.1,
+    "battery_at_end_pct": {
+     "tractor_1": 56.4,
+     "tractor_2": 45.3,
+     "tractor_3": 48.3
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 56.4,
+     "tractor_2": 45.3,
+     "tractor_3": 10.7
+    },
+    "ran_empty": [],
+    "charges_asked_for": 2,
+    "wall_s": 25.9
+   }
+  },
+  "track_cross_block": {
+   "policy_off": {
+    "charging_policy": "off (as shipped)",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 14,
+    "missed": [
+     "task_007",
+     "task_009",
+     "task_010"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_014 (deferred)",
+     "task_017 (active)"
+    ],
+    "fleet_km": 7.05,
+    "km_per_completed_task": 0.5,
+    "driving_kwh": 3.53,
+    "pto_kwh": 50.52,
+    "standby_kwh": 3.24,
+    "battery_at_end_pct": {
+     "tractor_1": 17.1,
+     "tractor_2": 6.8,
+     "tractor_3": 13.3
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 17.1,
+     "tractor_2": 6.8,
+     "tractor_3": 13.3
+    },
+    "ran_empty": [],
+    "charges_asked_for": 0,
+    "wall_s": 2.7
+   },
+   "policy_on": {
+    "charging_policy": "on",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 11,
+    "missed": [
+     "task_002",
+     "task_007",
+     "task_009",
+     "task_018"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_004 (deferred)",
+     "task_010 (assigned)",
+     "task_013 (assigned)",
+     "task_014 (deferred)"
+    ],
+    "fleet_km": 7.95,
+    "km_per_completed_task": 0.72,
+    "driving_kwh": 3.98,
+    "pto_kwh": 46.09,
+    "standby_kwh": 2.33,
+    "battery_at_end_pct": {
+     "tractor_1": 47.3,
+     "tractor_2": 23.5,
+     "tractor_3": 29.7
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 47.3,
+     "tractor_2": 23.5,
+     "tractor_3": 10.7
+    },
+    "ran_empty": [],
+    "charges_asked_for": 2,
+    "wall_s": 2.9
+   }
+  },
+  "all": {
+   "policy_off": {
+    "charging_policy": "off (as shipped)",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 15,
+    "missed": [
+     "task_007",
+     "task_009",
+     "task_010"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_014 (deferred)"
+    ],
+    "fleet_km": 6.46,
+    "km_per_completed_task": 0.43,
+    "driving_kwh": 3.23,
+    "pto_kwh": 52.82,
+    "standby_kwh": 3.89,
+    "battery_at_end_pct": {
+     "tractor_1": 11.7,
+     "tractor_2": 10.4,
+     "tractor_3": 9.2
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 11.7,
+     "tractor_2": 10.4,
+     "tractor_3": 9.2
+    },
+    "ran_empty": [],
+    "charges_asked_for": 0,
+    "wall_s": 2.6
+   },
+   "policy_on": {
+    "charging_policy": "on",
+    "from": "08:04",
+    "until": "23:50",
+    "tasks": 20,
+    "completed": 11,
+    "missed": [
+     "task_002",
+     "task_007",
+     "task_009",
+     "task_010"
+    ],
+    "not_finished": [
+     "task_003 (deferred)",
+     "task_004 (active)",
+     "task_005 (active)",
+     "task_011 (deferred)",
+     "task_014 (deferred)"
+    ],
+    "fleet_km": 7.68,
+    "km_per_completed_task": 0.7,
+    "driving_kwh": 3.84,
+    "pto_kwh": 50.37,
+    "standby_kwh": 2.49,
+    "battery_at_end_pct": {
+     "tractor_1": 47.3,
+     "tractor_2": 19.1,
+     "tractor_3": 24.6
+    },
+    "lowest_battery_pct": {
+     "tractor_1": 47.3,
+     "tractor_2": 19.1,
+     "tractor_3": 10.7
+    },
+    "ran_empty": [],
+    "charges_asked_for": 2,
+    "wall_s": 3.0
+   }
+  }
+ },
+ "mujoco": {
+  "trips": [
+   {
+    "name": "most_shortened",
+    "task": "task_019",
+    "tractor": "tractor_1",
+    "target": [
+     85.41,
+     449.71
+    ],
+    "implement": null,
+    "seconds": 1920
+   },
+   {
+    "name": "longest_left",
+    "task": "task_013",
+    "tractor": "tractor_1",
+    "target": [
+     621.22,
+     441.19
+    ],
+    "implement": null,
+    "seconds": 1423
+   },
+   {
+    "name": "with_trailer",
+    "task": "task_004",
+    "tractor": "tractor_1",
+    "target": [
+     543.2,
+     68.33
+    ],
+    "implement": "trailer",
+    "seconds": 1153
+   }
+  ],
+  "none": {
+   "profile": "default",
+   "tracks": [],
+   "rows": 284,
+   "trips": {
+    "most_shortened": {
+     "tractor": "tractor_1",
+     "from": [
+      50.0,
+      50.0
+     ],
+     "target": [
+      85.41,
+      449.71
+     ],
+     "implement": null,
+     "crow_flies_m": 401.3,
+     "planned_m": 1847.8,
+     "arrived": true,
+     "sim_s": 688.2,
+     "driven_m": 1844.7,
+     "mean_speed_mps": 2.68,
+     "peak_speed_mps": 3.11,
+     "short_of_goal_m": 4.8,
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "contact_samples": 0,
+     "contact_with": [],
+     "trailer": null,
+     "wall_s": 5.7
+    },
+    "longest_left": {
+     "tractor": "tractor_1",
+     "from": [
+      50.0,
+      50.0
+     ],
+     "target": [
+      621.22,
+      441.19
+     ],
+     "implement": null,
+     "crow_flies_m": 692.3,
+     "planned_m": 1301.8,
+     "arrived": true,
+     "sim_s": 491.0,
+     "driven_m": 1298.0,
+     "mean_speed_mps": 2.64,
+     "peak_speed_mps": 3.16,
+     "short_of_goal_m": 4.8,
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "contact_samples": 0,
+     "contact_with": [],
+     "trailer": null,
+     "wall_s": 4.0
+    },
+    "with_trailer": {
+     "tractor": "tractor_1",
+     "from": [
+      50.0,
+      50.0
+     ],
+     "target": [
+      543.2,
+      68.33
+     ],
+     "implement": "trailer",
+     "crow_flies_m": 493.5,
+     "planned_m": 1004.8,
+     "arrived": false,
+     "sim_s": 1153.0,
+     "driven_m": 0.5,
+     "mean_speed_mps": 0.0,
+     "peak_speed_mps": 0.17,
+     "short_of_goal_m": 493.5,
+     "blocked_samples": 11462,
+     "blocked_reasons": [
+      "trailer_no_clearance"
+     ],
+     "contact_samples": 0,
+     "contact_with": [],
+     "trailer": "attached",
+     "wall_s": 18.1
+    }
+   }
+  },
+  "all": {
+   "profile": "default_cross_tracks",
+   "tracks": [
+    "track_cross_yard",
+    "track_cross_block"
+   ],
+   "rows": 381,
+   "trips": {
+    "most_shortened": {
+     "tractor": "tractor_1",
+     "from": [
+      50.0,
+      50.0
+     ],
+     "target": [
+      85.41,
+      449.71
+     ],
+     "implement": null,
+     "crow_flies_m": 401.3,
+     "planned_m": 421.1,
+     "arrived": true,
+     "sim_s": 164.4,
+     "driven_m": 417.1,
+     "mean_speed_mps": 2.54,
+     "peak_speed_mps": 2.87,
+     "short_of_goal_m": 4.7,
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "contact_samples": 0,
+     "contact_with": [],
+     "trailer": null,
+     "wall_s": 1.4
+    },
+    "longest_left": {
+     "tractor": "tractor_1",
+     "from": [
+      50.0,
+      50.0
+     ],
+     "target": [
+      621.22,
+      441.19
+     ],
+     "implement": null,
+     "crow_flies_m": 692.3,
+     "planned_m": 949.4,
+     "arrived": true,
+     "sim_s": 383.0,
+     "driven_m": 945.7,
+     "mean_speed_mps": 2.47,
+     "peak_speed_mps": 2.87,
+     "short_of_goal_m": 4.7,
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "contact_samples": 0,
+     "contact_with": [],
+     "trailer": null,
+     "wall_s": 3.2
+    },
+    "with_trailer": {
+     "tractor": "tractor_1",
+     "from": [
+      50.0,
+      50.0
+     ],
+     "target": [
+      543.2,
+      68.33
+     ],
+     "implement": "trailer",
+     "crow_flies_m": 493.5,
+     "planned_m": 498.0,
+     "arrived": true,
+     "sim_s": 243.6,
+     "driven_m": 493.1,
+     "mean_speed_mps": 2.02,
+     "peak_speed_mps": 2.21,
+     "short_of_goal_m": 4.7,
+     "blocked_samples": 0,
+     "blocked_reasons": [],
+     "contact_samples": 0,
+     "contact_with": [],
+     "trailer": "attached",
+     "wall_s": 16.2
+    }
+   }
+  }
+ },
+ "widths": {
+  "at_x_m": 437.75,
+  "offsets_m": [
+   0.0,
+   0.1,
+   0.2,
+   0.3,
+   0.4,
+   0.5,
+   0.6,
+   0.7,
+   0.8,
+   0.9
+  ],
+  "cell_m": 1.0,
+  "widths": [
+   {
+    "width_m": 6.0,
+    "row_end_to_row_end_m": 7.0,
+    "strip_left_to_the_planner_m": 0.0,
+    "usable_at_positions": 0,
+    "positions_tried": 10,
+    "not_usable_at_offsets_m": [
+     0.0,
+     0.1,
+     0.2,
+     0.3,
+     0.4,
+     0.5,
+     0.6,
+     0.7,
+     0.8,
+     0.9
+    ]
+   },
+   {
+    "width_m": 8.0,
+    "row_end_to_row_end_m": 9.0,
+    "strip_left_to_the_planner_m": 0.8,
+    "usable_at_positions": 8,
+    "positions_tried": 10,
+    "not_usable_at_offsets_m": [
+     0.2,
+     0.3
+    ]
+   },
+   {
+    "width_m": 10.0,
+    "row_end_to_row_end_m": 11.0,
+    "strip_left_to_the_planner_m": 2.8,
+    "usable_at_positions": 10,
+    "positions_tried": 10,
+    "not_usable_at_offsets_m": []
+   },
+   {
+    "width_m": 12.0,
+    "row_end_to_row_end_m": 13.0,
+    "strip_left_to_the_planner_m": 4.8,
+    "usable_at_positions": 10,
+    "positions_tried": 10,
+    "not_usable_at_offsets_m": []
+   }
+  ],
+  "how": "a route between two lanes ten rows apart, 40 m from the track: usable when it is not longer than 1.5 times the way over the track"
+ }
+}

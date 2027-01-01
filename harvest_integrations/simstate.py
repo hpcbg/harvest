@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import sensor_streams
 
 SCHEMA = "harvest-sim-state/1"
 #: Viewers stop extrapolating and show "state is stale" beyond this.
@@ -27,10 +29,14 @@ STALE_AFTER_S = 3.0
 #: What the engine id of a session expects in a report's ``kind``.
 _KINDS = {"isaac": ("isaac",), "mujoco": ("mujoco",), "lightweight": ("lightweight",)}
 
+#: Simulator processes of one session that are remembered as over.
+_RETIRED_KEPT = 8
+
 REFUSALS = {
     "no_session": "no simulation session is running",
     "wrong_engine": "the report is from an engine that is not the current session's",
-    "stale_session": "the report is from an earlier launch",
+    "stale_session": "the report is from an earlier launch, or from a simulator process that "
+                     "another one has replaced",
     "out_of_order": "the report is older than one already accepted",
     "malformed": "expected {'tractors': {...}}",
 }
@@ -46,9 +52,10 @@ def expectation(status: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         return {"engine": "isaac", "launch_id": None, "session": f"external:{status.get('session_id')}"}
     if process in ("starting", "running") and status.get("managed") and status.get("engine"):
         engine = status["engine"]
+        # Isaac Sim reports through its ROS 2 bridge, which hands the launch id
+        # on (harvest-sim/1.3): it is matched like that of the other engines.
         launch = status.get("launch_id")
-        return {"engine": engine, "launch_id": launch if engine != "isaac" else None,
-                "session": f"launch:{launch}"}
+        return {"engine": engine, "launch_id": launch, "session": f"launch:{launch}"}
     return None
 
 
@@ -73,10 +80,17 @@ class SimStateStore:
         self._engine: Optional[str] = None
         self._seq = 0                    # ours: rises with every accepted report
         self._reported_seq = -1          # the engine's own counter, when it sends one
+        #: The simulator PROCESS whose reports are taken (its ``session_id``),
+        #: and the ones that spoke before it in this session.
+        self._reporter: Optional[str] = None
+        self._retired: List[str] = []
         self._received = 0.0
         self._sim_ts: Optional[float] = None
         self._tractors: Dict[str, Any] = {}
         self._routes: Dict[str, Any] = {}
+        #: What the engine of this session says about its camera topics on
+        #: ROS 2 (``sensor_streams``): states and counts, checked, never a picture.
+        self._cameras: Optional[Dict[str, Any]] = None
         self._refused: Dict[str, int] = {}
         self._last_refusal: Optional[str] = None
 
@@ -96,12 +110,27 @@ class SimStateStore:
             if expected["launch_id"] is not None and payload.get("launch_id") != expected["launch_id"]:
                 return self._refuse("stale_session")
         session = (expected or {}).get("session") or f"open:{kind}"
+        reporter = payload.get("session_id")
+        reporter = reporter if isinstance(reporter, str) and reporter else None
         with self._lock:
             if session != self._session:
                 self._session, self._engine = session, (expected or {}).get("engine") or kind
                 self._reported_seq, self._tractors, self._routes = -1, {}, {}
+                self._reporter, self._retired = None, []
+                self._cameras = None
+            if reporter is not None and reporter != self._reporter:
+                # Another simulator process.  One that spoke before the present
+                # one is over: what still arrives from it was held up.  A new one
+                # takes over, and counts from its own beginning.
+                if reporter in self._retired:
+                    self._refused["stale_session"] = self._refused.get("stale_session", 0) + 1
+                    self._last_refusal = "stale_session"
+                    return (False, "stale_session")
+                if self._reporter is not None:
+                    self._retired = [*self._retired[-(_RETIRED_KEPT - 1):], self._reporter]
+                self._reporter, self._reported_seq = reporter, -1
             seq = payload.get("seq")
-            if isinstance(seq, int):
+            if isinstance(seq, int) and not isinstance(seq, bool):
                 if seq <= self._reported_seq:
                     self._refused["out_of_order"] = self._refused.get("out_of_order", 0) + 1
                     self._last_refusal = "out_of_order"
@@ -115,6 +144,9 @@ class SimStateStore:
                               if isinstance(v, dict)}
             routes = payload.get("routes")
             self._routes = routes if isinstance(routes, dict) else {}
+            # As said in THIS report: an engine that stops saying it is not
+            # assumed to go on publishing.
+            self._cameras = sensor_streams.of_report(payload)
         return (True, None)
 
     def _refuse(self, reason: str) -> Tuple[bool, str]:
@@ -127,6 +159,8 @@ class SimStateStore:
         with self._lock:
             self._session, self._tractors, self._routes = None, {}, {}
             self._reported_seq = -1
+            self._reporter, self._retired = None, []
+            self._cameras = None
 
     def document(self, expected: Optional[Dict[str, Any]], enforce: bool) -> Dict[str, Any]:
         now = time.time()
@@ -173,6 +207,9 @@ class SimStateStore:
                 "stale": age is None or age > STALE_AFTER_S,
                 "entities": entities,
                 "routes": dict(self._routes) if current else {},
+                # Additive: what the engine says about its camera topics (None
+                # while no engine of this session has said anything).
+                "sensors": {sensor_streams.KEY: self._cameras if current else None},
                 "refused": dict(self._refused),
                 "last_refusal": self._last_refusal,
             }

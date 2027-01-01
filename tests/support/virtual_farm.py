@@ -34,6 +34,7 @@ from harvest_integrations.runtime import build_device_endpoints
 from harvest_integrations.simulators import adapter as adapters
 from harvest_integrations.simulators.battery import MODEL_VERSION
 from harvest_integrations.simulators.farm_state import FarmState
+from harvest_integrations.simulators.opcua_server import charger_by_number
 from harvest_integrations.simulators.isaac import contract
 from harvest_integrations.tasks import LiveTaskService
 from tests.support.history import History
@@ -97,13 +98,29 @@ class VirtualFarm:
     def __init__(self, folder: Any, profile: str = "pilot6_grid", engine: str = "lightweight",
                  mirror_s: float = 2.0, rules: Optional[Dict[str, Any]] = None,
                  config: Optional[Dict[str, Any]] = None, mirror_phase: int = 0,
-                 devices: type = FarmState, consumption: bool = False):
+                 devices: type = FarmState, consumption: bool = False,
+                 charging: Optional[Dict[str, Any]] = None,
+                 adjust: Optional[Callable[[Dict[str, Any]], None]] = None):
         """``consumption``: the batteries pay for driving, work and standby, as in
         the running stack.  Without it the devices are those from before that
-        model, which the recorded case of tractor 3 was made with."""
+        model, which the recorded case of tractor 3 was made with.
+
+        ``charging``: settings of the charging policy (charging.py), which is
+        then switched on.  Without it nothing charges a tractor by itself, as in
+        every experiment that was recorded before there was such a policy.
+
+        ``adjust``: called with the configuration once its profile is applied
+        and before anything is built from it -- other battery levels at the
+        start of the day, fewer tasks."""
         # config.yaml alone: a computer's own config.local.yaml has no say here.
         base = config or yaml.safe_load((REPO / "config.yaml").read_text(encoding="utf-8"))
         self.cfg = profiles.apply(base, profile)
+        integrations = self.cfg.setdefault("integrations", {})
+        integrations["charging_policy"] = {
+            **(integrations.get("charging_policy") or {}),
+            **({"enabled": True, **charging} if charging is not None else {"enabled": False})}
+        if adjust is not None:
+            adjust(self.cfg)
         self.profile, self.engine_id = profile, engine
         self.clock, self._steps = Clock(START_UNIX), 0
         self.mirror_every, self.mirror_phase = max(1, int(mirror_s * HZ)), int(mirror_phase)
@@ -193,6 +210,7 @@ class VirtualFarm:
             if t.request_over:
                 asked["charge_request"], t.request_over = 0.0, False
             t.charge_request = bool(asked.get("charge_request"))
+            t.charge_target = charger_by_number(self.devices, asked.get("charge_target", 0))
             t.v2l_kw = max(0.0, float(asked.get("v2l_kw", 0.0)))
             t.meter.offer(self._told.get(t.id))
         for c in self.devices.chargers:

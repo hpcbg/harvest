@@ -44,6 +44,15 @@ REGISTRY: Dict[str, Dict[str, Any]] = {
         "summary": "config.yaml as this stack was launched (with config.local.yaml "
                    "and any HARVEST_CONFIG_PROFILE).",
     },
+    # The launch configuration with farm tracks drawn across its vine rows.  An
+    # option of its own, so that "default" stays exactly what was launched.
+    "default_cross_tracks": {
+        "label": "Launch configuration · cross-tracks study",
+        "files": ["default_cross_tracks.yaml"],
+        "summary": "Study layout: the launch farm with two 10 m cross-tracks through "
+                   "the vine rows. 2.3 % of the row length is given up on the shipped farm.",
+        "study": True,
+    },
 }
 
 #: What "Start simulation" uses when nobody chose.

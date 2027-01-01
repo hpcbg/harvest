@@ -18,9 +18,17 @@ numbers); this module *classifies*, *compares* and *exports* them:
   scheduler and simulator use) to the operating profile that was *measured*,
   and compares like with like.  A metric the model cannot predict is marked
   unavailable instead of being forced;
+* the **discrepancy** block says where the difference between the model and
+  the measurement comes from, term by term of the model: the terms add up to
+  the difference, so nothing is left to be explained by a remainder;
 * **findings** are fixed rules over those numbers (thresholds below), not
   generated prose.  **Calibration proposals** are suggestions for review:
   nothing here ever writes config.yaml;
+* a **calibration** that the configuration switches on
+  (``tractors.model.calibration``, energy_calibration.py) never replaces the
+  comparison with the nominal model: it gets a block of its own, which says
+  whether this very file is among those the calibration was fitted to.  If it
+  is, the agreement shown is the fit and not a validation;
 * **limitations** of the data and of the current deployment travel with
   every export, so a number is never separated from its caveats.
 
@@ -40,6 +48,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from ..energy_calibration import Calibration
 from .analysis import ANALYSIS_VERSION, DEFAULT_GAP_CAP_S, MissionAnalysis
 from .model import TelemetryMessage
 
@@ -176,6 +185,7 @@ def build_mission_kpis(result: Dict[str, Any], model: Optional[Dict[str, Any]] =
     where the telemetry came from (file, sha256, kind) for traceability.
     """
     model = dict(model or {})
+    calibration = Calibration.from_model(model)
     generated = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     base = {
         "schema": SCHEMA,
@@ -183,12 +193,15 @@ def build_mission_kpis(result: Dict[str, Any], model: Optional[Dict[str, Any]] =
         "analysis_version": result.get("analysis_version", ANALYSIS_VERSION),
         "provenance_classes": PROVENANCE,
         "input": dict(source or {}),
-        "config": {"file": config_file, "tractors_model": model},
+        "config": {"file": config_file, "tractors_model": model,
+                   "calibration": calibration.document()},
     }
     if not result or "error" in result:
         reason = (result or {}).get("error", "no analysis result")
         return {**base, "state": "empty", "error": reason, "groups": [], "kpis": {},
                 "comparison": {"rows": []}, "findings": [], "calibration_proposals": [],
+                "discrepancy": {"state": "unavailable", "reason": reason},
+                "calibrated_model": {"state": "not_applied"},
                 "limitations": _limitations({}, []), "summary": {}}
 
     m = result["mission"]
@@ -452,7 +465,19 @@ def build_mission_kpis(result: Dict[str, Any], model: Optional[Dict[str, Any]] =
           else "no charging-state stream")
 
     comparison = _comparison(k, result, model, model_doc, capacity)
+    discrepancy = _discrepancy(model_doc, ex, model)
+    calibrated = _calibrated(ex, model, calibration, distance_prov != MISSING,
+                             (source or {}).get("sha256"))
     findings = _findings(k, result, model, model_doc, comparison, capacity, (cap_lo, cap_hi))
+    if discrepancy.get("state") == "ok":
+        findings.insert(1, {"id": "gap_explained", "level": "info", "text": discrepancy["summary"],
+                            "evidence": {c["id"]: c["difference_kwh"] for c in discrepancy["causes"]}})
+    if calibrated.get("state") == "compared":
+        findings.insert(2 if discrepancy.get("state") == "ok" else 1, {
+            "id": "calibrated_model", "level": "warning" if calibrated["in_sample"] else "info",
+            "text": calibrated["statement"],
+            "evidence": {"model_kwh": calibrated["model_kwh"], "error_pct": calibrated["error_pct"],
+                         "in_sample": calibrated["in_sample"]}})
     proposals = _proposals(k, result, model, model_doc, (cap_lo, cap_hi))
     limitations = _limitations(result, missions)
     groups = [{"id": gid, "title": title,
@@ -476,6 +501,8 @@ def build_mission_kpis(result: Dict[str, Any], model: Optional[Dict[str, Any]] =
         "groups": groups,
         "kpis": k.items,
         "comparison": comparison,
+        "discrepancy": discrepancy,
+        "calibrated_model": calibrated,
         "findings": findings,
         "calibration_proposals": proposals,
         "calibration_note": CALIBRATION_NOTE,
@@ -557,6 +584,146 @@ def _model_energy(ex: Dict[str, Any], model: Dict[str, Any], have_distance: bool
         out["flags"].append(f"{unclassified} h unclassified (state not yet observed) left out of both sides")
     out["flags"].append("regime distance allocated from the speed integral")
     return out
+
+
+# --------------------------------------------------------------------------- #
+#  Where the difference comes from
+# --------------------------------------------------------------------------- #
+_REGIME_NAMES = ("pto_moving", "pto_stationary", "moving_no_pto", "stationary_no_pto")
+
+
+def _discrepancy(md: Dict[str, Any], ex: Dict[str, Any], model: Dict[str, Any]) -> Dict[str, Any]:
+    """The difference between model and measurement, by the terms of the model.
+
+    Every powered interval is in exactly one regime and the model charges each
+    regime by its own term, so the three differences below ADD UP to the whole
+    difference: there is no remainder and nothing is attributed by judgement.
+    A term that is too low hides part of one that is too high, which is why the
+    largest share can exceed 100 %.
+    """
+    if md.get("model_kwh") is None or not md.get("real_kwh"):
+        return {"state": "unavailable",
+                "reason": md.get("missing") or "no measured energy to compare with"}
+    per, real = md["per_regime"], md["real_per_regime"]
+    gap = md["model_kwh"] - md["real_kwh"]
+    pto_kw, drive, idle = (float(model[n]) for n in ("pto_power_kw", "driving_kwh_per_km",
+                                                    "idle_kwh_per_h"))
+
+    def share(value: float) -> Optional[float]:
+        return None if abs(gap) < 1e-9 else _r(value / gap * 100.0, 1)
+
+    def mean(name: str, energy: Optional[float]) -> Optional[float]:
+        return _r(_div(energy, ex[name].get("hours")), 2)
+
+    rows = [{"regime": name, "hours": ex[name].get("hours"), "model_kwh": _r(per[name]),
+             "real_kwh": _r(real[name]), "difference_kwh": _r(per[name] - real[name]),
+             "share_of_difference_pct": share(per[name] - real[name]),
+             "model_mean_kw": mean(name, per[name]), "real_mean_kw": mean(name, real[name])}
+            for name in _REGIME_NAMES]
+    by = {row["regime"]: row for row in rows}
+
+    def way(value: float) -> str:
+        return "too high" if value > 0 else "too low"
+
+    pto_model = per["pto_moving"] + per["pto_stationary"]
+    pto_real = real["pto_moving"] + real["pto_stationary"]
+    pto_diff, drive_diff, idle_diff = (pto_model - pto_real,
+                                       per["moving_no_pto"] - real["moving_no_pto"],
+                                       per["stationary_no_pto"] - real["stationary_no_pto"])
+    free = ex["moving_no_pto"]
+    km = free.get("allocated_distance_km")
+    km = free.get("speed_integral_km") if km is None else km
+    rate = _div(free.get("energy_kwh"), km)
+    speed = _div(km, free.get("hours"))
+    thin = (free.get("hours") or 0.0) < MIN_REGIME_H or (km or 0.0) < MIN_REGIME_KM
+    still = ex["stationary_no_pto"]
+    causes = [
+        {"id": "pto_term", "difference_kwh": _r(pto_diff), "share_of_difference_pct": share(pto_diff),
+         "what": (f"PTO on: the model charges the configured {pto_kw:g} kW for every hour the PTO "
+                  f"is on and the driving on top, {pto_model:.2f} kWh. Measured, traction included: "
+                  f"{pto_real:.2f} kWh ({by['pto_moving']['real_mean_kw']} kW while moving, "
+                  f"{by['pto_stationary']['real_mean_kw']} kW while standing).")},
+        {"id": "driving_term", "difference_kwh": _r(drive_diff),
+         "share_of_difference_pct": share(drive_diff), "low_confidence": bool(thin),
+         "what": (f"Driving with the PTO off: the model charges {drive:g} kWh per km; measured "
+                  + (f"{rate:.2f} kWh per km over {km:.2f} km in {free.get('hours'):.2f} h"
+                     + (f", at {speed:.1f} km/h" if speed else "") if rate is not None
+                     else "nothing to compare with")
+                  + (" -- little data" if thin and rate is not None else "") + ".")},
+        {"id": "idle_term", "difference_kwh": _r(idle_diff), "share_of_difference_pct": share(idle_diff),
+         "what": (f"Standing with the PTO off: the model charges {idle:g} kWh per hour; measured "
+                  f"{still.get('mean_power_kw')} kW over {still.get('hours')} h.")},
+    ]
+    for cause in causes:
+        cause["text"] = (f"{cause['what']} {abs(cause['difference_kwh']):.2f} kWh "
+                         f"{way(cause['difference_kwh'])}.")
+    pct = _err_pct(md["model_kwh"], md["real_kwh"])
+    largest = max(causes, key=lambda c: abs(c["difference_kwh"]))
+    others = [c for c in causes if c is not largest]
+    rest = sum(c["difference_kwh"] for c in others)
+    names = {"pto_term": "the PTO term", "driving_term": "driving with the PTO off",
+             "idle_term": "standing"}
+    summary = (f"Where the {abs(pct):.1f} % come from: {names[largest['id']]} is "
+               f"{abs(largest['difference_kwh']):.2f} kWh {way(largest['difference_kwh'])}"
+               + (f" ({largest['share_of_difference_pct']:.0f} % of the difference)"
+                  if largest["share_of_difference_pct"] is not None else "")
+               + f"; the other two terms together are {abs(rest):.2f} kWh {way(rest)}"
+               + (" and hide part of it" if rest * largest["difference_kwh"] < 0 else "")
+               + f". {largest['difference_kwh']:+.2f} {others[0]['difference_kwh']:+.2f} "
+                 f"{others[1]['difference_kwh']:+.2f} = {gap:+.2f} kWh. " + largest["what"])
+    return {
+        "state": "ok", "model_kwh": _r(md["model_kwh"]), "real_kwh": _r(md["real_kwh"]),
+        "difference_kwh": _r(gap), "difference_pct": _r(pct, 1), "regimes": rows, "causes": causes,
+        "summary": summary,
+        "method": ("model energy minus measured energy per exclusive operating regime; the "
+                   "regimes partition the powered time, so the parts add up to the whole"),
+        "not_in_it": ("Powered-off time is outside this comparison (both sides cover the powered "
+                      "intervals only); see the row 'SOC change while powered off'."),
+    }
+
+
+def _calibrated(ex: Dict[str, Any], model: Dict[str, Any], calibration: Calibration,
+                have_distance: bool, sha256: Optional[str]) -> Dict[str, Any]:
+    """The model as a configured calibration changes it, on the same profile.
+
+    Kept apart from the comparison with the nominal model.  ``in_sample`` is
+    the point of it: a calibration fitted to this file agrees with this file.
+    """
+    document = calibration.document()
+    if not calibration.changes:
+        return {"state": "not_applied", "calibration": document, "why": calibration.label()}
+    needed = [n for n in ("pto_power_kw", "driving_kwh_per_km", "idle_kwh_per_h")
+              if model.get(n) is None]
+    if needed:
+        return {"state": "unavailable", "calibration": document,
+                "why": "model parameters not configured: " + ", ".join(needed)}
+    effective = {**model,
+                 "pto_power_kw": calibration.pto_kw(float(model["pto_power_kw"])),
+                 "driving_kwh_per_km": calibration.driving(float(model["driving_kwh_per_km"])),
+                 "idle_kwh_per_h": calibration.idle(float(model["idle_kwh_per_h"]))}
+    md = _model_energy(ex, effective, have_distance)
+    if md.get("model_kwh") is None:
+        return {"state": "unavailable", "calibration": document, "why": md.get("missing")}
+    in_sample = calibration.fitted_to(sha256)
+    err = _err_pct(md["model_kwh"], md["real_kwh"])
+    if in_sample:
+        statement = (f"Calibrated model: {md['model_kwh']:.2f} kWh vs {md['real_kwh']:.2f} measured "
+                     f"({err:+.1f} %). IN SAMPLE: the calibration was fitted to this very file, so "
+                     "this agreement is the fit, not a validation of the model.")
+    else:
+        statement = (f"Calibrated model: {md['model_kwh']:.2f} kWh vs {md['real_kwh']:.2f} measured "
+                     f"({err:+.1f} %). This file is not among those the calibration names as "
+                     "fitted to (by checksum); stated validation of the calibration: "
+                     f"{document['validation_means']}.")
+    return {
+        "state": "compared", "calibration": document, "in_sample": in_sample,
+        "parameters": {n: _r(effective[n], 4) for n in ("pto_power_kw", "driving_kwh_per_km",
+                                                        "idle_kwh_per_h")},
+        "model_kwh": _r(md["model_kwh"]), "real_kwh": _r(md["real_kwh"]),
+        "difference_kwh": _r(md["model_kwh"] - md["real_kwh"]), "error_pct": _r(err, 1),
+        "per_regime_model_kwh": md["per_regime"], "per_regime_real_kwh": md["real_per_regime"],
+        "statement": statement,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -847,7 +1014,8 @@ def _proposals(k: _Kpis, result: Dict[str, Any], model: Dict[str, Any], md: Dict
 
 CALIBRATION_NOTE = ("Proposals are for review only and are never written to config.yaml. Applying them "
                     "would be an in-sample fit to the same mission -- not a validation; hold out further "
-                    "missions first.")
+                    "missions first. telemetry/calibration.py makes a consistent set, holds parts of "
+                    "the mission out of the fit and says how far that goes.")
 
 
 # --------------------------------------------------------------------------- #
@@ -989,6 +1157,20 @@ def text(doc: Dict[str, Any]) -> str:
     for row in doc["comparison"]["rows"]:
         lines.append(f"  {row['metric']:<30s} real {row['real']!s:>8}  model {row['model']!s:>8}  "
                      f"diff {row['difference']!s:>8}  err {row['error_pct']!s:>6} %  {row['status']}")
+    gap = doc.get("discrepancy") or {}
+    if gap.get("state") == "ok":
+        lines += ["", f"WHERE THE DIFFERENCE COMES FROM   ({gap['difference_kwh']:+} kWh, "
+                      f"{gap['difference_pct']:+} %)"]
+        for row in gap["regimes"]:
+            lines.append(f"  {row['regime']:<20s} {row['hours']!s:>6} h  model {row['model_kwh']!s:>7}  "
+                         f"real {row['real_kwh']!s:>7}  diff {row['difference_kwh']:+8.3f} kWh  "
+                         f"({row['share_of_difference_pct']!s:>6} % of it)   "
+                         f"{row['model_mean_kw']} vs {row['real_mean_kw']} kW")
+        lines += [f"  - {cause['text']}" for cause in gap["causes"]]
+    fitted = doc.get("calibrated_model") or {}
+    if fitted.get("state") == "compared":
+        lines += ["", "CALIBRATED MODEL   (" + fitted["calibration"]["label"] + ")",
+                  "  " + fitted["statement"]]
     lines += ["", "FINDINGS"]
     lines += [f"  [{f['level']}] {f['text']}" for f in doc["findings"]]
     lines += ["", "CALIBRATION PROPOSALS (not applied) -- " + doc.get("calibration_note", "")]

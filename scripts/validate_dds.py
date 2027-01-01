@@ -18,10 +18,14 @@ Parts, in this order:
   outage    broker and collector are restarted while numbered messages flow: what
             was redelivered, and what was lost and is reported as lost
   command   the way back: a signed, harmless command written into the broker
-            reaches ROS 2, is carried out once, and is answered
+            reaches ROS 2, is carried out once, and is answered; sent again until
+            it is, through a lost delivery and a restart of its receiver
   harvest   HARVEST's own ROS 2 node in place of the test program: one writer per
             attribute, and nothing twice in the history when the mirror runs too
   latency   scripts/measure_dds_latency.py
+  pictures  a camera beside the broker (Image, CameraInfo and a transform, as a
+            ROS 2 driver sends them): the broker asks for none of it and no entity
+            grows.  A picture of a few bytes first, the real size only after that
   limits    what a message, and what an entity, that is too large does to the
             broker, and what helps.  Ends the test stack's broker, on purpose
   sizes     where exactly these two limits are, found by halving, and once without
@@ -66,8 +70,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 REPO = Path(__file__).resolve().parents[1]
-PARTS = ("types", "native", "faults", "outage", "command", "harvest", "latency", "limits", "sizes", "reach",
-         "early")
+PARTS = ("types", "native", "faults", "outage", "command", "harvest", "latency", "pictures", "limits",
+         "sizes", "reach", "early")
 PROFILES = ("devices", "fiware", "ros2-telemetry")
 VULCANEXUS = os.environ.get("VULCANEXUS_IMAGE") or "eprosima/vulcanexus:jazzy-desktop"
 #: Two of them zero, two of them the same: both must arrive as readings.
@@ -333,6 +337,13 @@ class Node:
     def ends(self, topics: List[str]) -> Dict[str, Any]:
         self._say(do="writers", topics=topics)
         return self._expect("writers")
+
+    def pictures(self, base: str, width: int, height: int, count: int,
+                 period_s: float = 0.2) -> Dict[str, Any]:
+        """A camera under ``base``: who asked for its pictures while they were sent."""
+        self._say(do="pictures", base=base, width=width, height=height, count=count,
+                  period_s=period_s)
+        return self._expect("pictured", count * period_s + 20.0)
 
     def stop(self) -> None:
         if self._process.poll() is None:
@@ -652,17 +663,21 @@ def outage(stack: Stack, out: Report) -> None:
 def command(stack: Stack, out: Report) -> None:
     sys.path.insert(0, str(REPO))
     from harvest_integrations.dds import sandbox                    # noqa: PLC0415
-    lamp = f"{stack.name}-lamp"
+    lamp, state = f"{stack.name}-lamp", f"{stack.name}-lamp-state"
     topic, answer_topic = "/harvest/sandbox/command", "/harvest/sandbox/ack"
     environment = {**os.environ, sandbox.KEY_ENV: stack.key}
 
-    def start() -> None:
+    def start(ledger: bool = True) -> None:
+        """``ledger``: what became of each command is kept in a volume, which
+        outlives the container; without it, in the node's memory."""
+        kept = ["-e", f"{sandbox.LEDGER_ENV}=/state/ledger.sqlite3", "-v", f"{state}:/state"] \
+            if ledger else []
         subprocess.run(
             ["docker", "run", "-d", "--name", lamp, "--network", f"{stack.name}_default",
              "--cap-drop", "ALL", "-e", f"ROS_DOMAIN_ID={stack.domain}",
              "-e", "RMW_IMPLEMENTATION=rmw_fastrtps_cpp", "-e", "FASTDDS_BUILTIN_TRANSPORTS=UDPv4",
              "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "HARVEST_REPO_ROOT=/harvest",
-             "-e", "PYTHONPATH=/harvest/ros2_ws/src/harvest_ros", "-e", sandbox.KEY_ENV,
+             "-e", "PYTHONPATH=/harvest/ros2_ws/src/harvest_ros", "-e", sandbox.KEY_ENV, *kept,
              "-v", f"{REPO}:/harvest:ro", VULCANEXUS, "python3", "-m", "harvest_ros.sandbox"],
             check=True, capture_output=True, env=environment, timeout=60.0)
 
@@ -682,6 +697,11 @@ def command(stack: Stack, out: Report) -> None:
         ask(f"{stack.orion}/ngsi-ld/v1/entities/urn:ngsi-ld:RosSandboxCommand:main/attrs/command",
             "PATCH", {"type": "Property", "value": {"data": json.dumps(order)}})
 
+    def held() -> Optional[Dict[str, Any]]:
+        """The answer the broker holds, as a client without ROS 2 reads it."""
+        text = stack.data("RosSandboxAck:main", "ack")
+        return json.loads(text) if isinstance(text, str) and text.startswith("{") else None
+
     def send(order: Dict[str, Any], limit_s: float = 5.0) -> Dict[str, Any]:
         had, began = len(answered(order)), time.monotonic()
         write(order)
@@ -693,6 +713,16 @@ def command(stack: Stack, out: Report) -> None:
         order = {**sandbox.command(stack.key, "lamp_off"), "signature": "0" * 64}
         write(order)
         return bool(until(lambda: answered(order) and orders(order), 0.5, 0.01))
+
+    def vouching() -> float:
+        """Wait until the node vouches for new commands: one whose record has
+        only just begun cannot say what was carried out before it.  Returns for
+        how long that was."""
+        began = time.monotonic()
+        moment = (answers()[-1] if answers() else {}).get("vouches_from")
+        if isinstance(moment, (int, float)):
+            time.sleep(max(0.0, moment + 0.3 - time.time()))
+        return round(time.monotonic() - began, 1)
     try:
         start()
         witness = stack.node()
@@ -705,16 +735,17 @@ def command(stack: Stack, out: Report) -> None:
         reached = round(time.monotonic() - began, 1)
         out.check("A node with nothing but a lamp to switch hears the broker, and is heard", ready,
                   f"after {reached} s")
+        out.fact("new_ledger_vouches_after_s", vouching())
         order = sandbox.command(stack.key, "lamp_on")
         got = send(order)
         out.check("Written into the broker, carried out on ROS 2, answered under its id",
                   (got.get("result"), got.get("command_id"), got.get("lamp"), got.get("lamp_switched"))
                   == ("executed", order["command_id"], "on", 1), f"{got.get('result')}, {got['ms']} ms")
+        out.check("Its answer says that the record of it outlives the node", got.get("durable") is True)
         time.sleep(0.5)
         out.check("ROS 2 received exactly one message for it", orders(order) == 1, orders(order))
-        held = until(lambda: json.loads(stack.data("RosSandboxAck:main", "ack") or "{}").get(
-            "command_id") == order["command_id"], 3.0)
-        out.check("The answer is an attribute of the broker, on an entity of its own", held)
+        stored = until(lambda: (held() or {}).get("command_id") == order["command_id"], 3.0)
+        out.check("The answer is an attribute of the broker, on an entity of its own", stored)
         again = [send(order) for _ in range(3)]
         out.check("The same command delivered three times more is not carried out again",
                   [a.get("result") for a in again] == ["duplicate"] * 3
@@ -747,13 +778,52 @@ def command(stack: Stack, out: Report) -> None:
         until(knock, 20.0)
         out.check("A command written while its receiver is away is not delivered to it later",
                   published and not answered(missed), "published once, never answered")
+        # The node is another process now, with the ledger of the one before it.
+        before = send(order)
+        anew = send(sandbox.command(stack.key, "lamp_on", command_id=order["command_id"]))
+        out.check("What was carried out before the node was restarted is answered as done and "
+                  "left alone: the old envelope, and the same id signed anew",
+                  (before.get("result"), anew.get("result"), anew.get("lamp_switched"),
+                   before.get("executed_at")) == ("duplicate", "duplicate", 0, got.get("executed_at")),
+                  f"{before.get('result')}, {anew.get('result')}, lamp of the new node switched "
+                  f"{anew.get('lamp_switched')} times")
         repeated = send(missed)
         renewed = send(sandbox.command(stack.key, "lamp_on", command_id=missed["command_id"]))
-        out.check("Its sender repeats it under the same id: refused as it was, for it is older than "
-                  "the receiver; carried out once when signed anew",
-                  (repeated.get("reason"), renewed.get("result"), renewed.get("lamp_switched"))
-                  == ("issued_before_start", "executed", 1),
-                  f"{repeated.get('reason')}, then {renewed.get('result')}")
+        out.check("The command it missed, written again unchanged, is carried out once: a node "
+                  "that knows what it did knows what it did not",
+                  (repeated.get("result"), renewed.get("result"), renewed.get("lamp_switched"))
+                  == ("executed", "duplicate", 1),
+                  f"{repeated.get('result')}, then {renewed.get('result')}")
+        # A sender that goes on writing the same envelope gets through a
+        # receiver that is away for the first seconds.
+        stop()
+        lost = sandbox.command(stack.key, "lamp_off")
+        delivery: Dict[str, Any] = {}
+        sender = threading.Thread(target=lambda: delivery.update(sandbox.deliver(
+            lost, write, held, wait_s=25.0, every_s=1.0)), daemon=True)
+        sender.start()
+        time.sleep(2.0)
+        start()
+        sender.join(30.0)
+        ack = delivery.get("ack") or {}
+        out.check("A first delivery that is lost costs a repetition: the same envelope is written "
+                  "until it is answered, and carried out once",
+                  (delivery.get("outcome"), ack.get("lamp_switched")) == ("executed", 1)
+                  and delivery.get("writes", 0) >= 2 and len(
+                      [a for a in answered(lost) if a["result"] == "executed"]) == 1,
+                  f"{delivery.get('outcome')} after {delivery.get('writes')} writes and "
+                  f"{delivery.get('waited_s')} s")
+        out.fact("retried_delivery", {k: delivery.get(k) for k in ("outcome", "writes", "waited_s")})
+        # And a node WITHOUT a ledger file, restarted: it cannot know, and says so.
+        stop()
+        start(ledger=False)
+        until(knock, 20.0)
+        blind = send(lost)
+        out.check("Without a ledger file a restarted node does not guess: the command of before "
+                  "is neither carried out nor called new",
+                  (blind.get("result"), blind.get("reason"), blind.get("durable"),
+                   blind.get("lamp_switched")) == ("indeterminate", "issued_before_start", False, 0),
+                  f"{blind.get('result')} ({blind.get('reason')})")
         fleet = stack.entity("FarmCommand:main")
         nonce = (fleet.get("lastNonce") or {}).get("value")
         out.check("The farm's own command entity was never used", not nonce, nonce or "no command")
@@ -762,6 +832,7 @@ def command(stack: Stack, out: Report) -> None:
         witness.stop()
     finally:
         stop()
+        subprocess.run(["docker", "volume", "rm", "-f", state], capture_output=True, timeout=30.0)
 
 
 def harvest(stack: Stack, out: Report) -> None:
@@ -877,6 +948,68 @@ def latency(stack: Stack, out: Report) -> None:
     out.check("A numbered burst arrives complete, once and in order",
               burst["missing"] == 0 and burst["twice"] == 0 and burst["in_order"],
               f"{burst['notified']} of {burst['sent']} at {burst['rate_hz']}/s")
+
+
+#: Parts of a topic name that mean a raw sensor stream.  HARVEST's generator
+#: refuses to map such a name (harvest_integrations/dds/manifest.py); this list
+#: is written down again here because this script trusts nothing of HARVEST.
+SENSOR_PARTS = frozenset({"camera", "camera_info", "image", "image_raw", "image_rect", "image_color",
+                          "compressed", "depth", "points", "scan", "tf", "tf_static"})
+
+
+def pictures(stack: Stack, out: Report) -> None:
+    """A camera beside the broker, on the topic names Isaac Sim's cameras have.
+
+    The broker takes what its list of DDS topics names and nothing else.  That
+    is checked from the other side: does it ASK for a picture?  A picture of
+    144 bytes comes first, and pictures of the real size only when nobody
+    asked for that one, so this part cannot be what ends a broker."""
+    camera = "/harvest/tractors/tractor_1/camera/front"
+
+    def loaded() -> List[str]:
+        return sorted(ask(f"{stack.orion}/ngsi-ld/ex/v1/dds/topics") or [])
+
+    def weight() -> Dict[str, int]:
+        found = ask(f"{stack.orion}/ngsi-ld/v1/entities?local=true&limit=1000", timeout=15.0) or []
+        return {entity["id"]: len(json.dumps(entity)) for entity in found}
+    topics = loaded()
+    named = [name for name in topics if SENSOR_PARTS & set(name.split("/"))]
+    out.check("The broker's DDS topics name no picture, CameraInfo or transform",
+              topics and not named, named or f"{len(topics)} topics")
+    before = weight()
+    with broker_deaths(stack) as died:
+        node = stack.node()
+        # The control: the very same program IS asked for a topic that is mapped.
+        control = node.publish("/harvest/grid/pv_kw", 1.5, "Float32", keep=1)
+        out.check("Control: the broker asks this program for a topic that is mapped",
+                  control["matched"] >= 1, f"{control['matched']} subscriber on /harvest/grid/pv_kw")
+
+        def nobody(told: Dict[str, Any]) -> bool:
+            return not any(told["asked_for"].values()) and not any(told["readers"].values())
+        small = node.pictures(camera, 8, 6, count=40)
+        alone = nobody(small)
+        out.check("Nobody asks for a picture of 144 bytes, its CameraInfo or its transform, sent "
+                  "for 8 s beside the broker", alone, small["asked_for"])
+        real: Dict[str, Any] = {}
+        if alone:
+            real = node.pictures(camera, 640, 480, count=40)
+            out.check("Nor for 40 pictures of the real size, 921 600 bytes each", nobody(real),
+                      real["asked_for"])
+        node.stop()
+        time.sleep(1.0)
+        after = weight()
+        grown = {name: size - before.get(name, 0) for name, size in after.items()
+                 if size - before.get(name, 0) > 4096}
+        out.check("No entity of the broker grew by as much as 4 kB meanwhile", not grown,
+                  grown or f"{len(after)} entities, {sum(after.values())} bytes in all")
+        out.check("The broker's DDS topics are the same afterwards", loaded() == topics)
+        out.check("The broker kept running", not died and bool(ask(f"{stack.orion}/version")), died)
+    out.fact("pictures", {
+        "camera": camera, "small": small, "real_size": real or "not sent: somebody asked for the small one",
+        "entities": {"before": {"count": len(before), "bytes": sum(before.values())},
+                     "after": {"count": len(after), "bytes": sum(after.values())}},
+        "how": "the publisher counts its subscribers (get_subscription_count) after every message "
+               "and lists the readers of each topic at the end"})
 
 
 @contextlib.contextmanager

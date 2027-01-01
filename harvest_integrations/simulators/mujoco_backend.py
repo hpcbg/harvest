@@ -27,9 +27,10 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from xml.sax.saxutils import quoteattr
 
+from harvest_integrations import sensor_streams
 from harvest_integrations.farm import inventory
 from harvest_integrations.farm import trailer as trailer_model
 from harvest_integrations.farm.routes import RouteMap
@@ -62,6 +63,35 @@ YAW_AUTHORITY_RPS = 0.30               # yaw rate this model reliably achieves, 
 SHARP_CORNER_DEG = 30.0                # sharper than this: stop at it and turn on the spot
 CORNER_REACH_M = 0.45                  # how close counts as "at" a sharp corner
 CHARGER_TOLERANCE_M = 0.45
+#: Once parked on a pad the tractor stays parked while it is within this of it:
+#: a last small turn may move it a hand's width, and chasing the pad's centre
+#: again is how it used to wander about in front of the cabinet.
+CHARGER_HOLD_M = 0.9
+#: A charging bay is entered ALONG ITS OWN AXIS: the route ends with a straight
+#: run of this length onto the pad, so the tractor turns out in the yard and
+#: arrives already facing the cabinet (measured before: a quarter turn on the
+#: pad itself carried it up to 1.4 m off the pad and against the cabinet).
+BAY_APPROACH_M = 4.5
+BAY_LANE_M = 0.6                       # this close to a bay's axis counts as lined up with it
+#: What counts as standing in a bay, nose to the cabinet: this far past the pad,
+#: this far to either side, and facing the cabinet this closely.
+BAY_DEPTH_M, BAY_HALF_WIDTH_M, BAY_FACING_DEG = 1.3, 1.5, 50.0
+#: Leaving a bay is done backwards, straight out to where the approach began:
+#: a tractor does not turn round (or couple a trailer) beside a cabinet.
+BAY_BACK_MPS = 0.6
+BAY_BACK_YAW_RPS = 0.2
+BAY_EXIT_CLEAR_M = 3.2                 # another vehicle this close behind: wait for it
+#: GRIP FIRST.  This model turns only by spinning its tyres: MuJoCo's contact
+#: solver lets a tyre that slips fast leave the ground (measured in a turn on
+#: the spot at +-16 rad/s: the tyres touch it a fifth of the time, the yaw rate
+#: is 3 % of what rolling would give).  Tyres that spin hold nothing, so the
+#: body slides with whatever speed it had, and a tractor asked to slow down
+#: while it turned rolled on instead.  So the wheels are calmed whenever the
+#: body moves in a way it was not told to, and turn again once it stands.
+SLIDE_LIMIT_MPS = 0.15                 # turning on the spot: the body may not travel faster than this
+OVERRUN_LIMIT_MPS = 0.35               # rolling: faster than commanded by more than this is not braking
+SLIDE_CALM = 0.4                       # ... until it is back under this share of the limit
+GRIP_DIFF_RPS = 1.0                    # the wheel-speed difference tyres keep their grip at (measured)
 BLOCKED_AFTER_S = 5.0                  # commanded to move, no progress for this long
 BLOCKED_PROGRESS_M = 0.25
 #: ... or turned this far (pivoting on the spot is not being stuck).
@@ -205,6 +235,21 @@ def _wrap(angle: float) -> float:
     return math.atan2(math.sin(angle), math.cos(angle))
 
 
+def bay_geometry(layout: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The charging bays as the controller uses them: the pad, the way a parked
+    tractor faces (towards the cabinet) and the ``gate`` -- the point out in
+    the yard where the straight run onto the pad begins."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for b in layout["depot"]["bays"]:
+        rad = math.radians(float(b["heading_deg"]))
+        ux, uy = math.cos(rad), math.sin(rad)
+        pad = [float(b["pad"][0]), float(b["pad"][1])]
+        out[str(b["id"])] = {
+            "id": str(b["id"]), "pad": pad, "heading_deg": float(b["heading_deg"]), "ux": ux, "uy": uy,
+            "gate": [pad[0] - ux * BAY_APPROACH_M, pad[1] - uy * BAY_APPROACH_M]}
+    return out
+
+
 class MujocoAdapter(SimulatorAdapter):
     engine_id = "mujoco"
     motion_label = "Rigid-body physics (MuJoCo)"
@@ -220,6 +265,7 @@ class MujocoAdapter(SimulatorAdapter):
         self._index: Dict[str, Dict[str, Any]] = {}
         self._state: Dict[str, Dict[str, Any]] = {}
         self._bays: Dict[str, float] = {}
+        self._bay: Dict[str, Dict[str, Any]] = {}
         self._geom_owner: Dict[int, str] = {}
         self._obstacle_geoms: Dict[int, str] = {}
         self.mjcf = ""
@@ -236,7 +282,12 @@ class MujocoAdapter(SimulatorAdapter):
             "the bin trailer is a rigid body on a passive yaw + pitch hinge with two free "
             "wheels (estimated mass and inertia); coupling and uncoupling are instantaneous",
         ], "timestep_s": TIMESTEP_S, "contacts": True, "blocked_detection": True,
-            "headless": True, "opengl": False, "trailer": "physics"})
+            "headless": True, "opengl": False, "trailer": "physics",
+            "ros_cameras": sensor_streams.unavailable(
+                sensor_streams.NO_RENDERER,
+                "MuJoCo runs here headless and without OpenGL: it computes contact physics "
+                "on the processor and renders nothing, so there is no camera image to "
+                "publish. Isaac Sim publishes camera images on ROS 2.")})
         return out
 
     def validate(self, layout: Dict[str, Any], scene: Dict[str, Any]) -> List[str]:
@@ -254,6 +305,7 @@ class MujocoAdapter(SimulatorAdapter):
         self.kin.apply_command({"scene": scene, "scene_fingerprint": fingerprint,
                                 "goals": {}, "chargers": {}})
         self._bays = {b["id"]: float(b["heading_deg"]) for b in layout["depot"]["bays"]}
+        self._bay = bay_geometry(layout)
         self._layout = layout
         self._shapes = list(inventory.collision_shapes(layout)) + list(self.extra_obstacles)
         self._maps: Dict[float, RouteMap] = {0.0: self.route_map}
@@ -267,7 +319,9 @@ class MujocoAdapter(SimulatorAdapter):
             self._state[t["id"]] = {"v_cmd": 0.0, "blocked": False, "contact": None,
                                     "progress_at": 0.0, "progress_pose": list(t["pose"]),
                                     "contacts": 0, "max_speed": 0.0, "aligned": False,
-                                    "blocked_reason": None, "tow": self._tow_stats()}
+                                    "blocked_reason": None, "tow": self._tow_stats(),
+                                    "on_pad": False, "backing": None, "grip": False,
+                                    "calmed_steps": 0}
         self._compile(tractors)
         self._read_back()
 
@@ -458,8 +512,12 @@ class MujocoAdapter(SimulatorAdapter):
         wants = bool(ent.target) and st.get("driving", False)
         moved = math.hypot(ent.pose[0] - st["progress_pose"][0], ent.pose[1] - st["progress_pose"][1])
         # Turning on the spot is progress too: a half turn at the measured yaw
-        # authority takes ~10 s without the vehicle translating at all.
-        turned = abs((ent.heading_deg - st.get("progress_heading", ent.heading_deg) + 180.0) % 360.0 - 180.0)
+        # authority takes ~10 s without the vehicle translating at all.  (The
+        # heading it turns from is noted at once: a goal that arrives before the
+        # first step used to leave it unset, and a tractor that began its day
+        # with a long turn was called blocked after five seconds of turning.)
+        st.setdefault("progress_heading", ent.heading_deg)
+        turned = abs((ent.heading_deg - st["progress_heading"] + 180.0) % 360.0 - 180.0)
         progressed = moved >= BLOCKED_PROGRESS_M or turned >= BLOCKED_PROGRESS_DEG
         if not wants or progressed:
             st["progress_at"], st["progress_pose"] = now, list(ent.pose)
@@ -545,19 +603,139 @@ class MujocoAdapter(SimulatorAdapter):
         st["progress_at"], st["progress_pose"] = self.kin.sim_time_s, list(ent.pose)
         return True
 
+    # -- the charging bays ---------------------------------------------------------
+    @staticmethod
+    def _toward(v: float, goal: float, dt: float) -> float:
+        """``v`` moved towards ``goal``, no faster than the vehicle speeds up
+        or brakes (and through a stop when the direction changes)."""
+        if v * goal < 0.0:
+            goal = 0.0
+        step = VEHICLE["max_accel_mps2" if abs(goal) > abs(v) else "max_brake_mps2"] * dt
+        return v + max(-step, min(step, goal - v))
+
+    @staticmethod
+    def _bay_frame(bay: Dict[str, Any], pose: Sequence[float]) -> Tuple[float, float]:
+        """``pose`` in a bay's own frame: metres OUT of the bay along its axis
+        (0 on the pad, growing towards the yard) and metres to the side."""
+        dx, dy = pose[0] - bay["pad"][0], pose[1] - bay["pad"][1]
+        return -(dx * bay["ux"] + dy * bay["uy"]), -dx * bay["uy"] + dy * bay["ux"]
+
+    def _bay_wanted(self, ent: SimEntity) -> Optional[Dict[str, Any]]:
+        """The bay ``ent`` is being sent to: its target is that bay's pad."""
+        bay = self._bay.get(ent.docked_charger or "")
+        if bay is None or ent.activity_kind == "task" or not ent.target:
+            return None
+        if math.hypot(ent.target[0] - bay["pad"][0], ent.target[1] - bay["pad"][1]) > 0.5:
+            return None
+        return bay
+
+    def _bay_stood_in(self, ent: SimEntity) -> Optional[Dict[str, Any]]:
+        """The bay ``ent`` stands in with its nose to the cabinet, if any."""
+        for bay in self._bay.values():
+            out, side = self._bay_frame(bay, ent.pose)
+            facing = abs(_wrap(math.radians(bay["heading_deg"] - ent.heading_deg)))
+            if (-BAY_DEPTH_M <= out <= BAY_APPROACH_M - 1.0 and abs(side) <= BAY_HALF_WIDTH_M
+                    and facing <= math.radians(BAY_FACING_DEG)):
+                return bay
+        return None
+
+    def _plan_for(self, ent: SimEntity, others: Sequence[Sequence[float]]) -> Dict[str, Any]:
+        """The route to the tractor's target.  To a charging bay it ends with
+        the straight run onto the pad, wherever the tractor comes from."""
+        bay = self._bay_wanted(ent)
+        if bay is not None:
+            out, side = self._bay_frame(bay, ent.pose)
+            facing = abs(_wrap(math.radians(bay["heading_deg"] - ent.heading_deg)))
+            lined_up = (abs(side) <= BAY_LANE_M and -BAY_DEPTH_M <= out <= BAY_APPROACH_M + 0.5
+                        and facing <= math.radians(BAY_FACING_DEG))
+            if not lined_up and self.route_map.segment_free(bay["gate"], bay["pad"]):
+                plan = self.route_map.plan(list(ent.pose), list(bay["gate"]), avoid=others)
+                if plan.get("ok") and not plan.get("goal_offset_m"):
+                    plan = dict(plan)
+                    plan["points"] = [list(p) for p in plan["points"]] + [list(bay["pad"])]
+                    plan["length_m"] = round(float(plan.get("length_m") or 0.0) + BAY_APPROACH_M, 2)
+                    return plan
+        return self.route_map.plan(list(ent.pose), list(ent.target), avoid=others)
+
+    def _leave_bay(self, ent: SimEntity, dt: float) -> bool:
+        """Standing nose-in at a charger and wanted somewhere else: back
+        straight out to where the approach began, and only there turn round or
+        couple a trailer.  True while that is what the tractor is doing."""
+        st = self._state[ent.id]
+        bay = self._bay.get(st["backing"] or "")
+        if bay is None:
+            if ent.route is not None and ent.route_goal == ent.target:
+                return False                                # under way already, or staying
+            if ent.tow_state == "attached":
+                return False                                # never backwards with a trailer on the pin
+            bay = self._bay_stood_in(ent)
+            if bay is None:
+                return False
+            if self._bay_wanted(ent) is bay and abs(self._bay_frame(bay, ent.pose)[1]) <= BAY_LANE_M:
+                return False                                # lined up with its own pad: drive in
+            st["backing"], st["on_pad"], st["aligned"] = bay["id"], False, False
+            st["bay_exits"] = st.get("bay_exits", 0) + 1
+        out, _side = self._bay_frame(bay, ent.pose)
+        remaining = BAY_APPROACH_M - out
+        behind = False
+        for other in self.kin.entities.values():
+            if other.kind != "tractor" or other.id == ent.id:
+                continue
+            # distance from the other vehicle to the stretch still to be backed over
+            ax, ay, bx, by = ent.pose[0], ent.pose[1], bay["gate"][0], bay["gate"][1]
+            seg = (bx - ax) ** 2 + (by - ay) ** 2
+            f = 0.0 if seg < 1e-9 else max(0.0, min(1.0, (
+                (other.pose[0] - ax) * (bx - ax) + (other.pose[1] - ay) * (by - ay)) / seg))
+            if math.hypot(other.pose[0] - ax - f * (bx - ax),
+                          other.pose[1] - ay - f * (by - ay)) < BAY_EXIT_CLEAR_M:
+                behind = True
+        done = remaining <= 0.25
+        goal = 0.0
+        if not done and not behind:
+            goal = -min(BAY_BACK_MPS, 0.7 * math.sqrt(
+                2.0 * VEHICLE["max_brake_mps2"] * 0.25 * max(0.0, remaining)) + 0.10)
+        st["v_cmd"] = self._toward(st["v_cmd"], goal, dt)
+        st["driving"] = not done and not behind
+        st["bay_wait"] = behind and not done
+        # Straight back, as it stands: steering here would mean spinning the
+        # tyres, and it is a few metres on open gravel.
+        self._set_wheels(ent.id, st["v_cmd"], 0.0)
+        if done and abs(st["v_cmd"]) < 1e-3 and ent.speed_mps < 0.08:
+            st["backing"] = None
+            ent.route, ent.route_goal = None, None           # plan from where it stands now
+        return True
+
     def _set_wheels(self, tid: str, v: float, yaw_rate: float) -> None:
         """Forward speed and yaw rate -> four bounded wheel-speed commands."""
         R = VEHICLE["wheel_radius_m"]
         st, idx = self._state[tid], self._index[tid]
         limit = self._wheel_limit
-        measured = float(self.data.qvel[idx["qvel"] + 5])
+        q = idx["qvel"]
+        measured = float(self.data.qvel[q + 5])
         err = yaw_rate - measured
-        if abs(yaw_rate) < 1e-3 and abs(v) < 1e-3:
+        # Grip first (SLIDE_LIMIT_MPS): how the body moves beyond what it was told.
+        rad = math.radians(self.kin.entities[tid].heading_deg)
+        vx, vy = float(self.data.qvel[q]), float(self.data.qvel[q + 1])
+        along = vx * math.cos(rad) + vy * math.sin(rad)
+        if abs(v) < 0.05:                                   # turning on the spot, or standing
+            excess, allowed = math.hypot(vx, vy), SLIDE_LIMIT_MPS
+        else:                                               # rolling: running on, not slowing
+            excess, allowed = (along - v) * (1.0 if v > 0.0 else -1.0), OVERRUN_LIMIT_MPS
+        if excess > allowed:
+            st["grip"] = True
+        elif excess < allowed * SLIDE_CALM:
+            st["grip"] = False
+        spread = limit * 0.8
+        if st["grip"]:
+            # The body slides: no wheel spin until the tyres hold it again.
+            spread, st["yaw_i"] = GRIP_DIFF_RPS, 0.0
+            st["calmed_steps"] += 1
+        elif abs(yaw_rate) < 1e-3 and abs(v) < 1e-3:
             st["yaw_i"] = 0.0                               # standing still: hold nothing
         else:
             st["yaw_i"] = max(-limit * 0.6, min(limit * 0.6, st.get("yaw_i", 0.0) + YAW_KI * err * TIMESTEP_S))
-        diff = max(-limit * 0.8, min(limit * 0.8, YAW_KP * err + st.get("yaw_i", 0.0)
-                                     + yaw_rate * VEHICLE["track_m"] / 2 / R))
+        diff = max(-spread, min(spread, YAW_KP * err + st.get("yaw_i", 0.0)
+                                + yaw_rate * VEHICLE["track_m"] / 2 / R))
         base = v / R
         left = max(-limit, min(limit, base - diff))
         right = max(-limit, min(limit, base + diff))
@@ -574,8 +752,14 @@ class MujocoAdapter(SimulatorAdapter):
         if not ent.target:
             # Told to hold: brake at the vehicle's braking limit, not instantly.
             ent.route, ent.route_goal = None, None
-            st["v_cmd"] = max(0.0, st["v_cmd"] - V["max_brake_mps2"] * dt)
+            st["backing"] = None
+            st["v_cmd"] = self._toward(st["v_cmd"], 0.0, dt)
             self._set_wheels(ent.id, st["v_cmd"], 0.0)
+            return
+        if st["on_pad"] and ent.route_goal == ent.target and math.hypot(
+                ent.target[0] - ent.pose[0], ent.target[1] - ent.pose[1]) > CHARGER_HOLD_M:
+            ent.route, st["on_pad"] = None, False           # pushed off its pad: come in again
+        if self._leave_bay(ent, dt):
             return
         towing = towed(ent.implement)
         if towing and not self._couple_when_ready(ent, dt):
@@ -593,13 +777,13 @@ class MujocoAdapter(SimulatorAdapter):
             others = [(o.pose[0], o.pose[1], V["footprint_radius_m"])
                       for o in self.kin.entities.values()
                       if o.kind == "tractor" and o.id != ent.id]
-            plan = self.route_map.plan(list(ent.pose), list(ent.target), avoid=others)
+            plan = self._plan_for(ent, others)
             ent.route_goal = list(ent.target)
             ent.route_ok = bool(plan.get("ok"))
             ent.route_reason = plan.get("reason")
             ent.route = [list(p) for p in plan.get("points") or [list(ent.pose)]]
             ent.route_index = 1
-            st["aligned"] = False
+            st["aligned"] = st["on_pad"] = False
             st["progress_at"], st["progress_pose"] = self.kin.sim_time_s, list(ent.pose)
         task = ent.activity_kind == "task"
         arrival = ent.work_radius_m * 0.85 if task else CHARGER_TOLERANCE_M
@@ -627,11 +811,15 @@ class MujocoAdapter(SimulatorAdapter):
         yaw = math.radians(ent.heading_deg)
         max_yaw = math.radians(V["max_yaw_rate_dps"])
         arrived = (not ent.route_ok or ent.route_index >= len(ent.route)
+                   or (st["on_pad"] and dist_goal <= CHARGER_HOLD_M)
                    or (dist_goal <= arrival and (not task or remaining <= ent.work_radius_m)))
         if arrived:
             st["v_cmd"] = max(0.0, st["v_cmd"] - V["max_brake_mps2"] * dt)
             turn = 0.0
             bay = self._bays.get(ent.docked_charger or "")
+            if not task and ent.route_ok and dist_goal <= CHARGER_HOLD_M:
+                # Parked: at a charger, or where it was sent to wait for one.
+                st["on_pad"] = True
             if not task and bay is not None and ent.route_ok and st["v_cmd"] < 0.05 and not st["aligned"]:
                 # on the pad: turn on the spot to face the charger
                 err = _wrap(math.radians(bay) - yaw)

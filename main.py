@@ -181,6 +181,10 @@ class TractorModel:
     charging_efficiency: float
     driving_kwh_per_km: float
     idle_kwh_per_h: float
+    #: The mean draw of PTO work as a share of a task's pto_power_kw.  1.0 unless
+    #: a calibration is switched on (tractors.model.calibration); it is already
+    #: in every task built from the configuration, and kept for tasks made later.
+    pto_load_factor: float = 1.0
 
 
 @dataclass
@@ -254,6 +258,9 @@ class SimulationConfig:
     v2l_min_soc_pct: float = 35.0
     v2l_max_discharge_kw: float = 6.6
     v2l_trigger_overload_kw: float = 0.5
+    #: What a configured calibration of the consumption model came to
+    #: (harvest_integrations/energy_calibration.py); None when none is configured.
+    energy_calibration: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -384,6 +391,21 @@ class PVModel:
 # Configuration builder
 # ============================================================
 
+def _energy_calibration(model_cfg: Dict[str, Any]):
+    """The calibration of the consumption model, when the configuration holds
+    one (``tractors.model.calibration``); None when it holds none, and then
+    nothing below changes a number.  Whether a block counts is decided in ONE
+    place, harvest_integrations/energy_calibration.py, which the simulated
+    devices and the comparison with the measured mission read as well."""
+    if model_cfg.get("calibration") is None:
+        return None
+    from harvest_integrations.energy_calibration import Calibration
+    calibration = Calibration.from_model(model_cfg)
+    if calibration.changes or calibration.state == "refused":
+        print(f"  [config] {calibration.label()}")
+    return calibration
+
+
 def build_simulation_config(raw: Dict[str, Any],
                             scenario_def: ScenarioDef) -> SimulationConfig:
     """Build the typed :class:`SimulationConfig` from a merged config dict.
@@ -403,6 +425,11 @@ def build_simulation_config(raw: Dict[str, Any],
     """
     cfg = raw
     mc = cfg["tractors"]["model"]
+    calibration = _energy_calibration(mc)
+
+    def calibrated(kind: str, nominal: float) -> float:
+        return nominal if calibration is None else getattr(calibration, kind)(nominal)
+
     model = TractorModel(
         name=mc["name"],
         battery_capacity_kwh=float(mc["battery_capacity_kwh"]),
@@ -418,8 +445,9 @@ def build_simulation_config(raw: Dict[str, Any],
         max_speed_kmh=float(mc["max_speed_kmh"]),
         eco_speed_kmh=float(mc["eco_speed_kmh"]),
         charging_efficiency=float(mc["charging_efficiency"]),
-        driving_kwh_per_km=float(mc["driving_kwh_per_km"]),
-        idle_kwh_per_h=float(mc["idle_kwh_per_h"]),
+        driving_kwh_per_km=calibrated("driving", float(mc["driving_kwh_per_km"])),
+        idle_kwh_per_h=calibrated("idle", float(mc["idle_kwh_per_h"])),
+        pto_load_factor=calibrated("pto_kw", 1.0),
     )
 
     tpv_raw = cfg.get("tractor_pv", {})
@@ -480,7 +508,7 @@ def build_simulation_config(raw: Dict[str, Any],
             priority=str(t["priority"]),
             can_wait=bool(t["can_wait"]),
             uses_pto=bool(t["uses_pto"]),
-            pto_power_kw=float(t["pto_power_kw"]),
+            pto_power_kw=calibrated("pto_kw", float(t["pto_power_kw"])),
             work_speed_kmh=work_speed,
             work_distance_km=work_distance,
             # transit distance is provided by the generator; work distance is derived
@@ -519,6 +547,7 @@ def build_simulation_config(raw: Dict[str, Any],
         v2l_min_soc_pct=float(v2l_cfg.get("min_soc_pct", 35.0)),
         v2l_max_discharge_kw=float(v2l_cfg.get("max_discharge_kw", 6.6)),
         v2l_trigger_overload_kw=float(v2l_cfg.get("trigger_overload_kw", 0.5)),
+        energy_calibration=None if calibration is None else calibration.document(),
     )
 
 
@@ -886,7 +915,8 @@ class Simulator:
                 priority=priority,
                 can_wait=(priority != "urgent"),
                 uses_pto=bool(tc.get("uses_pto", False)),
-                pto_power_kw=float(tc.get("pto_power_kw", 0.0)),
+                pto_power_kw=(float(tc.get("pto_power_kw", 0.0))
+                              * self.config.tractors_model.pto_load_factor),
             )
             self.config.tasks.append(task)
             self.injected_task_ids.add(task_id)
@@ -1580,6 +1610,7 @@ def run_simulation(
         scenario_cfgs = [s for s in scenario_cfgs if s["name"] in wanted]
 
     scenarios_out: List[Dict[str, Any]] = []
+    calibration: Optional[Dict[str, Any]] = None
     for s in scenario_cfgs:
         sdef = ScenarioDef(
             name=s["name"],
@@ -1590,21 +1621,25 @@ def run_simulation(
         )
         sim = Simulator(cfg, sdef)
         sim.run()
+        calibration = sim.config.energy_calibration
         scenarios_out.append({
             "summary": sim.summarize(),
             "timeseries": sim.timeseries_records(),
             "tasks": sim.task_records(),
         })
 
-    return {
-        "meta": {
-            "start_time": cfg["simulation"]["start_time"],
-            "end_time": cfg["simulation"]["end_time"],
-            "seed": int(cfg.get("task_generation", {}).get("seed", 0)),
-            "scenarios_run": [s["name"] for s in scenario_cfgs],
-        },
-        "scenarios": scenarios_out,
+    meta: Dict[str, Any] = {
+        "start_time": cfg["simulation"]["start_time"],
+        "end_time": cfg["simulation"]["end_time"],
+        "seed": int(cfg.get("task_generation", {}).get("seed", 0)),
+        "scenarios_run": [s["name"] for s in scenario_cfgs],
     }
+    # Named only when it has a say: results of a calibrated model must not pass
+    # for results of the nominal one, and a calibration that was written down
+    # but refused must not pass for one that counts.
+    if calibration and (calibration["changes"] or calibration["state"] == "refused"):
+        meta["energy_calibration"] = calibration
+    return {"meta": meta, "scenarios": scenarios_out}
 
 
 # ============================================================

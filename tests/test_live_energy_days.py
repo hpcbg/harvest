@@ -52,14 +52,16 @@ class TestTwoFarmDays(FarmCase):
         cls.addClassCleanup(farm.close)
         farm.start_day()
         farm.request_charge("tractor_3")                        # 30 %; the others are left alone
-        cls.runs, cls.odometers = [], []
+        cls.runs, cls.odometers, cls.moving_s = [], [], []
         for _ in range(2):
             run = farm.recorder.current()["run_id"]
-            before = {t: r["distance_m"] for t, r in farm.motion.document()["tractors"].items()}
+            before = {t: dict(r) for t, r in farm.motion.document()["tractors"].items()}
             farm.until(lambda run=run: farm.recorder.current()["run_id"] != run, 4000)
-            after = {t: r["distance_m"] for t, r in farm.motion.document()["tractors"].items()}
+            after = {t: dict(r) for t, r in farm.motion.document()["tractors"].items()}
             cls.runs.append(run)
-            cls.odometers.append({t: after[t] - before[t] for t in after})
+            cls.odometers.append({t: after[t]["distance_m"] - before[t]["distance_m"]
+                                  for t in after})
+            cls.moving_s.append({t: after[t]["moving_s"] - before[t]["moving_s"] for t in after})
         cls.days = [day_of(farm, run) for run in cls.runs]
         farm.run(4)                                             # the mirror's last cycle
 
@@ -84,15 +86,28 @@ class TestTwoFarmDays(FarmCase):
                                            odometers[tractor] / 1000.0 * PER_KM, delta=0.0002)
 
     def test_only_the_mowing_costs_pto_energy(self):
-        """Six tasks, one of them with the PTO: 10 kW for its 12 farm minutes."""
-        used = [row["energy_use"]["pto_kwh"] for day in self.days for row in day.values()]
-        self.assertEqual(len([u for u in used if u]), 1)
-        self.assertAlmostEqual(sum(used), 10.0 * 12 / 60, delta=0.02)
+        """Six tasks a day, one of them with the PTO: 10 kW for its 12 farm minutes.
+
+        (Until Phase 4B this experiment had work on its first day only: tractor
+        3 came off its charger for the trailer task and stood on the pad, so the
+        day was never finished and the next one had nothing new.  It pulls out
+        to couple now, and the second day does its six tasks too.)"""
+        for day in self.days:
+            used = [row["energy_use"]["pto_kwh"] for row in day.values()]
+            self.assertEqual(len([u for u in used if u]), 1)
+            self.assertAlmostEqual(sum(used), 10.0 * 12 / 60, delta=0.02)
 
     def test_standing_costs_the_rest_of_the_day(self):
-        for tractor, row in self.days[1].items():               # nobody drives on day two
+        """Day two is a whole day.  What a tractor neither drove (the odometer's
+        own moving time: one second is one farm minute) nor worked with the PTO
+        (10 kW), it stood."""
+        for tractor, row in self.days[1].items():
             with self.subTest(tractor):
-                self.assertAlmostEqual(row["energy_use"]["standby_kwh"], 24 * PER_HOUR, delta=0.02)
+                use = row["energy_use"]
+                stood_h = 24.0 - self.moving_s[1][tractor] / 60.0 - use["pto_kwh"] / 10.0
+                self.assertGreater(self.moving_s[1][tractor], 30.0, "it did drive")
+                self.assertAlmostEqual(use["standby_kwh"], stood_h * PER_HOUR, delta=0.03)
+                self.assertLess(use["standby_kwh"], 24 * PER_HOUR)
 
     def test_the_second_day_starts_with_what_the_first_one_left(self):
         for tractor, row in self.days[1].items():

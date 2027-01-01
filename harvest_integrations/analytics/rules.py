@@ -26,12 +26,14 @@ shown apart from confirmed violations.
 from __future__ import annotations
 
 import json
+import statistics
 import time
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from .baselines import DELAY_METRICS, FLOOR_KW, MIN_TRIP_M, Baseline, Baselines
 from .energy import CHANGE_PCT, Flows, Model, model_of
 from .ingest import Observation, Result
 from .store import HistoryStore
@@ -45,6 +47,9 @@ MOVING_MPS = 0.05
 _CYCLE_MS = 700
 #: Open alerts are rewritten at most this often while nothing but time passes.
 _REFRESH_MS = 5_000
+#: The whole record of an event too large for one ROS 2 message comes over HTTP
+#: within a few seconds; only after this long is its outline worth a word.
+OUTLINE_WAIT_MS = 30_000
 
 
 @dataclass(frozen=True)
@@ -111,6 +116,15 @@ class RunView:
         #: Assets on which the rule being judged is waiting or has an open alert.
         self.tracked: frozenset = frozenset()
         self.missed: Dict[str, Dict[str, Any]] = {}
+        #: Devices that HARVEST itself reports as not answering -> since when.
+        self.unreachable: Dict[str, int] = {}
+        #: (metric, asset) -> how long its newest reading took to arrive, in ms;
+        #: and the last few of them, for what is usual now.
+        self.delay: Dict[Tuple[str, str], int] = {}
+        self.delays: Dict[Tuple[str, str], Deque[int]] = {}
+        #: What is usual on this farm, from earlier days (baselines.py); the
+        #: engine sets it.  None: no statistical rule can be judged.
+        self.baselines: Any = None
 
     @property
     def active(self) -> bool:
@@ -128,6 +142,9 @@ class RunView:
     def take(self, seen: Observation, received_ms: int) -> None:
         self.latest[(seen.metric, seen.asset_id)] = seen
         self.received[(seen.metric, seen.asset_id)] = received_ms
+        self.delay[(seen.metric, seen.asset_id)] = received_ms - seen.ms
+        self.delays.setdefault((seen.metric, seen.asset_id), deque(maxlen=15)).append(
+            received_ms - seen.ms)
         self.received_any = max(self.received_any, received_ms)
         if self.now_ms and seen.ms - self.now_ms > self.stale_ms:
             self.memory.clear()
@@ -164,6 +181,11 @@ class RunView:
         return next((c for c in self.assets("charger.occupied_by")
                      if self.value("charger.occupied_by", c) == tractor), None)
 
+    def reported(self, metric: str, asset: str = "grid") -> bool:
+        """Whether this run has ever carried the reading.  One that came before
+        and is late now is a gap; one that never came is not part of the source."""
+        return (metric, asset) in self.latest
+
 
 #: The places where alerts are shown: what happened on the farm, whether the
 #: services talk to each other, and whether the readings can be trusted.
@@ -183,6 +205,8 @@ class Rule:
     casts_doubt = False
     severity = "warning"
     method = "rule"                             # rule | statistical
+    #: Not yet proven on faults that really happened: said wherever it is shown.
+    experimental = False
     clock = "farm"                              # hold/clear/rejoin: farm minutes | wall seconds
     trigger = "observation"                     # judged per mirror cycle | per "second"
     scope = "run"                               # run | service (belongs to no run)
@@ -216,7 +240,7 @@ class Rule:
         return {"id": self.id, "version": self.version, "category": self.category,
                 "destination": destination(self.id, self.category),
                 "severity": severity or self.severity, "method": self.method, "clock": self.clock,
-                "enabled": enabled, **self.explain(),
+                "experimental": self.experimental, "enabled": enabled, **self.explain(),
                 "limits": {k: {"value": values[k], "unit": v.unit, "text": v.text}
                            for k, v in self.limits.items()}}
 
@@ -297,10 +321,56 @@ class OffgridImport(Rule):
             score=draw)]
 
 
+#: A charger's level that delivers nothing on purpose (tariff delay, operator).
+_LEVEL_OFF = ("off", "0", "l0")
+
+
+def charging_explained(view: RunView, floor_kw: float, full_pct: float = 99.5
+                       ) -> List[Dict[str, Any]]:
+    """Why each occupied charger delivers what it delivers, in one word, from
+    readings alone.  ``unknown`` where a reading that would decide it is missing:
+    nothing is assumed in its place."""
+    held = view.value("grid.unmet_charging_kw")
+    rows: List[Dict[str, Any]] = []
+    for charger in view.assets("charger.occupied_by"):
+        tractor = view.value("charger.occupied_by", charger)
+        if tractor in (None, "none"):
+            continue
+        power, level = (view.value(m, charger) for m in ("charger.power_kw", "charger.level"))
+        asking, soc = (view.value(m, str(tractor)) for m in ("tractor.charging",
+                                                             "tractor.soc_pct"))
+        if power is None or level is None or asking is None:
+            why = "unknown"
+        elif power < -floor_kw:
+            why = "feeding_the_farm"
+        elif power > floor_kw:
+            why = "reduced_by_supply" if held is not None and held > floor_kw else "delivering"
+        elif not asking:
+            why = "not_asking"
+        elif str(level).lower() in _LEVEL_OFF:
+            why = "switched_off"
+        elif soc is not None and soc >= full_pct:
+            why = "battery_full"
+        elif held is None:
+            why = "unknown"
+        else:
+            why = "held_back_by_supply" if held > floor_kw else "no_delivery"
+        rows.append({"charger": charger, "tractor": str(tractor), "power_kw": power,
+                     "rated_kw": (view.config.get("chargers") or {}).get(charger),
+                     "level": level, "soc_pct": soc, "why": why})
+    return rows
+
+
 class ChargingNoDelivery(Rule):
     id, title, severity = "charging.no_delivery", "Charging without delivery", "critical"
-    meaning = ("A tractor is connected and asking for charge, the charger is switched on and the "
-               "supply is not limited, but no power is delivered.")
+    version = 2
+    meaning = ("A tractor is connected and asking for charge and the charger is switched on, but "
+               "no power is delivered, and the supply does not report that it holds charging "
+               "back. A source that does not report the supply's state at all cannot rule that "
+               "out: its alert is a warning and says so.")
+    earlier = {1: {"meaning": (
+        "A tractor is connected and asking for charge, the charger is switched on and the "
+        "supply is not limited, but no power is delivered.")}}
     causes = ("The charger has a fault or tripped its protection.",
               "The plug or cable makes no contact.", "The tractor's battery refuses the charge.")
     checks = ("Look at the charger's status lights and breaker.",
@@ -332,25 +402,87 @@ class ChargingNoDelivery(Rule):
             power = given.value
             # Nothing is delivered on purpose: a full battery, a charger switched
             # off (tariff delay, operator).
-            on_purpose = soc >= limit["full_pct"] or str(level).lower() in ("off", "0", "l0")
-            if power < limit["power_kw"] and not on_purpose and max(
-                    held_back or 0.0, unserved or 0.0) > limit["power_kw"]:
-                # The supply has nothing left to give: a charger that gets no
-                # share looks like a dead one.  That is no fault -- and no
-                # recovery of one that was found before.
-                yield Finding(charger, None)
-                continue
+            on_purpose = soc >= limit["full_pct"] or str(level).lower() in _LEVEL_OFF
+            supply = {"grid.unmet_charging_kw": held_back, "grid.unmet_kw": unserved}
+            # What the supply does not say is not known -- and is never read as
+            # "nothing is held back".
+            unsaid = sorted(m for m, v in supply.items() if v is None)
+            if power < limit["power_kw"] and not on_purpose:
+                if any(v is not None and v > limit["power_kw"] for v in supply.values()):
+                    # The supply has nothing left to give: a charger that gets no
+                    # share looks like a dead one.  That is no fault -- and no
+                    # recovery of one that was found before
+                    # (charging.supply_limited tells it).
+                    yield Finding(charger, None)
+                    continue
+                if any(view.reported(m) for m in unsaid):
+                    # It was reported before and is late now: a gap proves nothing.
+                    yield Finding(charger, None)
+                    continue
             rated = (view.config.get("chargers") or {}).get(charger)
             yield Finding(
                 charger, power < limit["power_kw"] and not on_purpose,
                 f"{name_of(charger)} delivers nothing to {name_of(tractor)}",
                 f"{name_of(tractor)} is connected at {soc:g} % and asks for charge. The charger "
-                f"is set to {str(level).lower()} and the supply is not limited.",
+                f"is set to {str(level).lower()}"
+                + (". Whether the supply holds charging back is not reported by this source."
+                   if unsaid else " and the supply is not limited."),
                 reading("charger.power_kw", power, "kW"),
                 {"value": limit["power_kw"], "unit": "kW", "meaning": "least delivery expected"},
                 {"tractor": tractor, "soc_pct": soc, "level": level, "rated_kw": rated,
-                 "supply_held_back_kw": held_back, "unserved_kw": unserved},
-                related=(charger, tractor))
+                 "supply_held_back_kw": held_back, "unserved_kw": unserved,
+                 "supply_not_reported": unsaid},
+                related=(charger, tractor), severity="warning" if unsaid else None)
+
+
+class ChargingSupplyLimited(Rule):
+    id, title, severity = "charging.supply_limited", "Charging is held back by the supply", "info"
+    meaning = ("Tractors ask for more charging power than the farm's supply can give: the grid "
+               "cap or, without a grid, the PV output and the stationary battery leave less than "
+               "the chargers would deliver. The supply holds charging back on purpose. Nothing is "
+               "broken; the charge takes longer.")
+    causes = ("Several tractors charge at the same time under the grid cap.",
+              "Other loads take most of what the connection allows.",
+              "An off-grid farm has little PV output and an empty stationary battery.")
+    checks = ("No repair is needed: expect the charge to take longer.",
+              "If it happens every day, move charging or loads to hours with more supply.")
+    metrics = ("grid.unmet_charging_kw", "charger.power_kw", "charger.level", "tractor.charging",
+               "grid.draw_kw", "grid.cap_kw", "grid.pv_kw", "storage.soc_pct")
+    limits = {"held_kw": Limit(0.5, "kW", 0.05, 1000, "held-back charging power worth telling"),
+              "floor_kw": Limit(0.05, "kW", 0, 10, "below this nothing is delivered"),
+              **_timing(10, 5, 30, "farm min")}
+
+    def judge(self, view, limit, status):
+        held = view.get("grid.unmet_charging_kw")
+        if held is None:
+            return [Finding("grid", None)]                  # not reported: nothing is claimed
+        rows = charging_explained(view, limit["floor_kw"])
+        short = [r for r in rows if r["why"] in ("held_back_by_supply", "reduced_by_supply")]
+        draw, cap, pv, island, storage = (view.value(m) for m in (
+            "grid.draw_kw", "grid.cap_kw", "grid.pv_kw", "grid.off_grid", "storage.soc_pct"))
+        why = []
+        if island:
+            why.append("The farm has no grid connection"
+                       + (f"; PV gives {pv:g} kW" if pv is not None else "")
+                       + (f", the stationary battery is at {storage:g} %" if storage is not None
+                          else "") + ".")
+        elif draw is not None and cap is not None:
+            why.append(f"The grid connection carries {draw:g} of the {cap:g} kW it may.")
+        if short:
+            why.append("Affected: " + ", ".join(
+                f"{name_of(r['charger'])} ({name_of(r['tractor'])}, {r['power_kw']:g} kW"
+                + (f" of {r['rated_kw']:g}" if r["rated_kw"] else "") + ")" for r in short[:4])
+                + ".")
+        return [Finding(
+            "grid", held.value >= limit["held_kw"],
+            f"{held.value:g} kW of charging is held back by the supply",
+            " ".join(why) or "The supply reports it; the chargers' own readings are missing.",
+            reading("grid.unmet_charging_kw", held.value, "kW"),
+            {"value": limit["held_kw"], "unit": "kW", "meaning": "worth telling from"},
+            {"chargers": rows, "grid_draw_kw": draw, "grid_cap_kw": cap, "pv_kw": pv,
+             "off_grid": island, "storage_soc_pct": storage},
+            related=["grid", *(r["charger"] for r in short), *(r["tractor"] for r in short)],
+            score=held.value)]
 
 
 class _Since:
@@ -612,16 +744,32 @@ class BatteryConstant(Rule):
             related=still, score=busiest, severity="info", version=1)]
 
 
+#: The intent (harvest_integrations/intent.py) that means a tractor should be on
+#: its way.  Every other one is no stall.
+_TRAVEL = "travel"
+
+
 class TractorStalled(Rule):
     id, title, clock = "tractor.stalled", "Tractor makes no progress", "wall"
-    meaning = ("A tractor is assigned to travel to its task but its odometer has not moved. "
-               "Work, charging and standing without a task are not stalls; turning on the spot "
-               "takes seconds and stays below the limit.")
+    version = 2
+    meaning = ("A tractor is meant to travel -- to its task, to a charger or to its waiting "
+               "place -- but its odometer has not moved. Standing still on purpose is no stall: "
+               "work, charging, waiting for a charger and standing without an errand are told by "
+               "the intent HARVEST reports with the motion. A source without that intent is "
+               "judged as before: assigned to a task and not at it counts as travelling. Turning "
+               "on the spot takes seconds and stays below the limit.")
     causes = ("Another tractor or an obstacle is in the way.", "No route leads to the target.",
               "The vehicle has lost traction.")
     checks = ("Look at the tractor and its surroundings.", "Check its route and the tractors near it.")
-    metrics = ("motion.distance_m", "motion.speed_mps", "motion.activity", "motion.task",
-               "motion.distance_to_task_m", "motion.blocked_reason", "motion.contact_with")
+    metrics = ("motion.distance_m", "motion.speed_mps", "motion.intent", "motion.wait_reason",
+               "motion.activity", "motion.task", "motion.distance_to_task_m",
+               "motion.blocked_reason", "motion.contact_with")
+    earlier = {1: {
+        "meaning": ("A tractor is assigned to travel to its task but its odometer has not moved. "
+                    "Work, charging and standing without a task are not stalls; turning on the "
+                    "spot takes seconds and stays below the limit."),
+        "metrics": ("motion.distance_m", "motion.speed_mps", "motion.activity", "motion.task",
+                    "motion.distance_to_task_m", "motion.blocked_reason", "motion.contact_with")}}
     limits = {"stalled_s": Limit(45, "s", 5, 3600, "time without progress"),
               "progress_m": Limit(1.0, "m", 0.1, 100, "distance that counts as progress"),
               "arrived_m": Limit(3.0, "m", 0, 100, "closer than this to the target is arriving"),
@@ -637,13 +785,25 @@ class TractorStalled(Rule):
                 yield Finding(tractor, None)
                 continue
             left = view.value("motion.distance_to_task_m", tractor)
-            travelling = task.value != "none" and doing.value == "travelling" \
-                and not view.value("motion.at_task", tractor) \
+            away = not view.value("motion.at_task", tractor) \
                 and (left is None or left > limit["arrived_m"])
+            meant = view.get("motion.intent", tractor)
+            if meant is not None:
+                # HARVEST says what the tractor is meant to do, with or without a
+                # task: on its way to a charger it can be stuck as well.
+                travelling = meant.value == _TRAVEL and away
+            elif view.reported("motion.intent", tractor):
+                # Said before and not now: nobody can tell a wait from a stall.
+                memory.clear()
+                yield Finding(tractor, None)
+                continue
+            else:
+                travelling = task.value != "none" and doing.value == "travelling" and away
+            errand = (task.value, meant.value if meant is not None else None)
             anchor = memory.get("anchor")
-            if not travelling or anchor is None or memory.get("task") != task.value \
+            if not travelling or anchor is None or memory.get("task") != errand \
                     or driven.value - anchor[2] >= limit["progress_m"] or driven.value < anchor[2]:
-                memory.update(anchor=(driven.ms, driven.farm, driven.value), task=task.value,
+                memory.update(anchor=(driven.ms, driven.farm, driven.value), task=errand,
                               known=anchor is not None or not travelling)
                 yield Finding(tractor, False if memory["known"] else None)
                 continue
@@ -661,19 +821,139 @@ class TractorStalled(Rule):
                       else f"The simulator reports it blocked: {str(reason).replace('_', ' ')}."
                       if blocked and reason not in (None, "none", "no_progress")
                       else "No obstruction was measured.")
+            on_task = task.value != "none"
             yield Finding(
                 tractor, True, f"{name_of(tractor)} has made no progress for {duration(waited)} "
-                               "while assigned to travel",
-                f"Task {task.value}" + (f", {left:.0f} m from the target. " if left else ". ")
-                + detail,
+                               + ("while assigned to travel" if on_task
+                                  else "on its way to a charger or waiting place"),
+                (f"Task {task.value}" if on_task else "No task: sent by the charging policy")
+                + (f", {left:.0f} m from the target. " if left else ". ") + detail,
                 {"metric": "motion.distance_m", "value": round(driven.value - anchor[2], 2),
                  "unit": "m", "meaning": "driven since"},
                 {"value": limit["stalled_s"], "unit": "s", "meaning": "without progress"},
                 {"task": task.value, "distance_to_target_m": left, "blocked": blocked,
-                 "blocked_reason": reason, "contact_with": touching},
+                 "blocked_reason": reason, "contact_with": touching,
+                 "intent": meant.value if meant is not None else None,
+                 "intent_reported": meant is not None},
                 related=[tractor] + ([touching] if touching in view.assets("motion.distance_m")
                                      else []),
                 score=waited, since=(anchor[0], anchor[1]))
+
+
+class PvBelowExpected(Rule):
+    id, title = "pv.below_expected", "PV output far below the plan"
+    meaning = ("The PV array produces much less than the farm's own plan expects for this hour: "
+               "the installed peak times the configured hourly profile. The plan knows neither "
+               "clouds nor seasons, so a dull day and a fault look the same here; the alert says "
+               "how large the shortfall is and leaves the cause to a look at the array.")
+    causes = ("Heavy cloud, snow or dirt on the modules.",
+              "An inverter or a string is switched off or has tripped.",
+              "The configured peak or profile does not fit the installation.")
+    checks = ("Look at the sky, then at the inverter.",
+              "Compare with the same hour of earlier days in Analytics.")
+    metrics = ("grid.pv_kw",)
+    limits = {"expected_kw": Limit(1.0, "kW", 0.1, 100_000, "judged only when the plan expects this much"),
+              "share_pct": Limit(20, "%", 1, 95, "less than this share of the plan is a shortfall"),
+              **_timing(10, 5, 60, "farm min")}
+
+    @staticmethod
+    def expected(view: RunView, farm_min: float) -> Optional[float]:
+        """What the plan expects at this farm minute, or None where the run does
+        not record its plan."""
+        peak, profile = view.config.get("pv_peak_kw"), view.config.get("pv_profile")
+        if not isinstance(peak, (int, float)) or not isinstance(profile, dict):
+            return None
+        share = profile.get(str(int(farm_min // 60) % 24), 0.0)
+        return float(peak) * float(share) if isinstance(share, (int, float)) else None
+
+    def judge(self, view, limit, status):
+        seen = view.get("grid.pv_kw")
+        expected = None if seen is None or seen.farm is None else self.expected(view, seen.farm)
+        if expected is None:
+            return [Finding("grid", None)]
+        if expected < limit["expected_kw"]:
+            return [Finding("grid", False)]             # night, dawn: nothing to compare with
+        share = 100.0 * seen.value / expected
+        return [Finding(
+            "grid", share < limit["share_pct"],
+            f"PV gives {seen.value:g} kW where the plan expects {expected:g} kW",
+            f"That is {share:.0f} % of the plan for this hour (installed peak "
+            f"{view.config['pv_peak_kw']:g} kW times the configured profile). The plan does not "
+            "know the weather.",
+            reading("grid.pv_kw", seen.value, "kW"),
+            {"value": round(expected * limit["share_pct"] / 100.0, 3), "unit": "kW",
+             "meaning": f"{limit['share_pct']:g} % of the plan"},
+            {"expected_kw": round(expected, 3), "share_pct": round(share, 1),
+             "peak_kw": view.config["pv_peak_kw"],
+             "expected_from": "installed peak x configured hourly profile"},
+            score=100.0 - share)]
+
+
+class PowerBalance(Rule):
+    id, title, category = "power.balance", "Power readings do not add up", "quality"
+    casts_doubt = True
+    meaning = ("On a farm whose every consumer is known, what comes in -- grid, PV, stationary "
+               "battery, tractors that feed the farm -- equals what the loads and chargers take. "
+               "A difference that stays means that a reading is wrong, left out or taken at "
+               "another moment. Judged only for HARVEST's own simulated farm, where all loads are "
+               "configured: on a real farm the difference is whatever is not metered.")
+    causes = ("A device reports a value that stands still, or with the wrong sign or unit.",
+              "A load or a charger exists that the configuration does not name.",
+              "Readings of different devices are seconds apart while powers change.")
+    checks = ("Compare the charts of the meter, the chargers and the loads at that time.",
+              "Check that every consumer of the farm is in the configuration.")
+    metrics = ("grid.draw_kw", "grid.pv_kw", "grid.pv_curtailed_kw", "storage.power_kw",
+               "load.power_kw", "charger.power_kw")
+    limits = {"residual_kw": Limit(0.5, "kW", 0.05, 1000, "a smaller difference is rounding"),
+              "share_pct": Limit(5, "%", 0.5, 50, "or a smaller share of the power that flows"),
+              **_timing(5, 3, 30, "farm min")}
+
+    def applies(self, view: RunView) -> bool:
+        return view.farm_clock and view.run.get("source_kind") == "simulation" \
+            and isinstance(view.config.get("loads"), dict) \
+            and isinstance(view.config.get("chargers"), dict)
+
+    def judge(self, view, limit, status):
+        config = view.config
+        meter, pv = view.get("grid.draw_kw"), view.get("grid.pv_kw")
+        loads = [view.get("load.power_kw", name) for name in config["loads"]]
+        chargers = [view.get("charger.power_kw", name) for name in config["chargers"]]
+        needed = [meter, pv, *loads, *chargers]
+        if any(row is None for row in needed) or not view.together(*needed):
+            return [Finding("grid", None)]
+        # A flow the farm does not have is no part of the sum.  One it has, and
+        # that is not reported now, leaves the sum unknown -- it is not zero.
+        flows = {"grid.pv_curtailed_kw": bool(config.get("off_grid")),
+                 "storage.power_kw": bool(config.get("storage_kwh"))}
+        extra: Dict[str, Optional[float]] = {}
+        for metric, has_it in flows.items():
+            seen = view.get(metric)
+            if seen is None and (has_it or view.reported(metric)):
+                return [Finding("grid", None)]
+            extra[metric] = None if seen is None else seen.value
+        curtailed, storage = extra["grid.pv_curtailed_kw"], extra["storage.power_kw"]
+        into = meter.value + pv.value - (curtailed if curtailed is not None else 0.0) \
+            + (storage if storage is not None else 0.0)
+        taken = sum(row.value for row in loads) + sum(row.value for row in chargers)
+        residual = into - taken
+        through = max(abs(into), abs(taken))
+        allowed = max(limit["residual_kw"], limit["share_pct"] / 100.0 * through)
+        return [Finding(
+            "grid", abs(residual) > allowed,
+            f"{abs(residual):.2f} kW " + ("come in that nobody takes" if residual > 0
+                                          else "are taken that do not come in"),
+            f"Grid {meter.value:g} kW + PV {pv.value:g} kW"
+            + (f" - curtailed {curtailed:g} kW" if curtailed is not None else "")
+            + (f" + storage {storage:g} kW" if storage is not None else "")
+            + f" = {into:.2f} kW in; loads and chargers take {taken:.2f} kW.",
+            {"metric": "power.residual_kw", "value": round(residual, 3), "unit": "kW"},
+            {"value": round(allowed, 3), "unit": "kW",
+             "meaning": f"{limit['residual_kw']:g} kW or {limit['share_pct']:g} % of the flow"},
+            {"grid_kw": meter.value, "pv_kw": pv.value, "pv_curtailed_kw": curtailed,
+             "storage_kw": storage,
+             "loads_kw": {name: row.value for name, row in zip(config["loads"], loads)},
+             "chargers_kw": {name: row.value for name, row in zip(config["chargers"], chargers)}},
+            score=abs(residual))]
 
 
 class TaskMissed(Rule):
@@ -786,9 +1066,16 @@ class TelemetryStale(Rule):
     id, title, category = "telemetry.stale", "Devices stopped reporting", "quality"
     casts_doubt = True
     clock, trigger = "wall", "second"
+    version = 2
     meaning = ("A farm day is running and HARVEST is alive, but some equipment has sent no new "
                "reading. A value that repeats is a reading; silence is not. Alerts that depend "
-               "on the silent equipment are not raised.")
+               "on the silent equipment are not raised. The alert says which kind of silence it "
+               "is: unavailable, when HARVEST itself reports that it cannot reach the device, "
+               "and missing, when nothing arrives and nobody says why.")
+    earlier = {1: {"meaning": (
+        "A farm day is running and HARVEST is alive, but some equipment has sent no new "
+        "reading. A value that repeats is a reading; silence is not. Alerts that depend "
+        "on the silent equipment are not raised.")}}
     causes = ("The device or its network connection is down.",
               "The device's server process has stopped.")
     checks = ("Check power and network of the named devices.",
@@ -869,24 +1156,98 @@ class TelemetryStale(Rule):
                     yield self._finding(view, asset, [asset], newest[asset], now, limit,
                                         f"The simulator no longer reports {name_of(asset)}"
                                         if group == "engine" else
-                                        f"{name_of(asset)} has stopped reporting")
+                                        f"{name_of(asset)} has stopped reporting", group)
             if everything:
                 yield self._finding(view, group, sorted(newest), max(newest.values()), now, limit,
                                     f"{label} stopped reporting"
-                                    if group == "devices" else f"{label} stopped")
+                                    if group == "devices" else f"{label} stopped", group)
             elif len(newest) > 1:
                 yield Finding(group, False)
 
     def _finding(self, view: RunView, asset: str, silent: List[str], last: int, now: int,
-                 limit: Dict[str, float], title: str) -> Finding:
+                 limit: Dict[str, float], title: str, group: str = "devices") -> Finding:
         age = (now - last) / 1000.0
+        # Which kind of silence: HARVEST says itself when it cannot reach a device.
+        away = sorted(a for a in silent if a in view.unreachable) if group == "devices" else []
+        kind = "unavailable" if away and len(away) == len(silent) else "missing"
         return Finding(
             asset, True, title, f"No new reading for {age:.0f} s from {_listed(silent)}. "
-                                "Their charts have a gap.",
+            + ("HARVEST reports that it cannot reach "
+               f"{'it' if len(silent) == 1 else 'them'}. " if kind == "unavailable" else "")
+            + "Their charts have a gap.",
             {"metric": "age", "value": round(age, 1), "unit": "s"},
             {"value": limit["after_s"], "unit": "s", "meaning": "longest silence expected"},
-            {"silent": silent}, related=[asset, *silent] if asset not in silent else silent,
+            {"silent": silent, "class": kind, "unreachable": away},
+            related=[asset, *silent] if asset not in silent else silent,
             score=age, since=(last, view.now_farm))
+
+
+class TelemetryDelayed(Rule):
+    id, title, category = "telemetry.delayed", "Readings arrive late", "quality"
+    severity, clock = "info", "wall"
+    meaning = ("New readings keep arriving, but each is already old when it arrives: the way "
+               "from the device to the history is slow. The values are right; charts and alerts "
+               "lag behind by that much. Only lateness beyond the least this farm day has shown "
+               "counts, so two computers whose clocks disagree raise nothing.")
+    causes = ("The network or the context broker is slow or overloaded.",
+              "A producer sends its readings in late batches.")
+    checks = ("Compare with the other devices: one late device points at its own connection.",
+              "Diagnostics, Communication, shows the broker and the ROS 2 link.")
+    metrics = TelemetryStale.metrics
+    limits = {"late_s": Limit(10, "s", 1, 86_400, "lateness beyond the usual that counts"),
+              **_timing(20, 10, 60, "s")}
+
+    def judge(self, view, limit, status):
+        # A tractor reports twice (battery: a device; motion: the engine) and gets
+        # one verdict, the worst of the two -- as in telemetry.stale.
+        rank, verdicts = {True: 2, None: 1, False: 0}, {}
+        for finding in self._by_group(view, limit):
+            known = verdicts.get(finding.asset_id)
+            if known is None or rank[finding.active] > rank[known.active]:
+                verdicts[finding.asset_id] = finding
+        return list(verdicts.values())
+
+    def _by_group(self, view: RunView, limit: Dict[str, float]) -> Iterable[Finding]:
+        least = view.memory.setdefault(self.id + ".least", {})
+        for group, label, metrics in TelemetryStale.GROUPS:
+            late: Dict[str, Optional[float]] = {}
+            for metric in metrics:
+                for asset in view.assets(metric):
+                    took = view.delay.get((metric, asset)) \
+                        if view.get(metric, asset) is not None else None
+                    if took is None:
+                        late.setdefault(asset, None)        # silent: telemetry.stale's subject
+                        continue
+                    usual = least[(metric, asset)] = min(took, least.get((metric, asset), took))
+                    late[asset] = max(late.get(asset) or 0.0, (took - usual) / 1000.0)
+            known = {a: v for a, v in late.items() if v is not None}
+            over = sorted(a for a, v in known.items() if v >= limit["late_s"])
+            # All of them late: the way they share is slow, which is one thing to say.
+            everything = len(known) > 1 and len(over) == len(known)
+            for asset, beyond in sorted(late.items()):
+                if beyond is None:
+                    yield Finding(asset, None)
+                elif everything:
+                    yield Finding(asset, False)
+                else:
+                    yield self._finding(asset, beyond, limit, f"{name_of(asset)}'s readings "
+                                        "arrive late", [asset])
+            if known:
+                worst = max(known.values())
+                yield self._finding(group, worst if everything else 0.0, limit,
+                                    f"{label} arrive late", sorted(known))
+
+    @staticmethod
+    def _finding(asset: str, beyond: float, limit: Dict[str, float], title: str,
+                 late: List[str]) -> Finding:
+        return Finding(
+            asset, beyond >= limit["late_s"], title,
+            f"Each reading is {beyond:.0f} s older on arrival than the quickest of this farm "
+            "day. The values are right; they are shown that much later.",
+            {"metric": "delay", "value": round(beyond, 1), "unit": "s"},
+            {"value": limit["late_s"], "unit": "s", "meaning": "lateness beyond the usual"},
+            {"class": "delayed", "late": late},
+            related=[asset, *late] if asset not in late else late, score=beyond)
 
 
 class TelemetryFrozen(Rule):
@@ -930,15 +1291,239 @@ class TelemetryFrozen(Rule):
 
 
 # --------------------------------------------------------------------------- #
+#  What is unusual: compared with earlier farm days (experimental)
+# --------------------------------------------------------------------------- #
+class Statistical(Rule):
+    """A rule that compares with a baseline of earlier, comparable farm days
+    (baselines.py).  Without a baseline it judges nothing; its alerts are notes,
+    show the range they were held against and how many days it rests on, and
+    say that the method is experimental."""
+    method, severity, experimental = "statistical", "info", True
+    kind = ""
+
+    def usual(self, view: RunView, key: str) -> Optional[Baseline]:
+        if view.baselines is None:
+            return None
+        found = view.baselines.of(self.kind, view.run, key)
+        return found if found.usable else None
+
+    @staticmethod
+    def compared(usual: Baseline, spreads: float, deviation: float) -> Dict[str, Any]:
+        return {"baseline": usual.describe(spreads), "deviation_spreads": round(deviation, 2),
+                "deviation_pct": None if not usual.median else round(
+                    100.0 * deviation * usual.spread / abs(usual.median), 1),
+                "experimental": True}
+
+    @staticmethod
+    def rests_on(usual: Baseline, what: str) -> str:
+        return (f"Compared with {usual.episodes} {what} of {usual.runs} earlier farm days "
+                "(median and median absolute deviation). Statistical and experimental: it says "
+                "what is unusual, not what is wrong.")
+
+
+class StatChargerPower(Statistical):
+    id, title, kind = "stat.charger_power", "A charge delivers less than usual", "charger_power"
+    meaning = ("A charger delivers clearly less power during a charge than it usually did at "
+               "the same level on earlier, comparable farm days, although the supply holds "
+               "nothing back. Experimental: judged only with at least 20 earlier charges from "
+               "5 farm days, and never while the supply limits charging.")
+    causes = ("The charger derates: heat, a fault in one phase, a worn contact.",
+              "The tractor's battery accepts less than before.",
+              "The farm was changed and the earlier days no longer compare.")
+    checks = ("Compare this charge with earlier ones of the same charger in Analytics.",
+              "Look at the charger and the cable.")
+    metrics = ("charger.power_kw", "charger.level", "charger.occupied_by", "tractor.charging",
+               "grid.unmet_charging_kw")
+    limits = {"deviation": Limit(4, "spreads", 2, 50, "this far below the usual counts"),
+              "min_min": Limit(5, "farm min", 1, 600, "a charge is judged after this long"),
+              **_timing(5, 5, 30, "farm min")}
+
+    def judge(self, view, limit, status):
+        for charger in view.assets("charger.power_kw"):
+            memory = view.remember(self.id, charger)
+            given, level = view.get("charger.power_kw", charger), \
+                view.value("charger.level", charger)
+            tractor = view.value("charger.occupied_by", charger)
+            asking = view.value("tractor.charging", str(tractor)) \
+                if tractor not in (None, "none") else False
+            if given is None or level is None or tractor is None or asking is None \
+                    or given.farm is None:
+                memory.clear()
+                yield Finding(charger, None)
+                continue
+            if not asking or given.value <= FLOOR_KW:
+                memory.clear()
+                yield Finding(charger, False)               # no charge: nothing to compare
+                continue
+            held = view.value("grid.unmet_charging_kw")
+            if held is None or held > FLOOR_KW:
+                # The supply explains a low power, or nobody can say whether it does.
+                memory.clear()
+                yield Finding(charger, None)
+                continue
+            word = str(level).lower()
+            if memory.get("level") != word or memory.get("tractor") != tractor:
+                # The first reading of a charge is its ramp: it begins the charge
+                # and is not part of its mean (as in the baseline).
+                memory.clear()
+                memory.update(level=word, tractor=tractor, began=given.farm, at=given.ms,
+                              sum=0.0, n=0)
+            elif given.ms != memory["at"]:
+                memory.update(at=given.ms, sum=memory["sum"] + given.value, n=memory["n"] + 1)
+            usual = self.usual(view, f"{charger}|{word}")
+            if usual is None or memory["n"] < 3 \
+                    or given.farm - memory["began"] < limit["min_min"]:
+                yield Finding(charger, None)
+                continue
+            mean = memory["sum"] / memory["n"]
+            deviation = usual.deviation(mean)
+            low = usual.band(limit["deviation"])[0]
+            yield Finding(
+                charger, deviation <= -limit["deviation"],
+                f"{name_of(charger)} delivers {mean:.1f} kW where {usual.median:.1f} kW is usual",
+                f"This charge of {name_of(str(tractor))} at level {word} has a mean of "
+                f"{mean:.2f} kW; earlier ones lay around {usual.median:.2f} kW. The supply holds "
+                f"nothing back. {self.rests_on(usual, 'charges')}",
+                {"metric": "charger.power_kw", "value": round(mean, 3), "unit": "kW",
+                 "meaning": "mean of this charge"},
+                {"value": round(low, 3), "unit": "kW", "meaning": "lower end of the usual range"},
+                {"tractor": str(tractor), "level": word, "readings": memory["n"],
+                 **self.compared(usual, limit["deviation"], deviation)},
+                related=[charger, str(tractor)], score=abs(deviation),
+                since=(memory["at"], given.farm))
+
+
+class StatTravelPace(Statistical):
+    id, title, kind = "stat.travel_pace", "A trip took longer than usual", "travel_pace"
+    meaning = ("A tractor needed clearly more time per metre on its way to a task than trips on "
+               "earlier, comparable farm days did. The note is written when the tractor arrives "
+               "and stays for a while. Experimental: judged only with at least 20 earlier trips "
+               "from 5 farm days.")
+    causes = ("The tractor was held up: another tractor, an obstacle, a detour.",
+              "It towed a trailer where earlier trips did not.",
+              "The farm or its routes were changed and the earlier days no longer compare.")
+    checks = ("Look at the tractor's track and speed during the trip in Analytics.",
+              "Look for a stall alert of the same tractor.")
+    metrics = ("motion.task", "motion.at_task", "motion.distance_m")
+    limits = {"deviation": Limit(4, "spreads", 2, 50, "this far above the usual counts"),
+              "shown_min": Limit(30, "farm min", 1, 1440, "how long the note stays after arrival"),
+              **_timing(0, 0, 30, "farm min")}
+
+    def judge(self, view, limit, status):
+        for tractor in view.assets("motion.distance_m"):
+            memory = view.remember(self.id, tractor)
+            task, there, driven = (view.get(m, tractor) for m in (
+                "motion.task", "motion.at_task", "motion.distance_m"))
+            if task is None or there is None or driven is None or driven.farm is None:
+                memory.pop("began", None)               # a gap: this trip cannot be measured
+            elif task.value == "none" or (memory.get("began") or (task.value,))[0] != task.value:
+                memory.pop("began", None)
+                if task.value != "none" and not there.value:
+                    memory["began"] = (task.value, driven.farm, driven.value)
+            elif there.value:
+                began = memory.pop("began", None)
+                usual = self.usual(view, "fleet")
+                if began and usual is not None and driven.value - began[2] >= MIN_TRIP_M \
+                        and driven.farm > began[1]:
+                    minutes, metres = driven.farm - began[1], driven.value - began[2]
+                    memory["last"] = {"task": task.value, "minutes": minutes, "metres": metres,
+                                      "pace": 100.0 * minutes / metres, "farm": driven.farm,
+                                      "ms": driven.ms}
+            elif "began" not in memory:
+                memory["began"] = (task.value, driven.farm, driven.value)
+            last, usual = memory.get("last"), self.usual(view, "fleet")
+            if last is None or usual is None or view.now_farm is None:
+                yield Finding(tractor, None if last is None else False)
+                continue
+            deviation = usual.deviation(last["pace"])
+            fresh = view.now_farm - last["farm"] <= limit["shown_min"]
+            high = usual.band(limit["deviation"])[1]
+            yield Finding(
+                tractor, fresh and deviation >= limit["deviation"],
+                f"{name_of(tractor)} took {last['minutes']:.0f} farm minutes for "
+                f"{last['metres']:.0f} m to {last['task']}",
+                f"That is {last['pace']:.2f} farm minutes per 100 m; earlier trips lay around "
+                f"{usual.median:.2f}. {self.rests_on(usual, 'trips')}",
+                {"metric": "travel.pace", "value": round(last["pace"], 3),
+                 "unit": "farm min per 100 m", "meaning": "this trip"},
+                {"value": round(high, 3), "unit": "farm min per 100 m",
+                 "meaning": "upper end of the usual range"},
+                {"task": last["task"], "minutes": round(last["minutes"], 1),
+                 "metres": round(last["metres"], 1),
+                 **self.compared(usual, limit["deviation"], deviation)},
+                score=abs(deviation), since=(last["ms"], last["farm"]))
+
+
+class StatReadingDelay(Statistical):
+    id, title, kind = "stat.reading_delay", "Readings take longer than usual", "reading_delay"
+    category, clock = "quality", "wall"
+    meaning = ("The readings of a group of devices take clearly longer to arrive than they "
+               "usually did on earlier, comparable farm days. The values are right; everything "
+               "shown lags by that much. Experimental: judged only with at least 20 device-days "
+               "from 5 farm days.")
+    causes = ("The computer, the network or the context broker is busier than before.",
+              "More is published than on the earlier days.")
+    checks = ("Diagnostics, Communication: the broker's and the ROS 2 link's state.",
+              "Compare the load of the computer with earlier days.")
+    metrics = TelemetryStale.metrics
+    limits = {"deviation": Limit(6, "spreads", 2, 100, "this far above the usual counts"),
+              **_timing(30, 20, 120, "s")}
+
+    def judge(self, view, limit, status):
+        for group, metrics in DELAY_METRICS.items():
+            usual = self.usual(view, group)
+            now = []
+            for metric in metrics:
+                for asset in view.assets(metric):
+                    kept = view.delays.get((metric, asset))
+                    if kept is not None and len(kept) >= 10 \
+                            and view.get(metric, asset) is not None:
+                        now.append((float(statistics.median(kept)), asset))
+            if usual is None or not now:
+                yield Finding(group, None)
+                continue
+            worst, asset = max(now)
+            typical = float(statistics.median(value for value, _ in now))
+            deviation = usual.deviation(typical)
+            high = usual.band(limit["deviation"])[1]
+            yield Finding(
+                group, deviation >= limit["deviation"],
+                f"Readings of the {'simulator' if group == 'engine' else 'devices'} take "
+                f"{typical / 1000.0:.1f} s where {usual.median / 1000.0:.1f} s is usual",
+                f"Slowest now: {name_of(asset)} with {worst / 1000.0:.1f} s. "
+                f"{self.rests_on(usual, 'device-days')}",
+                {"metric": "delay", "value": round(typical, 0), "unit": "ms",
+                 "meaning": "median over the group's devices"},
+                {"value": round(high, 0), "unit": "ms", "meaning": "upper end of the usual range"},
+                {"slowest": asset, "slowest_ms": round(worst, 0), "devices": len(now),
+                 "class": "delayed", **self.compared(usual, limit["deviation"], deviation)},
+                score=abs(deviation))
+
+
+# --------------------------------------------------------------------------- #
 #  The services
 # --------------------------------------------------------------------------- #
+def _recorded_form(dds: Dict[str, Any]) -> Optional[str]:
+    """The form the readings in question travel in: a farm day is made of
+    documents; values on their own are a recording only where no farm day is."""
+    forms = {run.get("form") for run in dds.get("runs") or ()}
+    return "documents" if "documents" in forms else "values" if "values" in forms else None
+
+
 def dds_silence(status: Dict[str, Any]) -> Optional[float]:
     """Seconds since the last message over DDS, while a farm day's readings are
-    taken from there and nobody switched ROS 2 off."""
+    taken from there and nobody switched ROS 2 off.
+
+    The last message OF THE FORM THE DAY IS MADE OF.  Plain values travel beside
+    the documents and may go on arriving when those have stopped; they are then
+    kept as a recording of their own, and are no reading of the farm day."""
     dds = status.get("dds") or {}
     if not dds.get("recording") or dds.get("switched_off_ms") is not None:
         return None
-    last = dds.get("received_ms") or status.get("started_ms")
+    form = _recorded_form(dds)
+    heard = dds.get("received_ms") if form is None else (
+        (dds.get("forms") or {}).get(form) or {}).get("received_ms")
+    last = heard or status.get("started_ms")
     return max(0.0, status["updated_ms"] - last) / 1000.0 if last else None
 
 
@@ -1046,12 +1631,17 @@ class DdsInterrupted(Rule):
                "none arrive any more. HARVEST does not switch to its own HTTP mirror unasked: "
                "the history has a gap, and rules about equipment wait.")
     causes = ("The ROS 2 publisher has stopped or is restarting.",
-              "Publisher and broker use different values of ROS_DOMAIN_ID.")
+              "Publisher and broker use different values of ROS_DOMAIN_ID.",
+              "Plain values still arrive, but the numbered documents the farm day is made of "
+              "do not: HARVEST's own node is not the one that publishes.")
     checks = ("Open Diagnostics, ROS 2 integration: it shows the first link that fails.",
               "Read its log: ./run_harvest_dashboard.sh logs ros2-telemetry",
               "Switched off in Diagnostics, ROS 2 hands the readings back to HTTP.")
     limits = {"after_s": Limit(10, "s", 3, 86_400, "longest silence expected"),
               **_timing(0, 6, 60, "s")}
+    earlier = {1: {"causes": ("The ROS 2 publisher has stopped or is restarting.",
+                              "Publisher and broker use different values of ROS_DOMAIN_ID.")}}
+    version = 2
 
     def judge(self, view, limit, status):
         if (status.get("broker") or {}).get("reachable") is False:
@@ -1059,16 +1649,25 @@ class DdsInterrupted(Rule):
         silent = dds_silence(status)
         if silent is None or silent < limit["after_s"]:
             return [Finding("dds", False)]
-        now = status["updated_ms"]
+        now, dds = status["updated_ms"], status.get("dds") or {}
         service = view.value("integration.state", "ros2") if view is not None else None
         known = RosDegraded.words.get(service)
+        # The other form, if it still comes: then a publisher is alive, and what
+        # is missing are the documents.
+        other = ((dds.get("forms") or {}).get("values") or {}).get("received_ms") \
+            if _recorded_form(dds) == "documents" else None
+        beside = other is not None and now - other < limit["after_s"] * 1000
         return [Finding(
             "dds", True, "Readings from ROS 2 have stopped arriving",
-            f"No message over DDS for {duration(silent)}. " + (f"{known} " if known else "")
+            (f"No observation document over DDS for {duration(silent)}. Plain values still "
+             "arrive: a publisher runs, but the numbered documents the farm day is made of do "
+             "not come through. " if beside else f"No message over DDS for {duration(silent)}. ")
+            + (f"{known} " if known else "")
             + "The farm keeps running; readings of this time are missing.",
             {"metric": "age", "value": round(silent, 1), "unit": "s"},
             {"value": limit["after_s"], "unit": "s", "meaning": "longest silence expected"},
-            {"mode": (status.get("dds") or {}).get("mode"), "ros2_service": service}, score=silent,
+            {"mode": dds.get("mode"), "ros2_service": service,
+             "plain_values_arrive": beside}, score=silent,
             since=(int(now - silent * 1000), view.now_farm if view is not None else None))]
 
 
@@ -1079,43 +1678,71 @@ class DdsMessages(Rule):
     clock, trigger, scope = "wall", "second", "service"
     meaning = ("Every message has a number, so a loss has a size. Lost, too large for the broker, "
                "or sent by a second publisher on the same topic: in each case the history lacks "
-               "readings, and says which.")
+               "readings, and says which. An event too large for one message travels as its "
+               "outline and is completed from the record sent over HTTP; only one that stays "
+               "an outline is reported.")
     causes = ("The broker was down for longer than the publisher keeps messages.",
               "The collector was down: the broker keeps the last value only.",
-              "Two ROS 2 nodes publish the same HARVEST topic.")
+              "Two ROS 2 nodes publish the same HARVEST topic.",
+              "The FIWARE mirror, which delivers the whole record of a large event, is not "
+              "running.")
     checks = ("Diagnostics, Communication, lists the lost messages by their numbers.",
               "ros2 topic info -v <topic> lists the publishers.")
     limits = _timing(0, 60, 600, "s")
+    earlier = {1: {
+        "meaning": ("Every message has a number, so a loss has a size. Lost, too large for the "
+                    "broker, or sent by a second publisher on the same topic: in each case the "
+                    "history lacks readings, and says which."),
+        "causes": ("The broker was down for longer than the publisher keeps messages.",
+                   "The collector was down: the broker keeps the last value only.",
+                   "Two ROS 2 nodes publish the same HARVEST topic.")}}
+    version = 2
 
     def __init__(self) -> None:
-        self._seen: Optional[Tuple[int, int]] = None
+        self._seen: Optional[Tuple[int, int, int]] = None
 
     def judge(self, view, limit, status):
         dds = status.get("dds") or {}
         topics = dds.get("topics") or []
         lost = sum(int(t.get("missing") or 0) for t in topics)
-        large = sum(int(t.get("withheld") or 0) for t in topics) \
+        # What was held back from an EVENT is not missing where its record came
+        # over HTTP; what still is, the outlines say.
+        large = sum(int(t.get("withheld") or 0) for t in topics if t.get("kind") != "event") \
             + int((status.get("rejected") or {}).get("dds_oversized") or 0)
+        outlines = dds.get("outlines") or {}
+        waited = status["updated_ms"] - int(outlines.get("newest_ms") or status["updated_ms"])
+        bare = int(outlines.get("count") or 0) if waited >= OUTLINE_WAIT_MS else (
+            self._seen[2] if self._seen else 0)
         rivals = sorted(dds.get("second_publisher") or {})
-        before, self._seen = self._seen, (lost, large)
+        before, self._seen = self._seen, (lost, large, bare)
         if before is None:
             before = self._seen                         # what is older is no news
         new_lost, new_large = max(0, lost - before[0]), max(0, large - before[1])
+        new_bare = max(0, bare - before[2])
         if rivals:
             title, detail = "Two publishers send the same ROS 2 topic", (
                 f"{_listed(rivals)}. The newer one counts; the other's messages are refused.")
         elif new_large:
             title, detail = "A ROS 2 message was too large for the broker", (
                 "Its readings are missing. The gap says from which device.")
+        elif new_bare:
+            title = (f"The details of {new_bare} event{'s' if new_bare != 1 else ''} "
+                     "did not arrive")
+            detail = ("Too large for one ROS 2 message, and the whole record has not come over "
+                      "HTTP. The history has what happened and when, and marks the event as "
+                      "incomplete.")
         else:
             title = f"{new_lost} ROS 2 message{'s' if new_lost != 1 else ''} never arrived"
             detail = "Their numbers are missing. The gap says from which device and when."
         return [Finding(
-            "dds", bool(rivals or new_large or new_lost), title, detail,
-            {"metric": "dds.messages", "value": new_lost + new_large, "unit": "messages"},
+            "dds", bool(rivals or new_large or new_lost or new_bare), title, detail,
+            {"metric": "dds.messages", "value": new_lost + new_large + new_bare,
+             "unit": "messages"},
             {"value": 0, "unit": "messages", "meaning": "lost or refused"},
-            {"lost_in_all": lost, "too_large_in_all": large, "topics": rivals},
-            score=new_lost + new_large + len(rivals), since=(status["updated_ms"], None))]
+            {"lost_in_all": lost, "too_large_in_all": large, "incomplete_events": bare,
+             "topics": rivals},
+            score=new_lost + new_large + new_bare + len(rivals),
+            since=(status["updated_ms"], None))]
 
 
 class RosDegraded(Rule):
@@ -1157,10 +1784,12 @@ class RosDegraded(Rule):
 
 
 RULES: Tuple[Rule, ...] = (
-    ChargingNoDelivery(), OffgridImport(), GridOverCap(), TractorStalled(), TaskMissed(),
-    BatteryEmpty(), BatteryInconsistent(), AssignmentConflict(), ChargerOccupancy(), TelemetryStale(),
-    TelemetryFrozen(),
-    BatteryConstant(), EventsLost(), FiwareDegraded(), HistoryOverloaded(), DdsInterrupted(),
+    ChargingNoDelivery(), ChargingSupplyLimited(), OffgridImport(), GridOverCap(),
+    PvBelowExpected(), TractorStalled(), TaskMissed(),
+    BatteryEmpty(), BatteryInconsistent(), AssignmentConflict(), ChargerOccupancy(),
+    PowerBalance(), TelemetryStale(), TelemetryDelayed(), TelemetryFrozen(),
+    BatteryConstant(), StatChargerPower(), StatTravelPace(), StatReadingDelay(),
+    EventsLost(), FiwareDegraded(), HistoryOverloaded(), DdsInterrupted(),
     DdsMessages(), RosDegraded())
 BY_ID: Dict[str, Rule] = {rule.id: rule for rule in RULES}
 
@@ -1260,6 +1889,8 @@ class Engine:
         self.failures: Dict[str, Dict[str, Any]] = {}
         self._tracks: Dict[Tuple[Optional[str], str, str], _Track] = {}
         self._recent: Dict[Tuple[Optional[str], str, str], Dict[str, Any]] = {}
+        #: What is usual on this farm, for the statistical rules.
+        self.baselines = Baselines(store.db, casts_doubt, now)
         self._resume()
 
     def _resume(self) -> None:
@@ -1285,6 +1916,7 @@ class Engine:
             if run is None or run["state"] == "closed":
                 return None
             view = self.views[run_id] = RunView(run)
+            view.baselines = self.baselines
             for row in self.store.db.execute(
                     "SELECT subject, tractor_id, ms, farm FROM events WHERE run_id = ? "
                     "AND kind = 'task.missed'", (run_id,)).fetchall():
@@ -1307,6 +1939,12 @@ class Engine:
                 if event["run_id"] == run_id and event["kind"] == "task.missed":
                     view.missed[str(event["subject"])] = {
                         "ms": event["ms"], "farm": event["farm"], "tractor": event["tractor_id"]}
+            if view.active:
+                for asset, at_ms, reached in getattr(result, "reachable", ()):
+                    if reached:
+                        view.unreachable.pop(asset, None)
+                    else:
+                        view.unreachable.setdefault(asset, at_ms)
             rows = sorted((o for o in result.observations if o.run_id == run_id),
                           key=lambda o: o.ms)
             start: Optional[int] = None

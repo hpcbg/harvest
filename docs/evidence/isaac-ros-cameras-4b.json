@@ -1,0 +1,169 @@
+{
+  "schema": "harvest-isaac-ros-cameras-selftest/1",
+  "measured_utc": "2027-01-01T05:44:01Z",
+  "isaac": "harvest-isaac/2.0",
+  "tractor": "tractor_selftest",
+  "asked_hz": 5.0,
+  "network": {
+    "domain_id": "68",
+    "scope": "loopback",
+    "rmw": "rmw_fastrtps_cpp",
+    "where": "Isaac Sim's own ROS 2 node, on the host"
+  },
+  "without_subscriber": {
+    "render_products": 0,
+    "pictures_sent": 0
+  },
+  "with_subscriber": {
+    "seconds": 15.3,
+    "render_products": 2,
+    "pictures_received": {
+      "front": 75,
+      "rear": 75
+    },
+    "received_hz": {
+      "front": 5.0,
+      "rear": 5.0
+    },
+    "camera_info_received": 150,
+    "transforms_received": 77,
+    "pictures_without_camera_info_of_the_same_stamp": 0,
+    "pictures_without_transform_of_the_same_stamp": 0,
+    "pictures_of_one_colour": 75,
+    "static_transforms": [
+      "map -> tractor_selftest/odom",
+      "tractor_selftest/base_link -> tractor_selftest/camera_front_link",
+      "tractor_selftest/base_link -> tractor_selftest/camera_rear_link",
+      "tractor_selftest/camera_front_link -> tractor_selftest/camera_front_optical_frame",
+      "tractor_selftest/camera_rear_link -> tractor_selftest/camera_rear_optical_frame"
+    ]
+  },
+  "after_the_subscriber_left": {
+    "render_products": 0,
+    "pictures_sent_afterwards": 0,
+    "linger_s": 2.0
+  },
+  "joined_to_a_step": {
+    "pictures": 170,
+    "by_reference_time": 170,
+    "steps_behind": {
+      "min": 1,
+      "median": 2,
+      "max": 2
+    }
+  },
+  "against_the_renderer": {
+    "what": "the optical frame from odom -> base_link at the picture's stamp and the fixed camera transforms, against the camera pose of Isaac's CameraParams annotator for the same frame",
+    "pictures": 170,
+    "max_m": 0.0001,
+    "max_deg": 0.005,
+    "in_motion": {
+      "pictures": 170,
+      "of_them_while_turning": 92,
+      "joined_step_fits_best": 170,
+      "median_error_of_the_joined_step": {
+        "m": 0.0,
+        "deg": 0.0
+      },
+      "median_error_one_step_earlier": {
+        "m": 0.02878,
+        "deg": 0.3043
+      },
+      "median_error_one_step_later": {
+        "m": 0.02783,
+        "deg": 0.3055
+      },
+      "where_a_neighbour_fitted_about_as_well": []
+    },
+    "focal_length_px": {
+      "renderer": 320.0
+    }
+  },
+  "report_while_listening": {
+    "schema": "harvest-isaac-ros-cameras/1",
+    "enabled": true,
+    "mode": "on_demand",
+    "network": {
+      "domain_id": "68",
+      "scope": "loopback",
+      "rmw": "rmw_fastrtps_cpp",
+      "where": "Isaac Sim's own ROS 2 node, on the host"
+    },
+    "rate_hz": 5.0,
+    "budget": 6,
+    "tf": "full",
+    "encoding": "rgb8",
+    "qos": "reliable, volatile, keep last 1",
+    "rendering": 2,
+    "streams": {
+      "tractor_selftest": {
+        "front": {
+          "state": "publishing",
+          "subscribers": 1,
+          "published": 75,
+          "rate_hz": 5.01,
+          "last_stamp_unix": 1798782235.729
+        },
+        "rear": {
+          "state": "publishing",
+          "subscribers": 1,
+          "published": 75,
+          "rate_hz": 5.01,
+          "last_stamp_unix": 1798782235.729
+        }
+      }
+    },
+    "sent": {
+      "images": 150,
+      "camera_info": 150,
+      "transforms": 77,
+      "static": 1
+    },
+    "skipped": {
+      "not_ready": 4,
+      "same_frame": 0,
+      "no_pose": 0,
+      "unknown_step": 0,
+      "disagrees": 0
+    },
+    "sync": {
+      "mode": "reference_time",
+      "reference_time": 150,
+      "newest_step": 0,
+      "lag_steps": {
+        "last": 2.0,
+        "max": 2.0
+      },
+      "lag_s": {
+        "last": 0.0255,
+        "max": 0.0339
+      }
+    },
+    "tf_check": {
+      "frames": 150,
+      "metres": {
+        "last": 0.0,
+        "max": 0.0001
+      },
+      "degrees": {
+        "last": 0.0,
+        "max": 0.005
+      },
+      "tolerance": {
+        "metres": 0.005,
+        "degrees": 0.05
+      },
+      "outside": 0,
+      "withheld": 0,
+      "recent_outside": [],
+      "against": "the camera the renderer used for the frame (CameraParams)"
+    },
+    "intrinsics_check_px": {
+      "last": 0.0,
+      "max": 0.0
+    },
+    "problems": []
+  },
+  "problems": [],
+  "passed": true
+}

@@ -1,0 +1,632 @@
+{
+  "schema": "harvest-energy-calibration-fit/1.0",
+  "generated_at": "2027-01-01T01:09:37Z",
+  "input": {
+    "kind": "csv-file",
+    "file": "telemetry/telemetria_mision_63.csv",
+    "sha256": "7253fbc8b4d5e2f8d269670631901492afb87ab2a3f470fda6f384b02d482d5c",
+    "messages": 56428
+  },
+  "applied_to_config": false,
+  "note": "A report, not a setting: nothing here is written to config.yaml or config.local.yaml.",
+  "state": "ok",
+  "mission_ids": [
+    "63"
+  ],
+  "tractor_ids": [
+    "1"
+  ],
+  "nominal": {
+    "pto_power_kw": 10.0,
+    "driving_kwh_per_km": 0.5,
+    "idle_kwh_per_h": 0.3,
+    "model_kwh": 27.374,
+    "measured_kwh": 19.927,
+    "error_pct": 37.4,
+    "terms_kwh": {
+      "pto_active": 26.386,
+      "driving_no_pto": 0.498,
+      "idle": 0.49
+    }
+  },
+  "data": {
+    "blocks": 6,
+    "days": 3,
+    "hours": {
+      "pto_on": 2.503,
+      "driving_pto_off": 0.361,
+      "standing_pto_off": 1.633
+    },
+    "km": {
+      "pto_on": 2.704,
+      "driving_pto_off": 0.996
+    },
+    "measured_kwh": {
+      "pto_on": 17.869,
+      "driving_pto_off": 1.435,
+      "standing_pto_off": 0.623
+    }
+  },
+  "forms": {
+    "pto": {
+      "state": "fitted",
+      "parameters": {
+        "pto_load_factor": 0.6598,
+        "pto_draw_kw": 6.598,
+        "driving_kwh_per_km": 0.5,
+        "idle_kwh_per_h": 0.3,
+        "fitted": [
+          "pto_load_factor"
+        ]
+      },
+      "flags": [],
+      "in_sample": {
+        "model_kwh": 18.857,
+        "measured_kwh": 19.927,
+        "error_pct": -5.4,
+        "terms_kwh": {
+          "pto_active": 17.869,
+          "driving_no_pto": 0.498,
+          "idle": 0.49
+        },
+        "note": "the fit applied to the data it was made from: shows that the arithmetic is right, and nothing about how good the calibration is"
+      },
+      "held_out": {
+        "by_day": {
+          "state": "done",
+          "unit": "day",
+          "folds": [
+            {
+              "held_out": "2026-05-12",
+              "hours": 1.161,
+              "measured_kwh": 5.981,
+              "state": "predicted",
+              "predicted_kwh": 4.902,
+              "error_pct": -18.0,
+              "nominal_kwh": 7.342,
+              "nominal_error_pct": 22.8,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6352,
+                "pto_draw_kw": 6.352,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            },
+            {
+              "held_out": "2026-05-13",
+              "hours": 2.24,
+              "measured_kwh": 8.522,
+              "state": "predicted",
+              "predicted_kwh": 9.052,
+              "error_pct": 6.2,
+              "nominal_kwh": 12.494,
+              "nominal_error_pct": 46.6,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6974,
+                "pto_draw_kw": 6.974,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            },
+            {
+              "held_out": "2026-05-14",
+              "hours": 1.096,
+              "measured_kwh": 5.424,
+              "state": "predicted",
+              "predicted_kwh": 5.142,
+              "error_pct": -5.2,
+              "nominal_kwh": 7.537,
+              "nominal_error_pct": 39.0,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6564,
+                "pto_draw_kw": 6.564,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            }
+          ],
+          "pooled_error_pct": -4.2,
+          "weighted_abs_error_pct": 9.5,
+          "worst": {
+            "held_out": "2026-05-12",
+            "error_pct": -18.0,
+            "measured_kwh": 5.981
+          },
+          "nominal_pooled_error_pct": 37.4,
+          "nominal_weighted_abs_error_pct": 37.4,
+          "parameter_range": {
+            "pto_load_factor": [
+              0.6352,
+              0.6974
+            ],
+            "driving_kwh_per_km": [
+              0.5,
+              0.5
+            ],
+            "idle_kwh_per_h": [
+              0.3,
+              0.3
+            ]
+          },
+          "note": "fitted without the part that is predicted, but to the same tractor, implement, field and days: stability inside one mission, NOT an independent validation"
+        },
+        "by_block": {
+          "state": "done",
+          "unit": "block",
+          "folds": [
+            {
+              "held_out": "1 (05-12 09:04)",
+              "hours": 0.506,
+              "measured_kwh": 3.18,
+              "state": "predicted",
+              "predicted_kwh": 2.416,
+              "error_pct": -24.0,
+              "nominal_kwh": 3.577,
+              "nominal_error_pct": 12.5,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6428,
+                "pto_draw_kw": 6.428,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            },
+            {
+              "held_out": "2 (05-12 10:01)",
+              "hours": 0.655,
+              "measured_kwh": 2.801,
+              "state": "predicted",
+              "predicted_kwh": 2.583,
+              "error_pct": -7.8,
+              "nominal_kwh": 3.765,
+              "nominal_error_pct": 34.4,
+              "fitted_without_it": {
+                "pto_load_factor": 0.656,
+                "pto_draw_kw": 6.56,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            },
+            {
+              "held_out": "3 (05-13 11:25)",
+              "hours": 0.163,
+              "measured_kwh": 0.193,
+              "state": "predicted",
+              "predicted_kwh": 0.128,
+              "error_pct": -33.7,
+              "nominal_kwh": 0.139,
+              "nominal_error_pct": -28.0,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6601,
+                "pto_draw_kw": 6.601,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            },
+            {
+              "held_out": "4 (05-13 13:47)",
+              "hours": 0.236,
+              "measured_kwh": 0.367,
+              "state": "predicted",
+              "predicted_kwh": 0.288,
+              "error_pct": -21.7,
+              "nominal_kwh": 0.379,
+              "nominal_error_pct": 3.3,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6594,
+                "pto_draw_kw": 6.594,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            },
+            {
+              "held_out": "5 (05-13 14:22)",
+              "hours": 1.841,
+              "measured_kwh": 7.962,
+              "state": "predicted",
+              "predicted_kwh": 8.618,
+              "error_pct": 8.2,
+              "nominal_kwh": 11.976,
+              "nominal_error_pct": 50.4,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6968,
+                "pto_draw_kw": 6.968,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            },
+            {
+              "held_out": "6 (05-14 07:22)",
+              "hours": 1.096,
+              "measured_kwh": 5.424,
+              "state": "predicted",
+              "predicted_kwh": 5.142,
+              "error_pct": -5.2,
+              "nominal_kwh": 7.537,
+              "nominal_error_pct": 39.0,
+              "fitted_without_it": {
+                "pto_load_factor": 0.6564,
+                "pto_draw_kw": 6.564,
+                "driving_kwh_per_km": 0.5,
+                "idle_kwh_per_h": 0.3,
+                "fitted": [
+                  "pto_load_factor"
+                ]
+              }
+            }
+          ],
+          "pooled_error_pct": -3.8,
+          "weighted_abs_error_pct": 10.4,
+          "worst": {
+            "held_out": "3 (05-13 11:25)",
+            "error_pct": -33.7,
+            "measured_kwh": 0.193
+          },
+          "nominal_pooled_error_pct": 37.4,
+          "nominal_weighted_abs_error_pct": 37.9,
+          "parameter_range": {
+            "pto_load_factor": [
+              0.6428,
+              0.6968
+            ],
+            "driving_kwh_per_km": [
+              0.5,
+              0.5
+            ],
+            "idle_kwh_per_h": [
+              0.3,
+              0.3
+            ]
+          },
+          "note": "fitted without the part that is predicted, but to the same tractor, implement, field and days: stability inside one mission, NOT an independent validation"
+        }
+      }
+    },
+    "full": {
+      "state": "fitted",
+      "parameters": {
+        "pto_load_factor": 0.5582,
+        "pto_draw_kw": 5.582,
+        "driving_kwh_per_km": 1.4408,
+        "idle_kwh_per_h": 0.3815,
+        "fitted": [
+          "pto_load_factor",
+          "driving_kwh_per_km",
+          "idle_kwh_per_h"
+        ]
+      },
+      "flags": [
+        "driving_kwh_per_km is low confidence: 0.36 h and 1.00 km of driving with the PTO off",
+        "driving_kwh_per_km was measured at 2.8 km/h; HARVEST applies it to transit at 10 km/h, which the data do not cover"
+      ],
+      "in_sample": {
+        "model_kwh": 19.927,
+        "measured_kwh": 19.927,
+        "error_pct": 0.0,
+        "terms_kwh": {
+          "pto_active": 17.869,
+          "driving_no_pto": 1.435,
+          "idle": 0.623
+        },
+        "note": "the fit applied to the data it was made from: shows that the arithmetic is right, and nothing about how good the calibration is; zero by construction for this form"
+      },
+      "held_out": {
+        "by_day": {
+          "state": "done",
+          "unit": "day",
+          "folds": [
+            {
+              "held_out": "2026-05-12",
+              "hours": 1.161,
+              "measured_kwh": 5.981,
+              "state": "predicted",
+              "predicted_kwh": 5.235,
+              "error_pct": -12.5,
+              "nominal_kwh": 7.342,
+              "nominal_error_pct": 22.8,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5473,
+                "pto_draw_kw": 5.473,
+                "driving_kwh_per_km": 1.3247,
+                "idle_kwh_per_h": 0.355,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            },
+            {
+              "held_out": "2026-05-13",
+              "hours": 2.24,
+              "measured_kwh": 8.522,
+              "state": "predicted",
+              "predicted_kwh": 9.617,
+              "error_pct": 12.8,
+              "nominal_kwh": 12.494,
+              "nominal_error_pct": 46.6,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5663,
+                "pto_draw_kw": 5.663,
+                "driving_kwh_per_km": 1.6684,
+                "idle_kwh_per_h": 0.4117,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            },
+            {
+              "held_out": "2026-05-14",
+              "hours": 1.096,
+              "measured_kwh": 5.424,
+              "state": "predicted",
+              "predicted_kwh": 5.349,
+              "error_pct": -1.4,
+              "nominal_kwh": 7.537,
+              "nominal_error_pct": 39.0,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5611,
+                "pto_draw_kw": 5.611,
+                "driving_kwh_per_km": 1.3962,
+                "idle_kwh_per_h": 0.3914,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            }
+          ],
+          "pooled_error_pct": 1.4,
+          "weighted_abs_error_pct": 9.6,
+          "worst": {
+            "held_out": "2026-05-13",
+            "error_pct": 12.8,
+            "measured_kwh": 8.522
+          },
+          "nominal_pooled_error_pct": 37.4,
+          "nominal_weighted_abs_error_pct": 37.4,
+          "parameter_range": {
+            "pto_load_factor": [
+              0.5473,
+              0.5663
+            ],
+            "driving_kwh_per_km": [
+              1.3247,
+              1.6684
+            ],
+            "idle_kwh_per_h": [
+              0.355,
+              0.4117
+            ]
+          },
+          "note": "fitted without the part that is predicted, but to the same tractor, implement, field and days: stability inside one mission, NOT an independent validation"
+        },
+        "by_block": {
+          "state": "done",
+          "unit": "block",
+          "folds": [
+            {
+              "held_out": "1 (05-12 09:04)",
+              "hours": 0.506,
+              "measured_kwh": 3.18,
+              "state": "predicted",
+              "predicted_kwh": 2.625,
+              "error_pct": -17.5,
+              "nominal_kwh": 3.577,
+              "nominal_error_pct": 12.5,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5511,
+                "pto_draw_kw": 5.511,
+                "driving_kwh_per_km": 1.3562,
+                "idle_kwh_per_h": 0.3416,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            },
+            {
+              "held_out": "2 (05-12 10:01)",
+              "hours": 0.655,
+              "measured_kwh": 2.801,
+              "state": "predicted",
+              "predicted_kwh": 2.734,
+              "error_pct": -2.4,
+              "nominal_kwh": 3.765,
+              "nominal_error_pct": 34.4,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5559,
+                "pto_draw_kw": 5.559,
+                "driving_kwh_per_km": 1.4295,
+                "idle_kwh_per_h": 0.401,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            },
+            {
+              "held_out": "3 (05-13 11:25)",
+              "hours": 0.163,
+              "measured_kwh": 0.193,
+              "state": "predicted",
+              "predicted_kwh": 0.276,
+              "error_pct": 42.9,
+              "nominal_kwh": 0.139,
+              "nominal_error_pct": -28.0,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5495,
+                "pto_draw_kw": 5.495,
+                "driving_kwh_per_km": 1.5235,
+                "idle_kwh_per_h": 0.3773,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            },
+            {
+              "held_out": "4 (05-13 13:47)",
+              "hours": 0.236,
+              "measured_kwh": 0.367,
+              "state": "predicted",
+              "predicted_kwh": 0.383,
+              "error_pct": 4.3,
+              "nominal_kwh": 0.379,
+              "nominal_error_pct": 3.3,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5577,
+                "pto_draw_kw": 5.577,
+                "driving_kwh_per_km": 1.4414,
+                "idle_kwh_per_h": 0.3975,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            },
+            {
+              "held_out": "5 (05-13 14:22)",
+              "hours": 1.841,
+              "measured_kwh": 7.962,
+              "state": "predicted",
+              "predicted_kwh": 8.85,
+              "error_pct": 11.2,
+              "nominal_kwh": 11.976,
+              "nominal_error_pct": 50.4,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5848,
+                "pto_draw_kw": 5.848,
+                "driving_kwh_per_km": 1.4988,
+                "idle_kwh_per_h": 0.3852,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            },
+            {
+              "held_out": "6 (05-14 07:22)",
+              "hours": 1.096,
+              "measured_kwh": 5.424,
+              "state": "predicted",
+              "predicted_kwh": 5.349,
+              "error_pct": -1.4,
+              "nominal_kwh": 7.537,
+              "nominal_error_pct": 39.0,
+              "fitted_without_it": {
+                "pto_load_factor": 0.5611,
+                "pto_draw_kw": 5.611,
+                "driving_kwh_per_km": 1.3962,
+                "idle_kwh_per_h": 0.3914,
+                "fitted": [
+                  "pto_load_factor",
+                  "driving_kwh_per_km",
+                  "idle_kwh_per_h"
+                ]
+              }
+            }
+          ],
+          "pooled_error_pct": 1.5,
+          "weighted_abs_error_pct": 8.4,
+          "worst": {
+            "held_out": "3 (05-13 11:25)",
+            "error_pct": 42.9,
+            "measured_kwh": 0.193
+          },
+          "nominal_pooled_error_pct": 37.4,
+          "nominal_weighted_abs_error_pct": 37.9,
+          "parameter_range": {
+            "pto_load_factor": [
+              0.5495,
+              0.5848
+            ],
+            "driving_kwh_per_km": [
+              1.3562,
+              1.5235
+            ],
+            "idle_kwh_per_h": [
+              0.3416,
+              0.401
+            ]
+          },
+          "note": "fitted without the part that is predicted, but to the same tractor, implement, field and days: stability inside one mission, NOT an independent validation"
+        }
+      }
+    }
+  },
+  "cross_check": {
+    "pto_draw_net_of_driving_kw": 5.582,
+    "pto_on_standing_kw": 5.517,
+    "standing_hours": 0.31,
+    "difference_pct": 1.2,
+    "note": "two ways to the PTO draw from the same mission: what is left of the energy with the PTO on after the measured cost of driving, and the mean power with the PTO on while standing. Agreement supports adding PTO and driving as the model does; it is not a second mission."
+  },
+  "recommended": {
+    "form": "pto",
+    "why": "the PTO factor alone: the data do not carry a number of their own for driving and for standing",
+    "config": {
+      "tractors": {
+        "model": {
+          "calibration": {
+            "enabled": true,
+            "pto_load_factor": 0.66,
+            "source": "mission 63, pto form; held-out days 9.5 % (worst -18 %)",
+            "fitted_on": [
+              "7253fbc8b4d5e2f8d269670631901492afb87ab2a3f470fda6f384b02d482d5c"
+            ],
+            "validation": "within_mission"
+          }
+        }
+      }
+    },
+    "yaml": "tractors:\n  model:\n    calibration:\n      enabled: true\n      pto_load_factor: 0.66\n      source: mission 63, pto form; held-out days 9.5 % (worst -18 %)\n      fitted_on:\n      - 7253fbc8b4d5e2f8d269670631901492afb87ab2a3f470fda6f384b02d482d5c\n      validation: within_mission\n",
+    "for_file": "config.local.yaml (or a HARVEST_CONFIG_PROFILE overlay)"
+  },
+  "validation": {
+    "level": "within_mission",
+    "in_sample": "the fit applied to the data it was made from: shows that the arithmetic is right, and nothing about how good the calibration is",
+    "within_mission": "fitted without the part that is predicted, but to the same tractor, implement, field and days: stability inside one mission, NOT an independent validation",
+    "independent": {
+      "state": "not_available",
+      "why": "no mission that had no part in the fit was given (--check): the calibration is not independently validated"
+    }
+  },
+  "limits": [
+    "One tractor, one implement, one field, one week: a factor for PTO work is applied to every task that uses the PTO, whatever the implement.",
+    "Standing is billed by HARVEST day and night; the measured tractor is switched off at night (docs/telemetry.md). No calibration of idle_kwh_per_h mends that.",
+    "Distance per block is the speed integral scaled to the LifetimeKm counter of the whole mission (0.1 km resolution); the export has no GPS."
+  ],
+  "config_file": "/data/o-cei/harvest/config.yaml"
+}

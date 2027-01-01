@@ -9,6 +9,12 @@ Runs ONLY on the Kit simulation thread.
   annotator for exactly those cameras.  ``release()`` frees them.  Nothing is
   rendered for a mount nobody asked for.
 * ``frames()`` -- the newest RGB arrays of the requested mounts.
+* ``claim(consumer, cameras)`` -- the same for somebody else at the same time:
+  the operator's view (or the data-set recorder) is ``request``, the ROS 2
+  publisher (``ros_cameras.py``) claims under its own name.  A camera two of
+  them want is rendered once; one that nobody wants any more is freed.
+* ``frame(tractor, mount)`` -- pixels together with ISAAC'S OWN account of the
+  frame: the time of the state it shows and the camera it was rendered with.
 
 The spectator camera, the viewport and the browser preview are not touched:
 these are separate render products of separate cameras.
@@ -27,7 +33,7 @@ its own base-link frame and gets no cameras (reported, not guessed).
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from harvest_integrations.farm import sensors
 from harvest_integrations.farm.vehicle import VEHICLE
@@ -35,6 +41,13 @@ from harvest_integrations.farm.vehicle import VEHICLE
 _APERTURE_MM = 20.955
 RENDERER_ID = "isaac-sim-rtx"
 _LOG = "[harvest-onboard]"
+#: (tractor, mount): one camera.
+Key = Tuple[str, str]
+#: Under this name ``request`` claims: the operator's view and the data-set
+#: recorder, of which a process has one.
+OPERATOR = "operator"
+#: What a frame brings beside its pixels when asked to -> Isaac's annotator.
+EXTRAS = {"reference": "ReferenceTime", "camera": "CameraParams"}
 
 
 def vehicle_scale(model: Any) -> float:
@@ -74,19 +87,21 @@ class OnboardSensors:
         self.scale = vehicle_scale(model)
         self.paths: Dict[Tuple[str, str], str] = {}
         self.problems: List[str] = []
+        #: What ``request`` asked for (the operator's view): (tractor, mounts).
         self.active: Optional[Tuple[str, Tuple[str, ...]]] = None
-        self._products: Dict[str, Any] = {}
-        self._annotators: Dict[str, Any] = {}
+        self._claims: Dict[str, Tuple[Key, ...]] = {}       # consumer -> the cameras it wants
+        self._streams: Dict[Key, Dict[str, Any]] = {}       # camera -> render product, annotators
         self.markers_hidden = False
-        self.allocations = 0
-        self.releases = 0
+        self.allocations = 0                                # render products made ...
+        self.releases = 0                                   # ... and given back
         self.intrinsics_ok: Optional[bool] = None
 
     # ------------------------------------------------------------ authoring --
     def author(self, stage: Any, world: Any) -> None:
-        """Stage stopped.  Any render product of the previous stage is released."""
+        """Stage stopped.  Any render product of the previous stage is released,
+        whoever asked for it: its camera is gone."""
         from pxr import Gf, UsdGeom                              # noqa: PLC0415
-        self.release()
+        self.release_all()
         self.paths.clear()
         self.problems = []
         if self.model.provider != "procedural":
@@ -123,50 +138,119 @@ class OnboardSensors:
             self.problems.append(f"authored intrinsics differ from the manifest by {worst:.3f} px")
 
     # ------------------------------------------------------------- capture --
+    def claim(self, consumer: str, cameras: Iterable[Key], extras: bool = False) -> List[Key]:
+        """``consumer`` wants exactly these (tractor, mount) cameras rendered
+        from now on, and none else on its account.  Returns those that are.
+
+        ``extras``: every frame also brings Isaac's reference time and the
+        camera the renderer used (``frame``).  A camera somebody else renders
+        already is shared, and gets them added.
+        """
+        want = tuple(dict.fromkeys((str(t), str(m)) for t, m in cameras))
+        known = tuple(key for key in want if key in self.paths)
+        for key in known:                       # the new ones first: the markers do not blink
+            stream = self._streams.get(key)
+            if stream is None:
+                stream = self._allocate(key)
+            if stream is not None and extras:
+                self._add_extras(key, stream)
+        if known:
+            self._claims[consumer] = known
+        else:
+            self._claims.pop(consumer, None)
+        wanted = {key for keys in self._claims.values() for key in keys}
+        for key in [key for key in self._streams if key not in wanted]:
+            self._free(key)
+        self._show_task_markers(not self._streams)
+        return [key for key in known if key in self._streams]
+
+    def claimed(self, consumer: str) -> List[Key]:
+        return [key for key in self._claims.get(consumer, ()) if key in self._streams]
+
     def request(self, tractor: str, mounts: Sequence[str]) -> bool:
-        """Render exactly these mounts of this tractor from now on."""
+        """Render exactly these mounts of this tractor from now on (the
+        operator's view and the data-set recorder: one tractor at a time)."""
         want = (str(tractor), tuple(mounts))
         if self.active == want:
             return True
-        self.release()
-        if any((want[0], m) not in self.paths for m in want[1]) or not want[1]:
-            return False
-        try:
-            import omni.replicator.core as rep                   # noqa: PLC0415
-            for mount_id in want[1]:
-                mount = self.manifest["mounts"][mount_id]
-                product = rep.create.render_product(
-                    self.paths[(want[0], mount_id)], (mount["width_px"], mount["height_px"]))
-                annotator = rep.AnnotatorRegistry.get_annotator("rgb")
-                annotator.attach([product])
-                self._products[mount_id], self._annotators[mount_id] = product, annotator
-            self.active = want
-            self.allocations += 1
-            self._show_task_markers(False)
-            return True
-        except Exception as exc:                                 # noqa: BLE001
-            self.problems.append(f"render product failed: {type(exc).__name__}: {exc}")
+        keys = [(want[0], mount_id) for mount_id in want[1]]
+        if not keys or any(key not in self.paths for key in keys):
             self.release()
             return False
+        if len(self.claim(OPERATOR, keys)) != len(keys):
+            self.release()
+            return False
+        self.active = want
+        return True
 
     def release(self) -> None:
-        """Free every render product.  Safe to call at any time."""
-        if self._products:
-            self.releases += 1
-            self._show_task_markers(True)
-        for mount_id, annotator in list(self._annotators.items()):
+        """Free what ``request`` asked for.  Safe to call at any time.  What
+        another consumer claimed goes on being rendered."""
+        self.active = None
+        if OPERATOR in self._claims:
+            self.claim(OPERATOR, ())
+
+    def release_all(self) -> None:
+        """Free every render product, whoever asked for it (the stage is
+        rebuilt, or the process ends)."""
+        self.active = None
+        self._claims.clear()
+        for key in list(self._streams):
+            self._free(key)
+        self._show_task_markers(True)
+
+    def _allocate(self, key: Key) -> Optional[Dict[str, Any]]:
+        product = annotator = None
+        try:
+            import omni.replicator.core as rep                   # noqa: PLC0415
+            mount = self.manifest["mounts"][key[1]]
+            product = rep.create.render_product(
+                self.paths[key], (mount["width_px"], mount["height_px"]))
+            annotator = rep.AnnotatorRegistry.get_annotator("rgb")
+            annotator.attach([product])
+        except Exception as exc:                                 # noqa: BLE001
+            self.problems.append(f"render product failed: {type(exc).__name__}: {exc}")
+            for what, how in ((annotator, "detach"), (product, "destroy")):
+                try:
+                    getattr(what, how)()
+                except Exception:                                # noqa: BLE001
+                    pass
+            return None
+        self._streams[key] = {"product": product, "rgb": annotator, "extras": {}}
+        self.allocations += 1
+        return self._streams[key]
+
+    def _add_extras(self, key: Key, stream: Dict[str, Any]) -> None:
+        """Isaac's own account of a frame, read with its pixels.  Missing ones
+        are said and not fatal: the pictures are still pictures."""
+        for name, annotator_name in EXTRAS.items():
+            if name in stream["extras"]:
+                continue
+            try:
+                import omni.replicator.core as rep               # noqa: PLC0415
+                annotator = rep.AnnotatorRegistry.get_annotator(annotator_name)
+                annotator.attach([stream["product"]])
+                stream["extras"][name] = annotator
+            except Exception as exc:                             # noqa: BLE001
+                stream["extras"][name] = None
+                problem = f"{annotator_name} not available: {type(exc).__name__}: {exc}"
+                if problem not in self.problems:
+                    self.problems.append(problem)
+
+    def _free(self, key: Key) -> None:
+        stream = self._streams.pop(key, None)
+        if stream is None:
+            return
+        self.releases += 1
+        for annotator in [stream["rgb"], *stream["extras"].values()]:
             try:
                 annotator.detach()
             except Exception:                                    # noqa: BLE001
                 pass
-        for product in list(self._products.values()):
-            try:
-                product.destroy()
-            except Exception:                                    # noqa: BLE001
-                pass
-        self._products.clear()
-        self._annotators.clear()
-        self.active = None
+        try:
+            stream["product"].destroy()
+        except Exception:                                        # noqa: BLE001
+            pass
 
     def _show_task_markers(self, shown: bool) -> None:
         """Task discs, poles, flags and beams are observer aids, not part of
@@ -175,6 +259,8 @@ class OnboardSensors:
         shared spectator view goes without them too.  Visibility only: no prim
         is created or removed.  A stage without markers (a dataset recording)
         is left alone."""
+        if shown == (not self.markers_hidden):
+            return
         try:
             import isaacsim.core.experimental.utils.stage as stage_utils  # noqa: PLC0415
             from pxr import UsdGeom                              # noqa: PLC0415
@@ -183,31 +269,90 @@ class OnboardSensors:
                 UsdGeom.Imageable(prim).CreateVisibilityAttr("inherited" if shown else "invisible")
             self.markers_hidden = not shown
         except Exception as exc:                                 # noqa: BLE001
-            if not shown:
-                self.problems.append(f"task markers not hidden: {type(exc).__name__}: {exc}")
+            problem = f"task markers not hidden: {type(exc).__name__}: {exc}"
+            if not shown and problem not in self.problems:
+                self.problems.append(problem)
+
+    def _pixels(self, key: Key) -> Any:
+        """RGB ``uint8`` (H, W, 3) of a complete frame, else None."""
+        stream = self._streams.get(key)
+        if stream is None:
+            return None
+        try:
+            data = stream["rgb"].get_data()
+            mount = self.manifest["mounts"][key[1]]
+            if data is None or getattr(data, "ndim", 0) != 3 \
+                    or data.shape[0] != mount["height_px"] or data.shape[1] != mount["width_px"]:
+                return None
+            return data[:, :, :3]
+        except Exception:                                        # noqa: BLE001
+            return None
 
     def frames(self) -> Dict[str, Any]:
-        """mount id -> RGB ``uint8`` array (H, W, 3); only complete frames."""
+        """mount id -> RGB ``uint8`` array (H, W, 3) of what ``request`` asked
+        for; only complete frames."""
         out: Dict[str, Any] = {}
-        for mount_id, annotator in self._annotators.items():
+        for key in self._claims.get(OPERATOR, ()):
+            pixels = self._pixels(key)
+            if pixels is not None:
+                out[key[1]] = pixels
+        return out
+
+    def frame(self, tractor: str, mount: str) -> Optional[Dict[str, Any]]:
+        """The newest complete frame of one rendered camera, with what Isaac
+        says about it (claimed with ``extras``; None where it says nothing):
+
+        * ``reference`` -- (numerator, denominator) of the time of the state
+          the frame shows, as Isaac counts frames;
+        * ``view`` -- the 16 numbers of the view transform the renderer used,
+          in stage units of ``metres_per_unit``;
+        * ``aperture_mm``, ``focal_mm`` and ``resolution`` of that camera.
+        """
+        key = (str(tractor), str(mount))
+        pixels = self._pixels(key)
+        if pixels is None:
+            return None
+        out: Dict[str, Any] = {"rgb": pixels, "reference": None, "view": None,
+                               "metres_per_unit": None, "aperture_mm": None, "focal_mm": None,
+                               "resolution": None}
+        extras = self._streams[key]["extras"]
+        try:
+            data = extras["reference"].get_data()
+            out["reference"] = (int(data["referenceTimeNumerator"]),
+                                int(data["referenceTimeDenominator"]))
+        except Exception:                                        # noqa: BLE001
+            pass
+        try:
+            data = extras["camera"].get_data()
+        except Exception:                                        # noqa: BLE001
+            data = None
+        for name, key, read in (
+                ("view", "cameraViewTransform", lambda v: [float(x) for x in v]),
+                ("metres_per_unit", "metersPerSceneUnit", float),
+                ("aperture_mm", "cameraAperture", lambda v: [float(x) for x in v]),
+                ("focal_mm", "cameraFocalLength", float),
+                ("resolution", "renderProductResolution", lambda v: [int(x) for x in v])):
             try:
-                data = annotator.get_data()
-                mount = self.manifest["mounts"][mount_id]
-                if data is None or getattr(data, "ndim", 0) != 3 \
-                        or data.shape[0] != mount["height_px"] or data.shape[1] != mount["width_px"]:
-                    continue
-                out[mount_id] = data[:, :, :3]
+                out[name] = read(data[key])
             except Exception:                                    # noqa: BLE001
-                continue
+                pass
+        if out["view"] is not None and len(out["view"]) != 16:
+            out["view"] = None
         return out
 
     def stats(self) -> Dict[str, Any]:
+        users: Dict[Key, List[str]] = {}
+        for consumer, keys in self._claims.items():
+            for key in keys:
+                users.setdefault(key, []).append(consumer)
         return {"renderer": RENDERER_ID, "cameras_authored": len(self.paths),
                 "calibration_version": self.manifest["calibration_version"],
                 "vehicle_scale": round(self.scale, 4), "intrinsics_ok": self.intrinsics_ok,
                 "rendering": ({"tractor": self.active[0], "mounts": list(self.active[1])}
                               if self.active else None),
-                "render_products": len(self._products), "task_markers_hidden": self.markers_hidden,
+                "streams": [{"tractor": key[0], "mount": key[1], "for": sorted(users.get(key, []))}
+                            for key in self._streams],
+                "render_products": len(self._streams), "task_markers_hidden": self.markers_hidden,
                 "allocations": self.allocations, "releases": self.releases,
                 "problems": self.problems[-3:]}
 
@@ -343,6 +488,6 @@ class OnboardFeed:
                     pass
 
 
-__all__ = ["COMMAND_FILE", "FEED_SCHEMA", "FRAME_FILE", "META_FILE", "OnboardFeed",
-           "OnboardSensors", "RENDERER_ID", "chassis_transform", "hull_z",
+__all__ = ["COMMAND_FILE", "EXTRAS", "FEED_SCHEMA", "FRAME_FILE", "META_FILE", "OPERATOR",
+           "OnboardFeed", "OnboardSensors", "RENDERER_ID", "chassis_transform", "hull_z",
            "usd_camera_params", "vehicle_scale"]

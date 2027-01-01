@@ -197,6 +197,32 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(float(cfg["grid"]["max_power_kw"]), 0.0)      # no grid connection
         self.assertEqual(self.stop(live["simulator"]["launch_id"])[0], 200)
 
+    def test_the_cross_track_study_is_the_launch_farm_with_its_tracks(self):
+        """An optional profile of its own: the launch farm stays what it was.
+        The launch farm is this computer's (config.local.yaml has its say), so
+        nothing here depends on its size: the tracks are placed from the farm."""
+        offered = {p["id"]: p for p in self.stack.status()["farm"]["profiles"]}
+        self.assertTrue(offered["default_cross_tracks"]["study"])
+        self.assertFalse(offered["default"]["study"])
+        live = self.start({"backend": "lightweight", "profile": "default_cross_tracks"})
+        self.assertEqual(live["simulator"]["profile"], "default_cross_tracks")
+        layout = self.stack.wait(lambda: (lambda d: d if d["profile"]["id"] == "default_cross_tracks"
+                                          else None)(self.stack.get("/api/farm/layout")), 10, "layout")
+        self.assertTrue(layout["profile"]["study"])
+        original = self.stack.get("/api/farm/layout?profile=default")
+        self.assertEqual(original["profile"]["id"], "default")
+        self.assertEqual(original["bounds"], layout["bounds"])
+        self.assertEqual(original["yard"], layout["yard"])
+        added = [t for t in layout["tracks"] if t not in original["tracks"]]
+        self.assertEqual([t["id"] for t in added], ["track_cross_yard", "track_cross_block"])
+        for track in added:                                  # across the rows, from edge to edge
+            x0, y0, x1, y1 = track["rect"]
+            self.assertAlmostEqual(x1 - x0, 10.0)
+            self.assertEqual((y0, y1), (layout["bounds"][1], layout["bounds"][3]))
+            self.assertTrue(layout["bounds"][0] <= x0 and x1 <= layout["bounds"][2])
+        self.assertGreater(len(layout["rows"]), len(original["rows"]))   # a block's rows, cut in two
+        self.assertEqual(self.stop(live["simulator"]["launch_id"])[0], 200)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -139,6 +139,16 @@ MIGRATIONS: Tuple[Tuple[int, str, str], ...] = (
         ALTER TABLE alerts ADD COLUMN detected_ms INTEGER;
         ALTER TABLE alerts ADD COLUMN detected_farm REAL;
     """),
+    # NULL: the record is whole.  Otherwise JSON: the parts it came without
+    # ("parts"), and the gap that says so for as long as they are missing ("gap").
+    (4, "events of which only the outline arrived", """
+        ALTER TABLE events ADD COLUMN incomplete TEXT;
+    """),
+    # How many of a summary's ``n`` samples came over DDS.  NULL: summarised
+    # before this was counted, and nobody knows any more.
+    (5, "which way the samples of a rollup came", """
+        ALTER TABLE rollups ADD COLUMN n_dds INTEGER;
+    """),
 )
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
@@ -151,6 +161,8 @@ _RUN_COLUMNS = (
 
 # How a reading came into the broker.
 HTTP, DDS = "http", "dds"
+# What a summary of several readings, or a reader that cannot tell, says instead.
+MIXED, UNKNOWN_ORIGIN = "mixed", "unknown"
 
 
 class NewerSchema(RuntimeError):
@@ -520,7 +532,7 @@ def labels_of(db: sqlite3.Connection, ids: Iterable[int]) -> Dict[int, str]:
     return out
 
 
-__all__ = ["DB_ENV", "DDS", "FINAL", "HTTP", "HistoryStore", "LATE", "MIGRATIONS", "NewerSchema", "NotHistory",
-           "RECONCILED", "SCHEMA_VERSION", "WRITE_CHUNK", "connect_reader", "connect_writer",
-           "database_size", "labels_of", "load_samples", "migrate", "path_from_env", "read_meta",
-           "schema_version"]
+__all__ = ["DB_ENV", "DDS", "FINAL", "HTTP", "HistoryStore", "LATE", "MIGRATIONS", "MIXED",
+           "NewerSchema", "NotHistory", "RECONCILED", "SCHEMA_VERSION", "UNKNOWN_ORIGIN",
+           "WRITE_CHUNK", "connect_reader", "connect_writer", "database_size", "labels_of",
+           "load_samples", "migrate", "path_from_env", "read_meta", "schema_version"]

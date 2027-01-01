@@ -45,6 +45,15 @@ SCHEMA = "harvest-trailer/1"
 SUBSTEP_M = 0.04
 MAX_SUBSTEPS = 64
 ATTACH_STATES = ("attached", "aligning", "detached")
+#: A tractor that has no room behind it for the trailer where it stands -- on a
+#: charger's pad, with the cabinet and the shed behind -- pulls out along its
+#: route, alone, and couples where the trailer fits with this much to spare ...
+COUPLE_GAP_M = 0.3
+#: ... and gives up after this many metres: then there really is no room.
+#: 0: it never pulls out and stands where it is, as every engine did until
+#: Phase 4B -- the recorded Tractor 3 stall is played again with that
+#: (scripts/reproduce_tractor3_stall.py).
+COUPLE_REACH_M = 25.0
 
 Point = Tuple[float, float]
 
@@ -471,6 +480,7 @@ def _reaching(path: TowPath, options: Dict[str, Any]) -> TowPath:
 #: towed from where the pair stands (m).
 FORWARD_RUNS_M = (6.0, 10.0, 15.0, 22.0, 30.0, 40.0, 55.0)
 
-__all__ = ["ATTACH_STATES", "FORWARD_RUNS_M", "REASONS", "SCHEMA", "TowPath", "TrailerState", "attach",
+__all__ = ["ATTACH_STATES", "COUPLE_GAP_M", "COUPLE_REACH_M", "FORWARD_RUNS_M", "REASONS",
+           "SCHEMA", "TowPath", "TrailerState", "attach",
            "clearance", "footprint_circles", "hitch_point", "plan_tow_path",
            "plan_with_replans", "safe_yaw_rate", "steady_hitch_angle_deg", "step", "telemetry"]

@@ -10,6 +10,9 @@ object per line:
     {"do": "listen", "topic": "/a", "kind": "String"}        -> {"heard": "/a", ...}
     {"do": "matched", "topic": "/a"}                         -> {"matched": 1}
     {"do": "writers", "topics": ["/a"]}                      -> {"writers": {"/a": [...]}}
+    {"do": "pictures", "base": "/a/camera/front", "width": 640, "height": 480, "count": 25,
+     "period_s": 0.2}         a camera: Image, CameraInfo and a transform with one stamp
+                              -> {"pictured": "/a/camera/front", "asked_for": {...}, "readers": {...}}
     {"do": "receive", "port": 9000}       notifications      -> {"heard": "notification", "bytes": 512}
     {"do": "insist", "url": "http://...", "body": {...}}     PATCH until it is accepted
                               -> {"insisted": {"accepted": true, "unanswered": 1, "took_s": 0.8}}
@@ -95,6 +98,41 @@ class Independent(Node):
         publisher.publish(KINDS[kind](data=data))
         return now
 
+    def pictures(self, order):
+        """A camera as a ROS 2 driver publishes it.  Says who asked for it: the
+        most subscribers each topic had while it was sent, and who they were."""
+        from geometry_msgs.msg import TransformStamped
+        from sensor_msgs.msg import CameraInfo, Image
+        from tf2_msgs.msg import TFMessage
+        base, width, height = order["base"], int(order["width"]), int(order["height"])
+        frame = order.get("frame", "independent_camera_optical_frame")
+        kinds = {base + "/image_raw": Image, base + "/camera_info": CameraInfo, "/tf": TFMessage}
+        for topic, kind in kinds.items():
+            if topic not in self.pubs:
+                self.pubs[topic] = self.create_publisher(
+                    kind, topic, QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE))
+        pixels = (bytes(range(256)) * (width * height * 3 // 256 + 1))[:width * height * 3]
+        most = dict.fromkeys(kinds, 0)
+        due = time.monotonic()
+        for _ in range(int(order["count"])):
+            image = Image(width=width, height=height, encoding="rgb8", step=width * 3, data=pixels)
+            image.header.stamp, image.header.frame_id = self.get_clock().now().to_msg(), frame
+            info = CameraInfo(width=width, height=height, distortion_model="plumb_bob")
+            info.header = image.header
+            moved = TransformStamped(child_frame_id=frame)
+            moved.header.stamp, moved.header.frame_id = image.header.stamp, "map"
+            moved.transform.rotation.w = 1.0
+            for topic, message in zip(kinds, (image, info, TFMessage(transforms=[moved]))):
+                self.pubs[topic].publish(message)
+                most[topic] = max(most[topic], self.pubs[topic].get_subscription_count())
+            due += float(order.get("period_s", 0.2))
+            time.sleep(max(0.0, due - time.monotonic()))
+
+        def ends(infos):
+            return [[i.node_name, bytes(i.endpoint_gid[:12]).hex()] for i in infos]
+        return {"count": int(order["count"]), "bytes_each": len(pixels), "asked_for": most,
+                "readers": {t: ends(self.get_subscriptions_info_by_topic(t)) for t in kinds}}
+
     def obey(self, order):
         what = order["do"]
         if what == "publish":
@@ -133,6 +171,8 @@ class Independent(Node):
             say(receiving=order["port"])
         elif what == "matched":
             say(matched=self.publisher(order).get_subscription_count())
+        elif what == "pictures":
+            say(pictured=order["base"], **self.pictures(order))
         elif what == "writers":
             def ends(infos):
                 return [[i.node_name, bytes(i.endpoint_gid[:12]).hex()] for i in infos]

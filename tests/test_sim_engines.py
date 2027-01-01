@@ -21,10 +21,12 @@ from pathlib import Path
 from harvest_integrations import simstate
 from harvest_integrations.control.engines import AUTO, PREFERENCE, EngineRegistry
 from harvest_integrations.farm import build_layout, inventory, profiles
+from harvest_integrations.farm.routes import RouteMap
 from harvest_integrations.farm.vehicle import VEHICLE
 from harvest_integrations.simulators import adapter as adapters
 from harvest_integrations.simulators import mujoco_backend
 from harvest_integrations.simulators.isaac import contract, farm_scene
+from harvest_integrations.simulators.isaac.motion import SimEntity
 from main import load_yaml_with_local
 
 REPO = Path(__file__).resolve().parents[1]
@@ -247,6 +249,280 @@ class MujocoPhysicsTests(unittest.TestCase):
         self.assertEqual(d["nu"], 4 * len(LAYOUT["tractors"]))
 
 
+class BayGeometryTests(unittest.TestCase):
+    """How a charging bay is entered and left -- the parts that need no physics."""
+
+    def adapter(self):
+        adapter = mujoco_backend.MujocoAdapter()
+        adapter.route_map = RouteMap(LAYOUT)
+        adapter._bay = mujoco_backend.bay_geometry(LAYOUT)              # noqa: SLF001
+        return adapter
+
+    def tractor(self, pose, heading_deg, bay_id=None, task=False):
+        ent = SimEntity(id="tractor_1", kind="tractor", pose=list(pose), heading_deg=heading_deg)
+        if task:
+            ent.activity_kind, ent.target = "task", [30.0, 62.0]
+        elif bay_id:
+            ent.activity_kind, ent.docked_charger = "charging", bay_id
+            ent.target = list(mujoco_backend.bay_geometry(LAYOUT)[bay_id]["pad"])
+        return ent
+
+    def test_the_gate_is_in_front_of_the_pad_on_free_ground(self):
+        bays = mujoco_backend.bay_geometry(LAYOUT)
+        self.assertEqual(sorted(bays), sorted(b["id"] for b in LAYOUT["depot"]["bays"]))
+        route_map = RouteMap(LAYOUT)
+        for bay in bays.values():
+            pad, gate = bay["pad"], bay["gate"]
+            self.assertAlmostEqual(math.hypot(gate[0] - pad[0], gate[1] - pad[1]),
+                                   mujoco_backend.BAY_APPROACH_M, places=6)
+            # a tractor driving from the gate to the pad faces the way the bay does
+            self.assertAlmostEqual(math.degrees(math.atan2(pad[1] - gate[1], pad[0] - gate[0])),
+                                   bay["heading_deg"], places=6)
+            self.assertTrue(route_map.free(gate) and route_map.free(pad))
+            self.assertTrue(route_map.segment_free(gate, pad))
+
+    def test_a_bay_is_measured_out_of_it_and_to_the_side(self):
+        bay = mujoco_backend.bay_geometry(LAYOUT)["charger_1"]          # pad (84, 16), facing -90
+        frame = mujoco_backend.MujocoAdapter._bay_frame                  # noqa: SLF001
+        for pose, want in (((84.0, 16.0), (0.0, 0.0)), ((84.0, 19.0), (3.0, 0.0)),
+                           ((84.0, 15.0), (-1.0, 0.0)), ((85.0, 16.0), (0.0, 1.0)),
+                           ((83.0, 18.0), (2.0, -1.0))):
+            out, side = frame(bay, pose)
+            self.assertAlmostEqual(out, want[0], places=6, msg=str(pose))
+            self.assertAlmostEqual(side, want[1], places=6, msg=str(pose))
+
+    def test_a_route_to_a_bay_ends_with_the_straight_run_onto_the_pad(self):
+        adapter = self.adapter()
+        for bay_id, start, heading in (("charger_1", (140.0, 18.0), 180.0), ("charger_2", (78.0, 26.0), 90.0),
+                                       ("charger_1", (30.0, 23.0), 0.0), ("charger_2", (98.0, 26.0), 90.0)):
+            bay = adapter._bay[bay_id]                                   # noqa: SLF001
+            plan = adapter._plan_for(self.tractor(start, heading, bay_id), [])   # noqa: SLF001
+            self.assertTrue(plan["ok"], plan)
+            self.assertEqual(plan["points"][-1], bay["pad"])
+            self.assertEqual(plan["points"][-2], [round(v, 2) for v in bay["gate"]])
+            self.assertEqual(plan["points"][0], [float(start[0]), float(start[1])])
+            self.assertAlmostEqual(plan["length_m"], sum(
+                math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(plan["points"], plan["points"][1:])),
+                delta=0.05)
+
+    def test_lined_up_with_its_pad_it_drives_straight_in(self):
+        adapter = self.adapter()
+        plan = adapter._plan_for(self.tractor((84.2, 18.5), -92.0, "charger_1"), [])   # noqa: SLF001
+        self.assertEqual(plan["points"], [[84.2, 18.5], [84.0, 16.0]])
+        # ... but beside the run, or facing away from the cabinet, it goes round by the gate
+        for pose, heading in (((86.0, 17.0), -90.0), ((84.0, 18.0), 90.0)):
+            plan = adapter._plan_for(self.tractor(pose, heading, "charger_1"), [])     # noqa: SLF001
+            self.assertEqual(plan["points"][-2:], [[84.0, 20.5], [84.0, 16.0]], plan)
+
+    def test_a_task_is_routed_as_before(self):
+        adapter = self.adapter()
+        ent = self.tractor((78.0, 26.0), 90.0, task=True)
+        self.assertEqual(adapter._plan_for(ent, []),                     # noqa: SLF001
+                         adapter.route_map.plan([78.0, 26.0], [30.0, 62.0]))
+
+    def test_which_bay_a_tractor_stands_in(self):
+        adapter = self.adapter()
+        stood = adapter._bay_stood_in                                    # noqa: SLF001
+        self.assertEqual(stood(self.tractor((84.0, 16.3), -90.0))["id"], "charger_1")
+        self.assertEqual(stood(self.tractor((90.3, 17.5), -70.0))["id"], "charger_2")
+        self.assertIsNone(stood(self.tractor((84.0, 16.3), 90.0)))       # facing the yard: drive out
+        self.assertIsNone(stood(self.tractor((84.0, 20.5), -90.0)))      # at the gate: out already
+        self.assertIsNone(stood(self.tractor((87.0, 16.0), -90.0)))      # between the bays
+        self.assertIsNone(stood(self.tractor((78.0, 26.0), 90.0)))       # its parking place
+
+    def test_speed_changes_within_the_vehicle_limits_and_through_a_stop(self):
+        toward, dt = mujoco_backend.MujocoAdapter._toward, 0.005         # noqa: SLF001
+        self.assertAlmostEqual(toward(0.0, 1.0, dt), VEHICLE["max_accel_mps2"] * dt)
+        self.assertAlmostEqual(toward(1.0, 0.0, dt), 1.0 - VEHICLE["max_brake_mps2"] * dt)
+        self.assertAlmostEqual(toward(0.0, -0.6, dt), -VEHICLE["max_accel_mps2"] * dt)
+        self.assertAlmostEqual(toward(-0.6, 0.0, dt), -0.6 + VEHICLE["max_brake_mps2"] * dt)
+        # forwards to backwards: it brakes to a stand first, it does not jump across
+        v = 0.5
+        for _ in range(1000):
+            before, v = v, toward(v, -0.6, dt)
+            self.assertLessEqual(abs(v - before), VEHICLE["max_brake_mps2"] * dt + 1e-12)
+        self.assertAlmostEqual(v, -0.6)
+        self.assertEqual(toward(0.3, 0.3, dt), 0.3)
+
+
+class MujocoChargerTests(unittest.TestCase):
+    """Approach, stay and departure at the charging bays, measured in a real
+    headless MuJoCo run (tests/support/mujoco_charger_checks.py).  The numbers
+    in the comments are what the same run measured before Phase 4B."""
+
+    @classmethod
+    def setUpClass(cls):
+        python = _mujoco_python()
+        if python is None:
+            raise unittest.SkipTest("MuJoCo is not installed (set HARVEST_MUJOCO_PYTHON to an "
+                                    "interpreter that has it to run the physics checks)")
+        out = subprocess.run([python, "-m", "tests.support.mujoco_charger_checks"],
+                             input=json.dumps(CFG, default=str), capture_output=True, text=True,
+                             cwd=REPO, timeout=600,
+                             env={**os.environ, "MUJOCO_GL": "disable", "DISPLAY": ""})
+        if out.returncode != 0:
+            raise AssertionError("the MuJoCo charger checks crashed:\n" + out.stderr[-3000:])
+        cls.r = json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_the_approach_that_ended_against_the_cabinet(self):
+        story = self.r["after_trailer"]
+        self.assertTrue(story["reached_task"])
+        self.assertEqual(story["trailer_at_task"], "attached")
+        a = story["approach"]
+        self.assertTrue(a["docked"] and a["aligned"], a)
+        self.assertLessEqual(a["offset_m"], a["tolerance_m"])
+        self.assertLess(a["heading_error_deg"], 10.0)
+        self.assertEqual(a["contact_samples"], 0)               # 1, with charger_1/cabinet
+        self.assertEqual(a["contact_with"], [])
+        self.assertGreater(a["min_gap_m"], 0.5)                 # -0.11: overlapping the cabinet
+        self.assertEqual(a["blocked_samples"], 0)
+
+    def test_it_parks_once_and_does_not_wander_about_the_pad(self):
+        for name in ("after_trailer", "second_bay"):
+            a = self.r[name]["approach"]
+            self.assertTrue(a["docked"] and a["aligned"], (name, a))
+            self.assertLessEqual(a["strayed_m"], mujoco_backend.CHARGER_HOLD_M, name)    # 1.44 m
+            self.assertLess(a["turned_in_zone_deg"], 45.0, name)                          # 573 degrees
+            self.assertLess(a["settle_after_arriving_s"], 5.0, name)                      # 33.5 s
+            self.assertLess(a["speed_peak_in_zone_mps"], 1.5, name)
+            self.assertEqual(a["contact_samples"], 0, name)
+            self.assertGreater(a["min_gap_m"], 0.5, name)
+
+    def test_charging_is_standing_still_on_the_pad(self):
+        for name in ("after_trailer", "second_bay"):
+            s = self.r[name]["stay"]
+            self.assertTrue(s["docked"], (name, s))
+            self.assertLess(s["moved_m"], 0.05, name)
+            self.assertLess(s["speed_mps"], 0.02, name)
+            self.assertLessEqual(s["offset_m"], mujoco_backend.CHARGER_TOLERANCE_M, name)
+
+    def test_leaving_with_a_trailer_backs_out_before_it_couples(self):
+        d = self.r["after_trailer"]["depart"]
+        self.assertEqual(d["implement"], "trailer")
+        self.assertTrue(d["left"], d)                           # never: trailer_no_room_to_couple
+        self.assertEqual(d["blocked_samples"], 0, d["blocked_reasons"])    # 1343, for good
+        self.assertFalse(d["blocked"])
+        self.assertTrue(d["route_ok"])
+        self.assertEqual(d["trailer"], "attached")
+        self.assertEqual(d["contact_samples"], 0)
+        self.assertEqual(d["contact_with"], [])
+        # coupled out in the yard, with the trailer's length clear behind it ...
+        self.assertGreater(d["coupled_at_m"], mujoco_backend.BAY_APPROACH_M - 1.0)
+        self.assertGreater(d["coupled_gap_m"], 1.0)
+        # ... the pair never nearer to cabinet or shed than the parked tractor was,
+        self.assertGreater(d["min_gap_m"], 0.5)
+        # ... and it never drove forwards, towards the cabinet, to get out.
+        self.assertLessEqual(d["toward_cabinet_m"], 0.1)
+
+    def test_leaving_with_a_mounted_tool(self):
+        d = self.r["second_bay"]["depart"]
+        self.assertEqual(d["implement"], "mower")
+        self.assertTrue(d["left"], d)
+        self.assertEqual(d["blocked_samples"], 0)
+        self.assertEqual(d["contact_samples"], 0)
+        self.assertGreater(d["min_gap_m"], 0.5)
+        self.assertLessEqual(d["toward_cabinet_m"], 0.1)
+        self.assertIsNone(d["trailer"])
+
+    def test_a_day_that_begins_with_a_long_turn_is_not_called_blocked(self):
+        f = self.r["first_turn"]
+        self.assertGreater(f["turned_deg"], 90.0)               # longer than BLOCKED_AFTER_S of turning
+        self.assertEqual(f["blocked_samples"], 0)               # 25
+
+
+class MujocoChargingPolicyTests(unittest.TestCase):
+    """The charging policy with real MuJoCo physics: the real policy, the real
+    docking rules of the simulated devices and the real goal builder, in one
+    loop with the engine (tests/support/mujoco_policy_checks.py).  HARVEST's
+    scheduler is not in it (the MuJoCo interpreter lacks what it needs): whole
+    farm days with it are in tests/test_charging_days.py, on the Lightweight
+    engine."""
+
+    @classmethod
+    def setUpClass(cls):
+        python = _mujoco_python()
+        if python is None:
+            raise unittest.SkipTest("MuJoCo is not installed (set HARVEST_MUJOCO_PYTHON to an "
+                                    "interpreter that has it to run the physics checks)")
+        out = subprocess.run([python, "-m", "tests.support.mujoco_policy_checks"],
+                             input=json.dumps(CFG, default=str), capture_output=True, text=True,
+                             cwd=REPO, timeout=600,
+                             env={**os.environ, "MUJOCO_GL": "disable", "DISPLAY": ""})
+        if out.returncode != 0:
+            raise AssertionError("the MuJoCo policy checks crashed:\n" + out.stderr[-3000:])
+        cls.r = json.loads(out.stdout.strip().splitlines()[-1])
+        cls.q, cls.w = cls.r["queue"], cls.r["for_work"]
+
+    def test_two_drive_into_their_bays_and_are_charged_where_they_stand(self):
+        q = self.q
+        self.assertTrue(q["both_docked"], q)
+        self.assertEqual({(r["tractor"], r["charger"]) for r in q["requests"]},
+                         {("tractor_1", "charger_1"), ("tractor_3", "charger_2")})
+        for request in q["requests"]:
+            # asked for only once the tractor stands on the pad ...
+            self.assertLessEqual(request["metres"], mujoco_backend.CHARGER_HOLD_M, request)
+            self.assertFalse(request["moving"], request)
+        for docking in q["dockings"]:
+            # ... and that is where the devices take it on, facing the cabinet.
+            self.assertLessEqual(docking["metres"], self.r["arrive_radius_m"], docking)
+            self.assertLess(docking["speed_mps"], 0.05, docking)
+            self.assertLess(docking["heading_error_deg"], 10.0, docking)
+        for tractor, moved in q["standing_while_charging_m"].items():
+            self.assertLess(moved, 0.05, tractor)
+
+    def test_the_third_waits_where_it_is_and_is_not_charged(self):
+        w = self.q["waiting"]
+        self.assertEqual((w["state"], w["queue"], w["docked"]), ("queued", ["tractor_2"], False))
+        self.assertLess(w["moved_m"], 0.5)
+        self.assertEqual(w["goal"]["state"], "queued")
+        self.assertIsNone(w["goal"]["charger"])
+
+    def test_a_charger_is_handed_over_without_two_tractors_in_one_bay(self):
+        h = self.q["hand_over"]
+        self.assertTrue(h["done"], h)
+        self.assertEqual(h["bay_exits"], 1, "it backed out of the bay")
+        self.assertLessEqual(h["toward_cabinet_m"], 0.1)
+        # The bay is given to the next tractor only when the first has left it ...
+        self.assertGreaterEqual(h["kept_when_1_was_m"], self.r["clear_radius_m"])
+        self.assertGreater(h["kept_for_2_s"], h["release_s"])
+        docking, = h["docking"]
+        self.assertEqual((docking["tractor"], docking["charger"]), ("tractor_2", "charger_1"))
+        self.assertLessEqual(docking["metres"], self.r["arrive_radius_m"])
+        self.assertLess(docking["heading_error_deg"], 10.0)
+        # ... which parks at its place and stays there.
+        self.assertLessEqual(h["parked_m"], h["hold_m"])
+        for tractor, moved in h["standing_after_m"].items():
+            self.assertLess(moved, 0.05, tractor)
+        kinds = [(tractor, event) for tractor, event, _charger in h["events"]]
+        self.assertLess(kinds.index(("tractor_1", "yields")), kinds.index(("tractor_2", "returning")))
+
+    def test_nobody_touches_anything_on_the_way(self):
+        for tractor, m in self.q["all"].items():
+            self.assertEqual((m["contact_samples"], m["contact_with"]), (0, []), tractor)
+            self.assertEqual((m["blocked_samples"], m["blocked_reasons"]), (0, []), tractor)
+            self.assertGreater(m["min_gap_m"], 0.5, tractor)
+        apart, first, second, _when = self.q["closest_pair_m"]
+        self.assertGreater(apart, 2 * self.q["footprint_radius_m"], (first, second))
+
+    def test_the_policy_ends_a_charge_for_a_trailer_task_and_the_tractor_gets_away(self):
+        w = self.w
+        self.assertTrue(w["docked"])
+        leave = w["leave"]
+        self.assertEqual(leave["implement"], "trailer")
+        self.assertEqual([r["tractor"] for r in leave["releases"]], ["tractor_3"])
+        self.assertEqual(leave["events"][-1][1:], ["released_for_work", "ends its charge for task_003"])
+        self.assertLessEqual(leave["undocked_s"], 3.0)
+        self.assertTrue(leave["left"], leave)                   # the stuck departure, before 4B
+        self.assertEqual((leave["blocked_samples"], leave["blocked"]), (0, False))
+        self.assertEqual(leave["trailer"], "attached")
+        self.assertGreater(leave["coupled_at_m"], leave["bay_approach_m"] - 1.0)
+        self.assertLessEqual(leave["toward_cabinet_m"], 0.1)
+        self.assertTrue(leave["route_ok"])
+        m = w["tractor"]
+        self.assertEqual((m["contact_samples"], m["contact_with"]), (0, []))
+        self.assertGreater(m["min_gap_m"], 0.5)
+
+
 class RegistryTests(unittest.TestCase):
     def registry(self, **available):
         overrides = {engine: {"available": ok, "reason": None if ok else "isaac_not_installed"
@@ -332,6 +608,56 @@ class OneAuthorityTests(unittest.TestCase):
         self.assertEqual((live["engine"], live["launch_id"]), ("mujoco", "L7"))
         external = simstate.expectation({"process": "external", "session_id": "s"})
         self.assertEqual(external["engine"], "isaac")
+
+    def test_a_launch_of_isaac_sim_is_matched_like_any_other(self):
+        """Its bridge hands the launch id on (harvest-sim/1.3)."""
+        for process in ("starting", "running"):
+            live = simstate.expectation({"process": process, "managed": True, "engine": "isaac",
+                                         "launch_id": "L8"})
+            self.assertEqual((live["engine"], live["launch_id"], live["session"]),
+                             ("isaac", "L8", "launch:L8"))
+        self.assertIsNone(simstate.expectation({"process": "external", "session_id": "s"})
+                          ["launch_id"], "one started by hand has no launch to name")
+
+    def isaac(self, process, seq, launch=None):
+        return {"kind": "isaac", "tractors": {"tractor_1": {"pose": [seq, 0]}}, "seq": seq,
+                "session_id": process, **({"launch_id": launch} if launch else {})}
+
+    def test_a_relaunched_isaac_is_another_launch(self):
+        store = simstate.SimStateStore()
+        first = simstate.expectation({"process": "running", "managed": True, "engine": "isaac",
+                                      "launch_id": "L1"})
+        second = {**first, "launch_id": "L2", "session": "launch:L2"}
+        self.assertEqual(store.check(self.isaac("p1", 40, "L1"), first, True), (True, None))
+        self.assertEqual(store.check(self.isaac("p1", 41, "L1"), second, True),
+                         (False, "stale_session"))
+        self.assertEqual(store.check(self.isaac("p2", 1, "L2"), second, True), (True, None),
+                         "the new one counts from its own beginning")
+        self.assertEqual(store.check(self.isaac("p1", 42, "L1"), second, True),
+                         (False, "stale_session"))
+        self.assertEqual(store.document(second, True)["entities"]["tractor_1"]["pose"], [1.0, 0.0])
+
+    def test_a_simulator_started_by_hand_is_told_from_the_one_before_it(self):
+        """Nothing names its launch; its process does."""
+        store = simstate.SimStateStore()
+        external = simstate.expectation({"process": "external", "session_id": "s"})
+        self.assertEqual(store.check(self.isaac("p1", 500), external, True), (True, None))
+        self.assertEqual(store.check(self.isaac("p2", 1), external, True), (True, None),
+                         "restarted: not locked out by the count of the one before")
+        self.assertEqual(store.check(self.isaac("p1", 501), external, True),
+                         (False, "stale_session"), "what the first still sends was held up")
+        self.assertEqual(store.check(self.isaac("p2", 2), external, True), (True, None))
+        self.assertEqual(store.check(self.isaac("p2", 2), external, True), (False, "out_of_order"))
+
+    def test_without_a_controller_a_restarted_simulator_is_heard_again(self):
+        store = simstate.SimStateStore()
+        stub = {"kind": "stub", "tractors": {"tractor_1": {"pose": [0, 0]}}}
+        self.assertEqual(store.check({**stub, "session_id": "a", "seq": 900}, None, False),
+                         (True, None))
+        self.assertEqual(store.check({**stub, "session_id": "b", "seq": 1}, None, False),
+                         (True, None))
+        self.assertEqual(store.check({**stub, "session_id": "a", "seq": 901}, None, False),
+                         (False, "stale_session"))
 
     def test_malformed(self):
         store = simstate.SimStateStore()

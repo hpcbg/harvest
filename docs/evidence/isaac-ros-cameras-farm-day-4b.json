@@ -1,0 +1,141 @@
+{
+ "schema": "harvest-isaac-ros-cameras-watch/1",
+ "measured_utc": "2027-01-01T04:09Z to 04:30Z",
+ "what": "One real Isaac Sim 6.0.1 session of the pilot farm (three tractors) on an isolated stack, ROS domain 67, loopback. The figures are the simulator's own (/harvest/sim/telemetry, simulator.ros_cameras): for every picture it sends, the pose the published transforms give at the picture's stamp is compared with the camera the renderer used for that frame.",
+ "tolerance": {
+  "metres": 0.005,
+  "degrees": 0.05
+ },
+ "watch": {
+  "what": "all six cameras subscribed without a break while the tractors drove a farm day and tractor_3 towed the bin trailer",
+  "seconds": 572.0,
+  "pictures_received_by_the_subscriber": {
+   "/harvest/tractors/tractor_1/camera/front/image_raw": 2993,
+   "/harvest/tractors/tractor_1/camera/rear/image_raw": 2994,
+   "/harvest/tractors/tractor_2/camera/front/image_raw": 2994,
+   "/harvest/tractors/tractor_2/camera/rear/image_raw": 2994,
+   "/harvest/tractors/tractor_3/camera/front/image_raw": 2994,
+   "/harvest/tractors/tractor_3/camera/rear/image_raw": 2994
+  },
+  "simulator_at_the_end": {
+   "pictures": 17123,
+   "rendering": 6,
+   "sync": {
+    "mode": "reference_time",
+    "reference_time": 17124,
+    "newest_step": 0,
+    "lag_steps": {
+     "last": 2.0,
+     "max": 2.0
+    },
+    "lag_s": {
+     "last": 0.0467,
+     "max": 0.4223
+    }
+   },
+   "skipped": {
+    "not_ready": 12,
+    "same_frame": 0,
+    "no_pose": 0,
+    "unknown_step": 0
+   },
+   "tf_check": {
+    "frames": 17124,
+    "metres": {
+     "last": 0.0,
+     "max": 0.00045
+    },
+    "degrees": {
+     "last": 0.0,
+     "max": 0.0233
+    },
+    "tolerance": {
+     "metres": 0.005,
+     "degrees": 0.05
+    },
+    "outside": 0,
+    "recent_outside": [],
+    "against": "the camera the renderer used for the frame (CameraParams)"
+   }
+  }
+ },
+ "bursts": {
+  "what": "a subscriber that comes for 6 s and leaves for 3.5 s, again and again, while at least two tractors drove: every time the render products are made anew",
+  "bursts": 21,
+  "pictures_received_per_burst": [
+   156,
+   157,
+   157,
+   163,
+   162,
+   162,
+   163,
+   163,
+   163,
+   157,
+   162,
+   157,
+   157,
+   157,
+   163,
+   156,
+   157,
+   162,
+   163,
+   163,
+   157
+  ],
+  "simulator_at_the_end": {
+   "pictures": 0,
+   "rendering": 0,
+   "sync": {
+    "mode": "reference_time",
+    "reference_time": 22464,
+    "newest_step": 0,
+    "lag_steps": {
+     "last": 2.0,
+     "max": 2.0
+    },
+    "lag_s": {
+     "last": 0.0493,
+     "max": 0.4223
+    }
+   },
+   "skipped": {
+    "not_ready": 258,
+    "same_frame": 0,
+    "no_pose": 0,
+    "unknown_step": 0
+   },
+   "tf_check": {
+    "frames": 22464,
+    "metres": {
+     "last": 0.0,
+     "max": 0.00047
+    },
+    "degrees": {
+     "last": 0.0,
+     "max": 0.0241
+    },
+    "tolerance": {
+     "metres": 0.005,
+     "degrees": 0.05
+    },
+    "outside": 0,
+    "recent_outside": [],
+    "against": "the camera the renderer used for the frame (CameraParams)"
+   }
+  }
+ },
+ "result": {
+  "pictures_checked": 22464,
+  "largest_difference_m": 0.00047,
+  "largest_difference_deg": 0.0241,
+  "outside_the_tolerance": 0
+ },
+ "not_reproduced": {
+  "what": "In the session before this one, with an earlier revision of the check, one of 4,261 pictures was reported 61.9 mm and 0.012 deg off. It was not seen again here. Since then every picture beyond the tolerance is counted and described (outside, recent_outside: tractor, camera, speed, and the neighbouring steps that would have fitted).",
+  "pictures_of_that_session": 4261,
+  "largest_difference_m": 0.0619
+ }
+}

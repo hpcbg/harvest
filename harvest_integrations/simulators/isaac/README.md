@@ -137,7 +137,9 @@ every frame is the running application's viewport.
 └────────────────────────────────────────┘         └────────┼─────────────────────┘
    /dev/shm/harvest-preview-<uid>   ──►   /run/harvest-preview        ▼
                                                         any browser, same origin
- ROS 2 (DDS, UDPv4) is unchanged: commands out, telemetry back. No pixels on ROS.
+ ROS 2 (DDS, UDPv4) carries commands out and telemetry back. This preview puts no
+ pixels on ROS; the tractors' own cameras are a separate matter, see "Onboard
+ cameras on ROS 2" below.
  NVIDIA WebRTC (49100/TCP + 47998/UDP), when enabled, is a separate path from Kit
  to NVIDIA's own client; the dashboard never proxies or embeds it.
 ```
@@ -376,8 +378,47 @@ Isaac starts and after it stops.
 `--self-test-drive` (build a local scene and prove a tractor *physically*
 drives, reporting measured displacement — the test that catches a vehicle whose
 wheels spin without traction), `--self-test-preview` (the same drive with the
-browser preview running, then a check of the frames it actually published), `--list-models`, `--robot-model ID`,
-`--max-runtime S`, `--speed M_PER_S`, `--dock-radius M`.
+browser preview running, then a check of the frames it actually published),
+`--self-test-ros-cameras` (one tractor that drives and turns while a subscriber of
+its own listens to the front and rear camera: on demand, rate, one stamp for picture,
+CameraInfo and transform, and the pose against the renderer's own camera; exit 1 on
+any problem, `--self-test-report FILE` keeps the figures), `--list-models`,
+`--robot-model ID`, `--max-runtime S`, `--speed M_PER_S`, `--dock-radius M`.
+
+#### Onboard cameras on ROS 2
+
+The simulator's ROS 2 node publishes each tractor's front and rear camera as
+`sensor_msgs/Image` and `CameraInfo`, with the frames down to the optical frame
+(`ros_cameras.py`). What a subscriber gets, how it is kept in step with the
+physics, and what was measured is in
+[docs/ros2-integration.md](../../../docs/ros2-integration.md#camera-images-isaac-sim).
+Three things matter here:
+
+- **On demand.** A render product is made when a program subscribes to
+  `image_raw`, and released two seconds after the last one left. Without a
+  subscriber the cameras cost nothing. The operator's onboard view and the
+  data-set recorder share the same render products (`onboard.py`).
+- **One stamp.** Replicator names the simulation time a frame shows; the step
+  history turns it into the wall time of that step, and the picture, its
+  CameraInfo and `odom -> base_link` are sent with it. A frame whose step is not
+  known is not sent (`skipped.unknown_step`).
+- **Checked before it is sent.** For every frame the pose the transforms give is
+  compared with the camera the renderer used (`CameraParams`). The three
+  annotators of a frame (pixels, camera, reference time) are, about once in
+  several thousand frames, one frame apart: such a frame names the step after
+  the one its camera stands at. A frame beyond 5 mm or 0.05 degrees is withheld
+  (`skipped.disagrees`, `tf_check.withheld`) and the next one is sent at once;
+  after `WITHHOLD_FRAMES` in a row the pictures go out and are counted
+  (`tf_check.outside`). `simulator.ros_cameras.tf_check` in the telemetry names
+  the last such frames with the step that would have fitted; Diagnostics shows
+  the largest difference and both counts.
+
+`HARVEST_ISAAC_ROS_CAMERAS=0` switches the topics off; `HARVEST_ISAAC_ROS_CAMERA_HZ`,
+`HARVEST_ISAAC_ROS_CAMERA_STREAMS` and `HARVEST_ISAAC_ROS_TF` are described in the
+document above. Limits: front and rear only (the hitch camera is not published);
+the principal point is the picture's centre; with DLSS the renderer upscales, which
+the 640 x 480 picture shows as slightly soft edges; the trailer's frame is
+published by HARVEST's own node on the other network.
 
 ## Which robot represents a tractor
 
@@ -619,6 +660,16 @@ both ends; telemetry acknowledges the fingerprint of the scene *as applied*,
 never echoes the request, and the bridge keeps re-sending the scene until the
 acknowledgement matches.
 
+The schema is now `harvest-sim/1.3`; every step since 1.0 only added fields, so
+an older reader still works.  1.3 says **who is speaking**: every telemetry
+message carries `launch_id` (the name HARVEST's controller gave this launch,
+`HARVEST_LAUNCH_ID`), `session_id` (this start of the simulator) and `seq` (1,
+2, 3, …).  HARVEST hears only the launch its controller named, and of two
+messages the newer one, so a simulator left over from the launch before, or a
+message that arrives late, cannot touch a task.  A simulator started by hand,
+where no controller named a launch, is told from the one before it by its
+session.
+
 ## Files
 
 | file | runs where | role |
@@ -632,6 +683,10 @@ acknowledgement matches.
 | `scene.py` | host, Isaac's `python.sh` | the demonstration world (field, chargers, camera) |
 | `streaming.py` | host, Isaac's `python.sh` | WebRTC livestream configuration |
 | `preview.py` | host, Isaac's `python.sh` | browser preview: throttled viewport capture on the simulation thread |
+| `onboard.py` | host, Isaac's `python.sh` | the tractors' camera sets: render products shared by the operator view, the data-set recorder and ROS 2 |
+| `ros_cameras.py` | host, Isaac's `python.sh` | front and rear camera on ROS 2: on demand, one stamp, the check against the renderer |
+| `../../sensor_streams.py` | everywhere | the camera-state document (`harvest-ros-cameras/1`): what an engine publishes, or why not |
+| `../../farm/sensor_frames.py` | everywhere | camera link and optical frames from the calibration in `farm/sensors.py` |
 | `../../visualization/producer.py` | host, Isaac's `python.sh` | preview settings, bounded JPEG worker, atomic publish, heartbeat |
 | `../../visualization/frames.py` | everywhere | the `harvest-preview/1` file format (stdlib only) |
 | `../../visualization/relay.py`, `access.py` | HARVEST API | newest-frame relay, freshness, viewer slots; same-origin rule |
@@ -651,6 +706,8 @@ preview end to end short of Kit (file format, settings, the publishing worker, r
 states, the HTTP routes) with a labelled fake camera, `tests/test_dashboard_static.py`
 pins the Live Farm colour key to `scene.py`, and `tests/test_dashboard_browser.py`
 drives the real page in headless Chromium when Playwright is installed.
+`tests/test_isaac_ros_cameras.py` covers the camera publisher short of Kit: demand,
+budget, stamps, frames, the check against the renderer and what is reported.
 All run without Isaac, a GPU or ROS.
 Anything that needs PhysX is covered by `--self-test-drive`, which measures
 actual displacement rather than asserting that a command was sent.

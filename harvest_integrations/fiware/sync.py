@@ -33,10 +33,25 @@ Inbound: external systems PATCH the ``command`` attribute of
 * a *poll* of the command entity every cycle -- the fallback that also works
   when the broker cannot reach the daemon (NAT, container networking).
 
-A command is executed once per ``nonce``, whichever way it comes and however
-often, so running both together is safe.  Accepted commands are forwarded verbatim to
-``POST /api/fleet/command`` -- the broker never touches HARVEST state
-directly, keeping the semantic device-agent model authoritative.
+A command is carried out once per ``nonce``, whichever way it comes and however
+often, so running both together is safe.  The nonce is the name its sender gives
+the command, and a command without one is refused: nothing else tells a
+repetition from a new wish.  It travels on as HARVEST's ``command_id``
+(``fiware:<nonce>``), and it is HARVEST that remembers what became of every name
+(harvest_integrations/commands.py) -- so the answer to "was this done?" does not
+depend on this daemon's memory, and each of these ends in one effect:
+
+* the daemon is restarted: an old command that comes again gets its old answer;
+* HARVEST carried the command out and its answer was lost: the daemon offers it
+  again under the same name and is told what happened the first time;
+* the broker could not take the acknowledgement (``lastNonce``, ``lastResult``):
+  it is written again in the next cycle, by itself, without touching the fleet;
+* HARVEST does not answer: the command waits, ahead of newer ones, and is given
+  up after ``COMMAND_WAIT_S`` -- an old wish is not carried out late.
+
+Commands are forwarded to ``POST /api/fleet/command`` -- the broker never
+touches HARVEST state directly, keeping the semantic device-agent model
+authoritative.
 """
 from __future__ import annotations
 
@@ -46,8 +61,10 @@ import datetime as _dt
 import json
 import os
 import queue
+import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -66,7 +83,9 @@ from .entities import (
     event_stream_entity,
     integration_entity,
     motion_entities,
+    of_session,
     parse_command_value,
+    read_in,
     run_entity,
     running_engines,
     task_board_entity,
@@ -88,8 +107,21 @@ EVENT_RETENTION_H = 24.0
 MARK_CHECK_S, EXPIRE_EVERY_S, STATUS_EVERY_S = 30.0, 600.0, 5.0
 #: How many more cycles the ROS 2 health is written after it was switched off.
 ROS_OFF_CYCLES = 10
-#: Executed commands remembered by their nonce, to know a repetition.
+#: Commands this daemon has seen settled, by nonce, with the answer they got.
+#: Only a shortcut: HARVEST's ledger is what decides (commands.py).
 REMEMBERED_COMMANDS = 256
+#: A nonce: the name a sender gives its command.
+NONCE = re.compile(r"[A-Za-z0-9_.:\-]{1,120}")
+#: ... and that name on HARVEST's side.
+COMMAND_ID_PREFIX = "fiware:"
+#: How long a command is offered to a HARVEST that does not answer, and how
+#: many may wait.  After that it is given up: a wish from a minute ago is not
+#: carried out when HARVEST returns an hour later.
+COMMAND_WAIT_S, COMMANDS_WAITING = 60.0, 32
+#: The longest answer written back to the broker (it travels in notifications).
+MAX_RESULT_BYTES = 8000
+NO_NONCE = ("A command needs a nonce: a name of its own (1 to 120 of A-Z a-z 0-9 _ . : -) by "
+            "which a repetition is recognised. Nothing was done.")
 
 
 # --------------------------------------------------------------------------- #
@@ -114,7 +146,31 @@ class HarvestApiClient:
         return self._json("GET", "/api/fleet/snapshot")
 
     def submit_commands(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        return self._json("POST", "/api/fleet/command", payload)
+        """HARVEST's answer about a command.  An answer that says for good what
+        became of it is returned also when it came as an HTTP error -- not a
+        command (400), a name used twice, an outcome nobody knows (``state``).
+        "Ask again" and no answer at all are raised."""
+        try:
+            return self._json("POST", "/api/fleet/command", payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 409, 500):
+                try:
+                    body = json.loads(exc.read().decode())
+                except (ValueError, OSError):
+                    body = None
+                if isinstance(body, dict) and (exc.code == 400 or body.get("state")):
+                    return {**body, "accepted": False, "http_status": exc.code}
+            raise
+
+    def command_record(self, command_id: str) -> Optional[Dict[str, Any]]:
+        """What HARVEST remembers of a named command; None: nothing."""
+        try:
+            return self._json("GET", "/api/fleet/command?command_id="
+                              + urllib.parse.quote(command_id, safe=""))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
 
     def integrations_status(self) -> Dict[str, Any]:
         return self._json("GET", "/api/integrations/status")
@@ -182,15 +238,28 @@ class ContextSync:
         self.harvest = harvest
         self.broker = broker
         self.period_s = period_s
+        #: The nonce the broker shows as answered (``lastNonce``).
         self.last_nonce: Optional[str] = None
-        #: Commands already executed.  One arrives twice, as a notification and
-        #: by polling, and others may have come in between.
-        self._executed: Deque[str] = collections.deque(maxlen=REMEMBERED_COMMANDS)
+        #: Commands HARVEST has answered for good in this life of the daemon:
+        #: nonce -> the answer.  One arrives twice, as a notification and by
+        #: polling, and others may have come in between.
+        self._settled: "collections.OrderedDict[str, str]" = collections.OrderedDict()
+        #: Commands HARVEST has not answered yet, oldest first.
+        self._waiting: Deque[Dict[str, Any]] = collections.deque()
+        #: The acknowledgement the broker has not taken yet: (nonce, answer).
+        self._unacked: Optional[tuple] = None
+        #: The command without a nonce that was last refused, not to say so every cycle.
+        self._refused_text: Optional[str] = None
+        self.commands = {"executed": 0, "repeated": 0, "refused": 0, "given_up": 0,
+                         "ack_failures": 0, "handover_failures": 0}
+        self._clock = time.monotonic
         self.cycles = 0
         self.errors = 0
         self.last_error = ""
         self.last_success: Optional[float] = None
         self.entities_refused = 0
+        #: Parts of a cycle that were read under another farm day, by their name.
+        self.left_out: Dict[str, int] = {}
         # -- event delivery
         self.events_delivered = 0
         self.events_refused = 0
@@ -210,8 +279,10 @@ class ContextSync:
         self._closing: Set[str] = set()
         self._engines: Optional[Set[str]] = None
         self._engines_now: Optional[Set[str]] = None
-        #: Cycles in a row that ROS 2 has been reported as switched off.
+        #: Cycles in a row that ROS 2 has been reported as not in use, with nothing
+        #: new to say about its switch.
         self._ros_off = 0
+        self._ros_said: Optional[tuple] = None
         #: When the broker was last asked which entities its DDS module writes.
         self._dds_asked: Optional[float] = None
 
@@ -247,12 +318,27 @@ class ContextSync:
         run = snap["run"] if "run" in snap else False
         # The farm day first: what follows belongs to it.
         entities = self._run_entities(live)
-        entities.extend(snapshot_to_entities(
-            snapshot_from_dict(snap), run=run, assignments=(board or {}).get("assignments")))
-        entities.extend(motion_entities((live or {}).get("motion") or {}, run or None))
+        # The three documents were read one after the other.  A part that names
+        # another farm day, or another simulator session, than the snapshot is
+        # left out of this cycle and read again for the next (same_farm_day).
+        day = run or None
+        assigned = board if read_in(day, board) else None
+        tractors = snapshot_to_entities(
+            snapshot_from_dict(snap), run=run, assignments=(assigned or {}).get("assignments"))
+        if board is not None and assigned is None:
+            self._left_out("tasks")
+            for entity in tractors:             # not known this time is not "none"
+                entity.pop("currentTask", None)
+        entities.extend(tractors)
+        motion = (live or {}).get("motion") or {}
+        if motion.get("tractors") and not (read_in(day, live)
+                                           and of_session(day, motion.get("session"))):
+            motion = self._left_out("motion")
+        entities.extend(motion_entities(motion, day))
         integrations = self._integrations()
-        entities.extend(self._simulation_entities(live, run or None, integrations))
-        entities.extend(self._ros_entities(integrations, run or None))
+        entities.extend(self._simulation_entities({"motion": motion}, day, integrations))
+        entities.extend(self._ros_entities(integrations, day))
+        # The board says itself which day it is of.
         entities.extend(self._task_entities(board))
         telemetry = self._telemetry_document()
         if telemetry is not None:
@@ -269,6 +355,11 @@ class ContextSync:
         self.cycles += 1
         self.last_success = time.time()
         return len(entities)
+
+    def _left_out(self, part: str) -> Dict[str, Any]:
+        """A part of this cycle that was read under another farm day."""
+        self.left_out[part] = self.left_out.get(part, 0) + 1
+        return {}
 
     def _relate(self, entities: List[Dict[str, Any]]) -> None:
         """Point to what ROS 2 says about the same device, where it does.  Now
@@ -408,7 +499,9 @@ class ContextSync:
         return {
             "period_s": self.period_s, "cycles": self.cycles, "errors": self.errors,
             "last_error": self.last_error or None, "last_success_unix": self.last_success,
-            "entities_refused": self.entities_refused,
+            "entities_refused": self.entities_refused, "left_out": dict(self.left_out),
+            "commands": {**self.commands, "waiting": len(self._waiting),
+                         "unacknowledged": self._unacked[0] if self._unacked else None},
             "events": {"delivered": self.events_delivered, "refused": self.events_refused,
                        "stream_id": self._outbox.get("stream_id"),
                        "last_seq": self._outbox.get("last_seq"),
@@ -452,7 +545,14 @@ class ContextSync:
         health = (integrations or {}).get("ros")
         if not isinstance(health, dict):
             return []
-        self._ros_off = 0 if health.get("expected") else self._ros_off + 1
+        # What it says about the switch, apart from the time: a stop that is
+        # confirmed only later, or fails, is news and is written like any other.
+        said = (health.get("state"), health.get("desired"), health.get("disabled_unix"))
+        if health.get("expected") or said != self._ros_said:
+            self._ros_off = 0
+        else:
+            self._ros_off += 1
+        self._ros_said = said
         return [] if self._ros_off > ROS_OFF_CYCLES else [integration_entity("ros2", health, run)]
 
     def _simulation_entities(self, live: Optional[Dict[str, Any]] = None,
@@ -508,27 +608,147 @@ class ContextSync:
                                   run=document["run"] if "run" in document else False)]
 
     def poll_inbound(self) -> None:
+        self.flush_ack()
         entity = self.broker.get_entity(COMMAND_ENTITY_ID)
         # What the entity held before this one came as notifications: older first.
         self.drain_notifications()
-        if entity is None:
-            return
-        parsed = parse_command_value(entity.get("command"))
-        if parsed:
-            self.process_command(parsed)
+        if entity is not None:
+            parsed = parse_command_value(entity.get("command"))
+            if parsed:
+                self.process_command(parsed, current=True)
+        self._hand_over()                   # whatever still waits for HARVEST
 
-    def process_command(self, parsed: Dict[str, Any]) -> bool:
-        nonce = str(parsed.get("nonce") or "")
-        if nonce and (nonce == self.last_nonce or nonce in self._executed):
+    def process_command(self, parsed: Dict[str, Any], current: bool = False) -> bool:
+        """Pass one command on to HARVEST; True when THIS call had it carried out.
+
+        ``current``: it is what the command entity holds now (and not an older
+        notification), so its sender is looking at ``lastNonce`` for an answer.
+        """
+        nonce = parsed.get("nonce")
+        if not isinstance(nonce, str) or not NONCE.fullmatch(nonce):
+            self._refuse_unnamed(parsed)
             return False
-        result = self.harvest.submit_commands({"commands": parsed.get("commands", [])})
+        if nonce in self._settled:
+            # Answered before.  The broker may still not show it: the PATCH
+            # failed, or it was not this command's turn to be shown.
+            if current and nonce != self.last_nonce and (self._unacked or ("",))[0] != nonce:
+                self._acknowledge(nonce, self._settled[nonce])
+            return False
+        if nonce == self.last_nonce:
+            return False
+        for waiting in self._waiting:
+            if waiting["nonce"] == nonce:
+                waiting["current"] = waiting["current"] or current
+                return False
+        if len(self._waiting) >= COMMANDS_WAITING:
+            self.commands["refused"] += 1
+            self._settle({"nonce": nonce, "current": current, "tries": 2}, {
+                "accepted": False, "state": "refused", "command_id": COMMAND_ID_PREFIX + nonce,
+                "error": f"{COMMANDS_WAITING} commands are waiting for HARVEST to answer. "
+                         "This one was not taken and will not be carried out."})
+            return False
+        self._waiting.append({"nonce": nonce, "commands": parsed.get("commands", []),
+                              "since": self._clock(), "current": current, "tries": 0})
+        return nonce in self._hand_over()
+
+    def _hand_over(self) -> List[str]:
+        """Offer HARVEST what waits, oldest first; the nonces it carried out now.
+
+        It stops at the first command HARVEST does not answer: a newer one must
+        not overtake it.  Offering one again is safe, because HARVEST knows it
+        by its name."""
+        executed: List[str] = []
+        while self._waiting:
+            entry = self._waiting[0]
+            command_id = COMMAND_ID_PREFIX + entry["nonce"]
+            if self._clock() - entry["since"] > COMMAND_WAIT_S:
+                self._waiting.popleft()
+                self.commands["given_up"] += 1
+                self._settle(entry, self._given_up(command_id))
+                continue
+            entry["tries"] += 1
+            try:
+                result = self.harvest.submit_commands(
+                    {"command_id": command_id, "commands": entry["commands"]})
+            except Exception as exc:                           # noqa: BLE001
+                self.commands["handover_failures"] += 1
+                self.last_error = f"command {entry['nonce']}: {exc}"[:300]
+                break
+            self._waiting.popleft()
+            if not isinstance(result, dict):
+                result = {"accepted": False, "error": "HARVEST's answer was not a document"}
+            fresh = not result.get("duplicate") and "http_status" not in result
+            self.commands["executed" if fresh else "repeated"] += 1
+            if fresh:
+                executed.append(entry["nonce"])
+            self._settle(entry, result)
+        return executed
+
+    def _given_up(self, command_id: str) -> Dict[str, Any]:
+        """The last word on a command HARVEST never answered: what HARVEST
+        remembers of it, if it can be asked now."""
+        try:
+            known = self.harvest.command_record(command_id)
+        except Exception:                                      # noqa: BLE001
+            return {"accepted": False, "state": "indeterminate", "command_id": command_id,
+                    "error": f"HARVEST did not answer for {COMMAND_WAIT_S:.0f} s. The command is "
+                             "not offered again. Whether its first delivery was carried out is "
+                             f"not known; GET /api/fleet/command?command_id={command_id} on "
+                             "HARVEST tells."}
+        if known is None:
+            return {"accepted": False, "state": "expired", "command_id": command_id,
+                    "error": f"HARVEST did not take this command within {COMMAND_WAIT_S:.0f} s. "
+                             "It was not carried out and is not offered again."}
+        return {**(known.get("result") or {}), "command_id": command_id,
+                "state": known.get("state"), "duplicate": True}
+
+    def _settle(self, entry: Dict[str, Any], result: Dict[str, Any]) -> None:
+        text = json.dumps(result)
+        if len(text.encode()) > MAX_RESULT_BYTES:
+            short = {k: v for k, v in result.items() if k != "acks"}
+            short["acks_omitted"] = len(result.get("acks") or ())
+            text = json.dumps(short)[:MAX_RESULT_BYTES]
+        self._settled[entry["nonce"]] = text
+        while len(self._settled) > REMEMBERED_COMMANDS:
+            self._settled.popitem(last=False)
+        # A repetition that is neither what the entity holds now nor this
+        # daemon's own second try is an old notification: its sender has its
+        # answer, and the one shown belongs to somebody else.
+        if not result.get("duplicate") or entry["current"] or entry["tries"] > 1:
+            self._acknowledge(entry["nonce"], text)
+
+    def _refuse_unnamed(self, parsed: Dict[str, Any]) -> None:
+        text = json.dumps(parsed, sort_keys=True, default=str)[:2000]
+        if text == self._refused_text:
+            return
+        self._refused_text = text
+        self.commands["refused"] += 1
+        self._acknowledge("", json.dumps({"accepted": False, "state": "refused",
+                                          "error": NO_NONCE}))
+
+    def _acknowledge(self, nonce: str, text: str) -> None:
+        """Tell the broker; if it does not listen now, in a later cycle."""
+        self._unacked = (nonce, text)
+        self.flush_ack()
+
+    def flush_ack(self) -> bool:
+        """Write the acknowledgement that is due.  Never touches the fleet."""
+        if self._unacked is None:
+            return True
+        nonce, text = self._unacked
+        try:
+            self.broker.patch_attrs(COMMAND_ENTITY_ID, {
+                "lastNonce": {"type": "Property", "value": nonce},
+                "lastResult": {"type": "Property", "value": text},
+            })
+        except Exception as exc:                               # noqa: BLE001
+            self.commands["ack_failures"] += 1
+            self.last_error = f"acknowledging command {nonce or '(no nonce)'}: {exc}"[:300]
+            return False
+        if self._unacked == (nonce, text):
+            self._unacked = None
         if nonce:
             self.last_nonce = nonce
-            self._executed.append(nonce)
-        self.broker.patch_attrs(COMMAND_ENTITY_ID, {
-            "lastNonce": {"type": "Property", "value": nonce},
-            "lastResult": {"type": "Property", "value": json.dumps(result)},
-        })
         return True
 
     def drain_notifications(self) -> None:

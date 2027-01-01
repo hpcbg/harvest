@@ -99,6 +99,42 @@ def run_attributes(run: Optional[Dict[str, Any]], observed_at: str) -> Dict[str,
     return out
 
 
+def same_farm_day(run: Any, other: Any) -> bool:
+    """Do two documents that were read one after the other speak of the same
+    farm day, in the same simulator session?
+
+    A publisher reads HARVEST several times for one cycle (the snapshot, the
+    live day with the tractors' motion, the task board, the engines), and some
+    of it less often than the rest.  A day that ends in between, or a simulator
+    that is replaced, leaves it with parts of two days.  The part that does not
+    belong to the snapshot's day is LEFT OUT of that cycle: it was read under
+    another day, and the next cycle reads it again.  Nothing is renamed, and no
+    reading gets a time other than its own.
+
+    ``None`` on both sides is the same day too: no farm day is running.
+    """
+    a, b = (r if isinstance(r, dict) else {} for r in (run, other))
+    if (a.get("run_id") or None) != (b.get("run_id") or None):
+        return False
+    return of_session(a, b.get("session_id"))
+
+
+def read_in(run: Any, document: Any) -> bool:
+    """Whether one of HARVEST's live documents was read in the farm day ``run``.
+    One that names no day at all (a HARVEST from before farm days had ids) is
+    taken as it always was."""
+    return not isinstance(document, dict) or "run" not in document \
+        or same_farm_day(run, document["run"])
+
+
+def of_session(run: Any, session: Any) -> bool:
+    """Whether a report from simulator session ``session`` (or launch id) can
+    belong to the farm day ``run``.  Where either side does not say, it can."""
+    mine = str((run.get("session_id") if isinstance(run, dict) else None) or "")
+    theirs = str(session or "")
+    return not mine or not theirs or mine in (theirs, f"launch:{theirs}")
+
+
 def _without_nulls(value: Any) -> Any:
     """JSON null has no meaning in an NGSI-LD value; an unknown is left out."""
     if isinstance(value, dict):
@@ -308,6 +344,16 @@ def motion_entities(motion: Dict[str, Any], run: Optional[Dict[str, Any]],
                                 ("seq", "engineSeq", None)):
             if row.get(key) is not None:
                 entity[attr] = _prop(row[key], ts, unit)
+        # What it is MEANT to be doing (intent.py), where HARVEST said so.  Left
+        # out otherwise: a summary without it claims nothing about waiting.  The
+        # end of a wait is there only where HARVEST itself has set one.
+        if row.get("intent"):
+            entity["intent"] = _prop(str(row["intent"]), ts)
+            entity["waitReason"] = _prop(str(row.get("wait_reason") or "none"), ts)
+            if isinstance(row.get("wait_until_min"), (int, float)) \
+                    and not isinstance(row.get("wait_until_min"), bool):
+                entity["waitUntilMin"] = _prop(round(float(row["wait_until_min"]), 2), ts,
+                                               _UNIT_MIN)
         entity.update(run_attributes(run, now))
         out.append(entity)
     return out
@@ -387,23 +433,33 @@ CLIENT_FRESH_S, ENGINE_FRESH_S = 30.0, 10.0
 
 
 def running_engines(integrations: Optional[Dict[str, Any]], motion: Optional[Dict[str, Any]],
-                    run: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], Set[str]]:
+                    run: Optional[Dict[str, Any]] = None, observed_at: Optional[str] = None
+                    ) -> Tuple[List[Dict[str, Any]], Set[str]]:
     """``(entities, names)`` of the engines that report to HARVEST now.  Isaac Sim
-    does through its ROS bridge, Lightweight and MuJoCo directly."""
+    does through its ROS bridge, Lightweight and MuJoCo directly.
+
+    ``observed_at``: when ``integrations`` was read, if that was not just now.
+    An engine of another simulator session than the farm day's is running, and
+    named, but has no entity this time: what it reports is not that day's
+    (:func:`same_farm_day`)."""
     clients = (integrations or {}).get("clients") or {}
     out: List[Dict[str, Any]] = []
     names: Set[str] = set()
     info = clients.get("isaac-bridge") or {}
     if info and info.get("age_s", 1e9) <= CLIENT_FRESH_S:
-        entity = simulation_entity(info.get("status") or {})
+        status = info.get("status") or {}
+        entity = simulation_entity(status, observed_at)
         entity.update(run_attributes(run, entity["connected"]["observedAt"]))
-        out.append(entity)
+        if of_session(run, (status.get("simulator") or {}).get("launch_id")):
+            out.append(entity)
         if entity["connected"]["value"]:
             names.add("isaac")
     info = clients.get("sim-runner") or {}
-    engine = str((info.get("status") or {}).get("engine") or "")
+    status = info.get("status") or {}
+    engine = str(status.get("engine") or "")
     if engine and info.get("age_s", 1e9) <= ENGINE_FRESH_S:
-        out.append(engine_entity(engine, info.get("status"), motion or {}, True, run))
+        if of_session(run, status.get("launch_id")):
+            out.append(engine_entity(engine, status, motion or {}, True, run, observed_at))
         names.add(engine)
     return out, names
 
@@ -416,6 +472,16 @@ def integration_entity(name: str, health: Dict[str, Any], run: Optional[Dict[str
     HARVEST itself knows and nobody else can say: whether the integration is
     WANTED, and whether its service runs.  Nothing measured on ROS 2 goes this
     way; that reaches the broker over DDS (dds/manifest.py).
+
+    Three things that must not be mixed up (ros_health.py):
+
+    ``expected``    it is in use, as far as HARVEST can tell
+    ``desired``     what an operator asked for: ``on``, ``off``, or ``unknown``
+                    when nothing here controls it
+    ``disabledAt``  when its service was CONFIRMED stopped after being switched
+                    off, or ``none``.  Only this lets the history take a farm
+                    day's readings from the HTTP mirror again; a publisher that
+                    merely stopped reporting never has it.
     """
     ts = observed_at or _now_iso()
     entity = {
@@ -423,6 +489,14 @@ def integration_entity(name: str, health: Dict[str, Any], run: Optional[Dict[str
         "expected": _prop(bool(health.get("expected")), ts),
         "state": _prop(str(health.get("state") or "unknown"), ts),
     }
+    desired = health.get("desired")
+    if desired in ("on", "off", "unknown"):
+        stopped = health.get("disabled_unix")
+        confirmed = desired == "off" and isinstance(stopped, (int, float)) \
+            and not isinstance(stopped, bool) and stopped > 0
+        entity["desired"] = _prop(desired, ts)
+        # Always written: an attribute left out would keep its last value in the broker.
+        entity["disabledAt"] = _prop(iso_from_epoch(float(stopped)) if confirmed else "none", ts)
     entity.update(run_attributes(run, ts))
     return entity
 
@@ -629,9 +703,15 @@ def command_entity() -> Dict[str, Any]:
         {"nonce": "<unique>", "commands": [{"type": "shed_load",
                                             "target_id": "cold_storage"}]}
 
-    The sync daemon executes it against ``POST /api/fleet/command`` and writes
-    the acks back into ``lastResult`` (and the nonce into ``lastNonce``, which
-    is how replays are suppressed).
+    ``nonce`` is the name the sender gives this command (1 to 120 of
+    ``A-Z a-z 0-9 _ . : -``) and is REQUIRED: a command without one is refused,
+    because nothing else tells a repetition from a new wish.  The sync daemon
+    passes the command to ``POST /api/fleet/command`` as ``command_id``
+    ``fiware:<nonce>``; HARVEST carries each name out once and remembers its
+    answer (harvest_integrations/commands.py).  The answer is written back into
+    ``lastResult`` and the nonce into ``lastNonce``: acks as before, now with
+    ``command_id``, ``state`` (``done``, ``conflict``, ``failed``,
+    ``indeterminate``, ``refused``, ``expired``) and ``duplicate``.
     """
     return {
         "id": COMMAND_ENTITY_ID,

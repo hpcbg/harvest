@@ -32,7 +32,8 @@ from .store import labels_of, load_samples
 #:    gaps of single assets.
 #: 6: batteries that react to driving and work: what a level that stands still means, and
 #:    what each tractor received from the chargers.
-SUMMARY_VERSION = 6
+#: 7: events of which only the outline arrived are counted and named.
+SUMMARY_VERSION = 7
 
 #: Length of a stretch.  A simulated farm day (24 minutes) is one of them; a
 #: real day is 24.
@@ -704,6 +705,8 @@ def _tasks(data: RunData, events: Sequence[Dict[str, Any]], history: Sequence[Di
     # event that happened and was lost.
     out["events_lost"] = (max(seqs) - min(seqs) + 1 - len(seqs)
                           if seqs and len(streams) == 1 else None)
+    # Too large for one ROS 2 message, and the whole record never followed.
+    out["events_incomplete"] = sum(1 for e in events if e.get("incomplete"))
     out["method"] = "transition events, each counted once"
     out.update(_before_start(data, history, out["to_start_min"]))
     series = data.series.get(("tasks.completed", "farm"))
@@ -855,6 +858,13 @@ def _quality(body: Dict[str, Any], run: Dict[str, Any], model: Optional[Model]
     if tasks and tasks["events_lost"]:
         add("events_lost", "warning", f"{tasks['events_lost']} task events never arrived. Task "
                                       "figures may be too low.", count=tasks["events_lost"])
+    if tasks and tasks.get("events_incomplete"):
+        count = tasks["events_incomplete"]
+        add("events_incomplete", "warning",
+            f"{count} event{'s' if count != 1 else ''} arrived without the details: too large for "
+            "one ROS 2 message, and the whole record has not come over HTTP. What happened and "
+            "when is known; task figures and the end of the day may lack what the details said.",
+            count=count)
     if tasks and tasks["unfinished"]:
         add("work_unfinished", "warning", _unfinished_text(run, tasks),
             count=tasks["unfinished"])
@@ -874,7 +884,8 @@ def _quality(body: Dict[str, Any], run: Dict[str, Any], model: Optional[Model]
 #: Notes about the work that was done, not about the data: Analytics tells them.
 _NOTES_ON_WORK = ("work_unfinished", "continues")
 #: Notes that say about the whole run what these rules say about one moment.
-_NOTE_RULES = {"battery_constant": "battery.constant", "events_lost": "events.lost"}
+_NOTE_RULES = {"battery_constant": "battery.constant", "events_lost": "events.lost",
+               "events_incomplete": "dds.messages"}
 
 
 def placed(notes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

@@ -35,6 +35,11 @@ Method notes
   is assumed before the first ``PtoLed`` / ``SpeedDisplay`` arrives).  The
   held ``SpeedDisplay`` is also integrated per regime; that integral is only
   used to *allocate* the ``LifetimeKm`` distance between regimes.
+* **Blocks** -- a stretch of powered time between two gaps longer than
+  ``gap_cap_s``.  Each block carries the same exclusive regimes as the whole
+  mission, and the blocks add up to it.  They are what a calibration is fitted
+  to and held out by (:mod:`.calibration`): a part of the mission that was left
+  out of a fit is the only check a single mission allows.
 * **Dropouts** -- a ``MainBatteryVoltage`` of exactly 0 V is physically
   impossible for a running traction battery; in this export it always
   arrives together with a 0 degC ``MainBatteryTemp`` in the same
@@ -134,6 +139,37 @@ class _RegimeBucket(_Bucket):
         return out
 
 
+class _Block:
+    """One stretch of powered time, in the exclusive regimes."""
+
+    def __init__(self, start: _dt.datetime) -> None:
+        self.start = self.end = start
+        self.regimes: Dict[str, _RegimeBucket] = {}
+
+    def add(self, regime: str, dt_h: float, kw: Optional[float], speed: Optional[float],
+            end: _dt.datetime) -> None:
+        self.regimes.setdefault(regime, _RegimeBucket()).add_interval(dt_h, kw, speed)
+        self.end = end
+
+    def to_dict(self, index: int, km_per_speed_km: Optional[float]) -> Dict[str, Any]:
+        regimes = {}
+        for name in EXCLUSIVE_REGIMES:
+            bucket = self.regimes.get(name)
+            if bucket is None:
+                continue
+            regimes[name] = {
+                "hours": _r(bucket.hours, 6), "energy_kwh": _r(bucket.kwh, 6),
+                "speed_integral_km": _r(bucket.speed_km, 6),
+                "allocated_distance_km": (None if km_per_speed_km is None
+                                          else _r(bucket.speed_km * km_per_speed_km, 6)),
+                "power_unknown_h": _r(bucket.power_unknown_h, 6)}
+        return {"index": index, "start": iso_utc(self.start), "end": iso_utc(self.end),
+                "day": self.start.date().isoformat(),
+                "hours": _r(sum(b.hours for b in self.regimes.values()), 6),
+                "energy_kwh": _r(sum(b.kwh for b in self.regimes.values()), 6),
+                "regimes": regimes}
+
+
 class MissionAnalysis:
     """Compute the calibration summary for one mission (one tractor)."""
 
@@ -180,6 +216,8 @@ class MissionAnalysis:
         pto_b, drive_b, moving_b, idle_b = _Bucket(), _Bucket(), _Bucket(), _Bucket()
         exclusive = {name: _RegimeBucket() for name in EXCLUSIVE_REGIMES}
         idle_drive_engaged = _Bucket()        # stationary, PTO off, GoLed = 1
+        blocks: List[_Block] = []
+        block: Optional[_Block] = None
         power_unknown_h = 0.0
         voltage_dropouts = 0
         zero_temps: Dict[str, int] = {}
@@ -224,7 +262,12 @@ class MissionAnalysis:
                     exclusive[regime].add_interval(dt_h, kw, speed)
                     if regime == "stationary_no_pto" and go:
                         idle_drive_engaged.add(dt_h, kw)
+                    if block is None:
+                        block = _Block(prev_ts)
+                        blocks.append(block)
+                    block.add(regime, dt_h, kw, speed, msg.timestamp)
                 elif dt_s > self.gap_cap_s:
+                    block = None
                     gap_count += 1
                     gap_h += dt_s / 3600.0
                     gaps.append({"start": iso_utc(prev_ts), "end": iso_utc(msg.timestamp),
@@ -304,6 +347,7 @@ class MissionAnalysis:
         distance = self._distance(lifetime_km)
         moving_h = exclusive["pto_moving"].hours + exclusive["moving_no_pto"].hours
         speed_integral_km = sum(b.speed_km for b in exclusive.values())
+        scale: Optional[float] = None
         if distance.get("delta_km") is not None and speed_integral_km > 0:
             scale = distance["delta_km"] / speed_integral_km
             for name, bucket in exclusive.items():
@@ -397,6 +441,7 @@ class MissionAnalysis:
                                           else None),
                 "speed_observed": bool(speeds),
                 "pto_observed": pto is not None,
+                "km_per_speed_km": _r(scale, 6),
                 "note": "moving = held SpeedDisplay > 0; the speed integral only allocates the "
                         "LifetimeKm distance between regimes",
             },
@@ -405,6 +450,7 @@ class MissionAnalysis:
                 "note": "mutually exclusive: each powered interval is in exactly one regime; "
                         "'unclassified' = PTO or speed state not yet observed",
             },
+            "blocks": [b.to_dict(n, scale) for n, b in enumerate(blocks, 1)],
             "power_off_gaps": gaps,
             "charging_evidence": {
                 "soc_increase_events": len(soc_increases),

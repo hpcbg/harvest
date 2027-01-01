@@ -77,6 +77,25 @@ class TestChain(HealthCase):
         report = self.report(recorder=old)
         self.assertEqual((report["state"], self.link(report, "history")), ("not_recorded", False))
 
+    def test_values_that_are_stored_do_not_stand_for_the_farm_day(self):
+        """Review finding 8.  The documents stopped reaching the history; the
+        plain values are then kept as a recording of their own, every second.
+        "Something was stored" said nothing about the farm day."""
+        self.publish()
+        recorder = {"received_ms": self.farm.ms + 50, "stored_ms": self.farm.ms + 50,
+                    "recording": True, "updated_ms": self.farm.ms + 100, "runs": [
+                        {"run_id": self.farm.run_id, "form": "documents",
+                         "stored_ms": self.farm.ms - 60_000},
+                        {"run_id": "ros2-2026-06-01", "form": "values",
+                         "stored_ms": self.farm.ms + 50}]}
+        report = self.report(recorder=recorder)
+        self.assertEqual((report["state"], self.link(report, "history")), ("not_recorded", False))
+        recorder["runs"][0]["stored_ms"] = self.farm.ms + 50
+        self.assertEqual(self.report(recorder=recorder)["state"], "recorded")
+        # Values alone, and no farm day: they are what is recorded.
+        del recorder["runs"][0]
+        self.assertEqual(self.report(recorder=recorder)["state"], "recorded")
+
     def test_a_dead_publisher_is_never_fresh_although_its_values_stay(self):
         self.publish()
         self.assertEqual(self.report()["state"], "arriving")
@@ -183,6 +202,108 @@ class TestCollector(HealthCase):
     def second(self, **more):
         self.publish(**more)
         self.farm.tick()
+
+    # -- one of two ways fails (review finding 8) ---------------------------------
+    def notified_except(self, dropped):
+        """From now on the broker tells nothing of what ``dropped(subscription,
+        entity)`` names; everything else is notified as before."""
+        notify = self.orion._notify
+
+        def some(subscription, stored, changed=None):
+            if not dropped(subscription["id"], stored[0]):
+                notify(subscription, stored, changed=changed)
+        self.orion._notify = some
+        self.addCleanup(setattr, self.orion, "_notify", notify)
+
+    def a_second_later(self):
+        """For the broker thread a second has passed; it looks again."""
+        for channel in (self.watch.mirror, self.watch.dds, self.watch.dds_values):
+            channel.polled -= 1.0
+        self.watch.step()
+        self.drain()
+
+    def recorder(self):
+        """The collector's account in the farm's time.  The farm of these tests
+        runs a second per message, ahead of the clock on the wall."""
+        ahead = self.farm.ms - now_ms()
+
+        def moved(found, name=None):
+            if isinstance(found, dict):
+                return {key: moved(value, key) for key, value in found.items()}
+            if isinstance(found, list):
+                return [moved(value, name) for value in found]
+            shifted = name in ("received_ms", "stored_ms", "updated_ms", "polling_since_ms")
+            return found + ahead if shifted and isinstance(found, int) else found
+        return moved(self.collector.status()["dds"])
+
+    def test_documents_that_are_no_longer_notified_are_read_back_on_their_own(self):
+        """The plain values went on being notified, which passed for both: the
+        documents, of which the history is made, were read twice a minute."""
+        for _ in range(3):
+            self.second()
+        self.drain()
+        self.notified_except(lambda subscription, _entity: subscription == DDS_SUBSCRIPTION_ID)
+        self.receiver.last_by[DDS_SUBSCRIPTION_ID] = now_ms() - 60_000
+        for _ in range(6):
+            self.second()
+            self.a_second_later()
+        self.assertEqual((self.watch.dds.polling, self.watch.dds_values.polling), (True, False))
+        self.assertEqual(len(self.draws()), 9, "each of them, read back at the publisher's pace")
+        status = self.collector.status()["dds"]
+        self.assertEqual({name: form["mode"] for name, form in status["forms"].items()},
+                         {"documents": "polling", "values": "notifications"})
+        self.assertEqual(status["mode"], "polling")
+        missing = self.store.db.execute("SELECT SUM(missing) FROM sources").fetchone()[0]
+        self.assertEqual(missing, 0)
+
+    def test_health_says_which_of_the_two_ways_is_only_read_back(self):
+        for _ in range(3):
+            self.second()
+        self.drain()
+        self.assertEqual(self.report(recorder=self.recorder())["state"], "recorded")
+        self.notified_except(lambda subscription, _entity: subscription == DDS_SUBSCRIPTION_ID)
+        self.receiver.last_by[DDS_SUBSCRIPTION_ID] = now_ms() - 60_000
+        for _ in range(4):
+            self.second()
+            self.a_second_later()
+        # A moment without notifications is no finding: a collector that has
+        # just started reads back first as well.
+        self.assertEqual(self.report(recorder=self.recorder())["state"], "recorded")
+        self.watch.dds.polling_since_ms -= 60_000
+        report = self.report(recorder=self.recorder())
+        self.assertEqual((report["state"], self.link(report, "samples"),
+                          self.link(report, "history")), ("degraded", True, True))
+        self.assertIn("documents", report["message"])
+        self.assertNotIn("plain values", report["message"])
+        self.assertTrue(report["next_action"])
+
+    def test_one_topic_that_does_not_reach_the_history_is_named(self):
+        """Messages arrive on every topic, and all but one are stored: the newest
+        on any topic passed for all of them."""
+        for _ in range(3):
+            self.second()
+        self.drain()
+        self.assertEqual(self.report(recorder=self.recorder())["behind"], [])
+        self.notified_except(lambda subscription, entity: subscription == DDS_SUBSCRIPTION_ID
+                             and entity["id"].endswith("RosTractorTelemetry:tractor_2"))
+        for _ in range(20):
+            self.second()
+        self.drain()
+        report = self.report(recorder=self.recorder())
+        self.assertEqual([row["topic"] for row in report["behind"]],
+                         ["/harvest/tractors/tractor_2/observation"])
+        self.assertGreaterEqual(report["behind"][0]["behind_s"], 19.0)
+        self.assertEqual(report["state"], "degraded")
+        self.assertIn("/harvest/tractors/tractor_2/observation", report["message"])
+        # Read back, it is in the history again, and the loss has its size.
+        self.watch.poll(self.watch.dds)
+        self.drain()
+        report = self.report(recorder=self.recorder())
+        self.assertEqual((report["state"], report["behind"]), ("recorded", []))
+        lost = self.store.db.execute(
+            "SELECT missing FROM sources WHERE topic = '/harvest/tractors/tractor_2/observation'"
+        ).fetchone()[0]
+        self.assertEqual(lost, 19)
 
     def test_from_the_broker_into_the_history_without_any_mirror(self):
         for kw in (4.0, 0.0, 9.5):

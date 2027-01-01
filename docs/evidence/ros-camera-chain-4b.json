@@ -1,0 +1,536 @@
+{
+ "schema": "harvest-ros-camera-chain/1",
+ "captured_unix": 1798782690.1,
+ "what": "What HARVEST reports about Isaac Sim's ROS 2 camera topics, at every stage from the engine's own account to the context broker and the Diagnostics page: once while nobody subscribes, once while one program subscribes to ONE camera (tractor_2 front). States and counts only; no picture is in any of them.",
+ "stack": {
+  "isolated": true,
+  "ros_domain_id": "67",
+  "dds_scope": "loopback",
+  "engine": "isaac",
+  "profile": "pilot6_grid"
+ },
+ "engine_choices": [
+  {
+   "id": "isaac",
+   "label": "Isaac Sim",
+   "available": true,
+   "renders": true,
+   "ros_cameras": "Publishes the front and rear cameras on ROS 2 (images, CameraInfo and the camera frames), on demand, from Isaac Sim's own node."
+  },
+  {
+   "id": "mujoco",
+   "label": "MuJoCo CPU",
+   "available": true,
+   "renders": false,
+   "ros_cameras": "No camera images on ROS 2: this engine computes motion on the processor and renders nothing."
+  },
+  {
+   "id": "lightweight",
+   "label": "Lightweight CPU",
+   "available": true,
+   "renders": false,
+   "ros_cameras": "No camera images on ROS 2: this engine computes motion on the processor and renders nothing."
+  }
+ ],
+ "nobody_subscribes": {
+  "engine": "isaac",
+  "simulator_state.sensors.ros_cameras": {
+   "schema": "harvest-ros-cameras/1",
+   "available": true,
+   "reason": null,
+   "mode": "on_demand",
+   "encoding": "rgb8",
+   "qos": "reliable, volatile, keep last 1",
+   "tf": "full",
+   "rate_hz": 5.0,
+   "network": {
+    "domain_id": "67",
+    "scope": "loopback",
+    "rmw": "rmw_fastrtps_cpp",
+    "where": "Isaac Sim's own ROS 2 node, on the host"
+   },
+   "rendering": 0,
+   "sync": "reference_time",
+   "tf_check": {
+    "frames": 9030,
+    "max_m": 0.00052,
+    "max_deg": 0.0269,
+    "outside": 0,
+    "withheld": 0,
+    "tolerance_m": 0.005,
+    "tolerance_deg": 0.05
+   },
+   "streams": {
+    "tractor_1": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    },
+    "tractor_2": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    },
+    "tractor_3": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    }
+   }
+  },
+  "broker.RosSensorSet:tractor_2.camera_streams": [
+   {
+    "name": "camera/front",
+    "kind": "rgb_camera",
+    "topic": "/harvest/tractors/tractor_2/camera/front/image_raw",
+    "type": "sensor_msgs/msg/Image",
+    "info_topic": "/harvest/tractors/tractor_2/camera/front/camera_info",
+    "state": "idle",
+    "mode": "on_demand",
+    "note": "On demand: the simulator renders this camera, and sends pictures, only while a program subscribes to the image topic.",
+    "frame": "tractor_2/camera_front_optical_frame",
+    "expected_hz": 5.0,
+    "encoding": "rgb8",
+    "qos": "reliable, volatile, keep last 1",
+    "stamp": "the engine's step the picture shows (the same as its CameraInfo and TF)",
+    "published_by": "Isaac Sim's own ROS 2 node, on the host",
+    "network": {
+     "domain_id": "67",
+     "scope": "loopback",
+     "reach": "programs on the computer that runs the simulator"
+    },
+    "image": {
+     "width_px": 640,
+     "height_px": 480,
+     "hfov_deg": 90.0,
+     "model": "pinhole"
+    },
+    "mount": {
+     "parent": "tractor_2/base_link",
+     "translation_m": [
+      1.24,
+      0.0,
+      1.94
+     ],
+     "rotation_wxyz": [
+      -0.463904,
+      0.53366,
+      -0.53366,
+      0.463904
+     ]
+    },
+    "calibration": "sim-estimate-2026.12-1"
+   },
+   {
+    "name": "camera/rear",
+    "kind": "rgb_camera",
+    "topic": "/harvest/tractors/tractor_2/camera/rear/image_raw",
+    "type": "sensor_msgs/msg/Image",
+    "info_topic": "/harvest/tractors/tractor_2/camera/rear/camera_info",
+    "state": "idle",
+    "mode": "on_demand",
+    "note": "On demand: the simulator renders this camera, and sends pictures, only while a program subscribes to the image topic.",
+    "frame": "tractor_2/camera_rear_optical_frame",
+    "expected_hz": 5.0,
+    "encoding": "rgb8",
+    "qos": "reliable, volatile, keep last 1",
+    "stamp": "the engine's step the picture shows (the same as its CameraInfo and TF)",
+    "published_by": "Isaac Sim's own ROS 2 node, on the host",
+    "network": {
+     "domain_id": "67",
+     "scope": "loopback",
+     "reach": "programs on the computer that runs the simulator"
+    },
+    "image": {
+     "width_px": 640,
+     "height_px": 480,
+     "hfov_deg": 100.0,
+     "model": "pinhole"
+    },
+    "mount": {
+     "parent": "tractor_2/base_link",
+     "translation_m": [
+      0.16,
+      0.0,
+      2.22
+     ],
+     "rotation_wxyz": [
+      -0.342812,
+      0.61845,
+      0.61845,
+      -0.342812
+     ]
+    },
+    "calibration": "sim-estimate-2026.12-1"
+   }
+  ],
+  "broker.RosSensorSet:tractor_2.bytes": 3736,
+  "diagnostics.fact": "ROS 2 cameras: on demand — none of 6 subscribed, so nothing is rendered for ROS 2 (ROS domain 67, for programs on this computer). Pictures stay on ROS 2; FIWARE gets none.",
+  "diagnostics.ros.cameras": {
+   "topics": [
+    "camera/front/camera_info",
+    "camera/front/image_raw",
+    "camera/rear/camera_info",
+    "camera/rear/image_raw"
+   ],
+   "available": true,
+   "reason": null,
+   "detail": null,
+   "mode": "on_demand",
+   "rate_hz": 5.0,
+   "cameras": 6,
+   "publishing": 0,
+   "subscribed": 0,
+   "refused": 0,
+   "failed": 0,
+   "sync": "reference_time",
+   "network": {
+    "domain_id": "67",
+    "scope": "loopback",
+    "where": "Isaac Sim's own ROS 2 node, on the host"
+   },
+   "tf_check": {
+    "frames": 9030,
+    "max_m": 0.00052,
+    "max_deg": 0.0269,
+    "outside": 0,
+    "withheld": 0,
+    "tolerance_m": 0.005,
+    "tolerance_deg": 0.05
+   }
+  }
+ },
+ "one_subscriber": {
+  "subscriber": "ros2 topic hz /harvest/tractors/tractor_2/camera/front/image_raw",
+  "engine": "isaac",
+  "simulator_state.sensors.ros_cameras": {
+   "schema": "harvest-ros-cameras/1",
+   "available": true,
+   "reason": null,
+   "mode": "on_demand",
+   "encoding": "rgb8",
+   "qos": "reliable, volatile, keep last 1",
+   "tf": "full",
+   "rate_hz": 5.0,
+   "network": {
+    "domain_id": "67",
+    "scope": "loopback",
+    "rmw": "rmw_fastrtps_cpp",
+    "where": "Isaac Sim's own ROS 2 node, on the host"
+   },
+   "rendering": 1,
+   "sync": "reference_time",
+   "tf_check": {
+    "frames": 9092,
+    "max_m": 0.00052,
+    "max_deg": 0.0269,
+    "outside": 0,
+    "withheld": 0,
+    "tolerance_m": 0.005,
+    "tolerance_deg": 0.05
+   },
+   "streams": {
+    "tractor_1": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    },
+    "tractor_2": {
+     "front": {
+      "state": "publishing",
+      "subscribers": 1,
+      "rate_hz": 5.0,
+      "last_stamp_unix": 1798782704.063
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    },
+    "tractor_3": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    }
+   }
+  },
+  "broker.RosSensorSet:tractor_2.camera_streams": [
+   {
+    "name": "camera/front",
+    "kind": "rgb_camera",
+    "topic": "/harvest/tractors/tractor_2/camera/front/image_raw",
+    "type": "sensor_msgs/msg/Image",
+    "info_topic": "/harvest/tractors/tractor_2/camera/front/camera_info",
+    "state": "publishing",
+    "mode": "on_demand",
+    "note": "On demand: the simulator renders this camera, and sends pictures, only while a program subscribes to the image topic.",
+    "frame": "tractor_2/camera_front_optical_frame",
+    "expected_hz": 5.0,
+    "encoding": "rgb8",
+    "qos": "reliable, volatile, keep last 1",
+    "stamp": "the engine's step the picture shows (the same as its CameraInfo and TF)",
+    "published_by": "Isaac Sim's own ROS 2 node, on the host",
+    "network": {
+     "domain_id": "67",
+     "scope": "loopback",
+     "reach": "programs on the computer that runs the simulator"
+    },
+    "image": {
+     "width_px": 640,
+     "height_px": 480,
+     "hfov_deg": 90.0,
+     "model": "pinhole"
+    },
+    "mount": {
+     "parent": "tractor_2/base_link",
+     "translation_m": [
+      1.24,
+      0.0,
+      1.94
+     ],
+     "rotation_wxyz": [
+      -0.463904,
+      0.53366,
+      -0.53366,
+      0.463904
+     ]
+    },
+    "calibration": "sim-estimate-2026.12-1"
+   },
+   {
+    "name": "camera/rear",
+    "kind": "rgb_camera",
+    "topic": "/harvest/tractors/tractor_2/camera/rear/image_raw",
+    "type": "sensor_msgs/msg/Image",
+    "info_topic": "/harvest/tractors/tractor_2/camera/rear/camera_info",
+    "state": "idle",
+    "mode": "on_demand",
+    "note": "On demand: the simulator renders this camera, and sends pictures, only while a program subscribes to the image topic.",
+    "frame": "tractor_2/camera_rear_optical_frame",
+    "expected_hz": 5.0,
+    "encoding": "rgb8",
+    "qos": "reliable, volatile, keep last 1",
+    "stamp": "the engine's step the picture shows (the same as its CameraInfo and TF)",
+    "published_by": "Isaac Sim's own ROS 2 node, on the host",
+    "network": {
+     "domain_id": "67",
+     "scope": "loopback",
+     "reach": "programs on the computer that runs the simulator"
+    },
+    "image": {
+     "width_px": 640,
+     "height_px": 480,
+     "hfov_deg": 100.0,
+     "model": "pinhole"
+    },
+    "mount": {
+     "parent": "tractor_2/base_link",
+     "translation_m": [
+      0.16,
+      0.0,
+      2.22
+     ],
+     "rotation_wxyz": [
+      -0.342812,
+      0.61845,
+      0.61845,
+      -0.342812
+     ]
+    },
+    "calibration": "sim-estimate-2026.12-1"
+   }
+  ],
+  "broker.RosSensorSet:tractor_2.bytes": 3742,
+  "diagnostics.fact": "ROS 2 cameras: on demand — 1 of 6 sending at 5 Hz, 1 subscribed (ROS domain 67, for programs on this computer); each picture carries the time of the step it shows; camera frames against the renderer's over 9085 pictures: at most 0.5 mm, 0.027°. Pictures stay on ROS 2; FIWARE gets none.",
+  "diagnostics.ros.cameras": {
+   "topics": [
+    "camera/front/camera_info",
+    "camera/front/image_raw",
+    "camera/rear/camera_info",
+    "camera/rear/image_raw"
+   ],
+   "available": true,
+   "reason": null,
+   "detail": null,
+   "mode": "on_demand",
+   "rate_hz": 5.0,
+   "cameras": 6,
+   "publishing": 1,
+   "subscribed": 1,
+   "refused": 0,
+   "failed": 0,
+   "sync": "reference_time",
+   "network": {
+    "domain_id": "67",
+    "scope": "loopback",
+    "where": "Isaac Sim's own ROS 2 node, on the host"
+   },
+   "tf_check": {
+    "frames": 9091,
+    "max_m": 0.00052,
+    "max_deg": 0.0269,
+    "outside": 0,
+    "withheld": 0,
+    "tolerance_m": 0.005,
+    "tolerance_deg": 0.05
+   }
+  },
+  "subscriber_measured": [
+   "average rate: 3.227",
+   "average rate: 3.122",
+   "average rate: 2.938"
+  ]
+ },
+ "afterwards": {
+  "simulator_state.sensors.ros_cameras": {
+   "schema": "harvest-ros-cameras/1",
+   "available": true,
+   "reason": null,
+   "mode": "on_demand",
+   "encoding": "rgb8",
+   "qos": "reliable, volatile, keep last 1",
+   "tf": "full",
+   "rate_hz": 5.0,
+   "network": {
+    "domain_id": "67",
+    "scope": "loopback",
+    "rmw": "rmw_fastrtps_cpp",
+    "where": "Isaac Sim's own ROS 2 node, on the host"
+   },
+   "rendering": 0,
+   "sync": "reference_time",
+   "tf_check": {
+    "frames": 9157,
+    "max_m": 0.00052,
+    "max_deg": 0.0269,
+    "outside": 0,
+    "withheld": 0,
+    "tolerance_m": 0.005,
+    "tolerance_deg": 0.05
+   },
+   "streams": {
+    "tractor_1": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    },
+    "tractor_2": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 4.91,
+      "last_stamp_unix": 1798782717.069
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    },
+    "tractor_3": {
+     "front": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     },
+     "rear": {
+      "state": "idle",
+      "subscribers": 0,
+      "rate_hz": 0.0,
+      "last_stamp_unix": 1798782675.174
+     }
+    }
+   }
+  },
+  "diagnostics.fact": "ROS 2 cameras: on demand — none of 6 subscribed, so nothing is rendered for ROS 2 (ROS domain 67, for programs on this computer). Pictures stay on ROS 2; FIWARE gets none."
+ },
+ "broker": {
+  "dds_topics_loaded": [
+   "rt/harvest/chargers/charger_1/observation",
+   "rt/harvest/chargers/charger_2/observation",
+   "rt/harvest/farm/event",
+   "rt/harvest/farm/observation",
+   "rt/harvest/farm/run",
+   "rt/harvest/grid/draw_kw",
+   "rt/harvest/grid/observation",
+   "rt/harvest/grid/price_eur_per_kwh",
+   "rt/harvest/grid/pv_kw",
+   "rt/harvest/grid/tariff",
+   "rt/harvest/tractors/tractor_1/observation",
+   "rt/harvest/tractors/tractor_1/sensors",
+   "rt/harvest/tractors/tractor_1/soc_pct",
+   "rt/harvest/tractors/tractor_2/observation",
+   "rt/harvest/tractors/tractor_2/sensors",
+   "rt/harvest/tractors/tractor_2/soc_pct",
+   "rt/harvest/tractors/tractor_3/observation",
+   "rt/harvest/tractors/tractor_3/sensors",
+   "rt/harvest/tractors/tractor_3/soc_pct"
+  ],
+  "of_them_pictures_camera_info_or_transforms": [],
+  "entities": 258,
+  "bytes_of_all_entities": 344431,
+  "largest_entity": {
+   "id": "urn:ngsi-ld:FarmEvent:80de79e4442b4d4c95d6a45597b225d2-65",
+   "bytes": 4340
+  },
+  "one_picture_bytes": 921600
+ }
+}

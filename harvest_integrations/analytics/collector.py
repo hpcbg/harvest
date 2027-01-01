@@ -215,17 +215,38 @@ class Receiver:
 #  Broker side
 # --------------------------------------------------------------------------- #
 class Channel:
-    """One writer's data on their way here: by notification, or by polling."""
+    """One writer's data on their way here: by notification, or by polling.
 
-    def __init__(self, name: str, subscriptions: Tuple[str, ...], period_s: float):
+    ONE SUBSCRIPTION EACH.  A channel is "notified" while its subscription
+    delivers.  Two subscriptions in one channel hide each other: the plain DDS
+    values went on being notified, the documents beside them did not, and the
+    documents were read back twice a minute as if nothing were wrong.
+    """
+
+    def __init__(self, name: str, subscriptions: Tuple[str, ...], period_s: float,
+                 attributes: Tuple[str, ...] = ()):
         self.name, self.subscriptions, self.period_s = name, subscriptions, period_s
+        #: Of the DDS entities, the attributes that come this way.
+        self.attributes = attributes
         self.polling = False
+        self.polling_since_ms: Optional[int] = None     # since when, without a break
         self.polled = self.advanced = float("-inf")
         self.newest: Any = None                 # the newest thing any poll has shown
 
     def saw(self, newest: Any) -> None:
         if newest and newest != self.newest:
             self.newest, self.advanced = newest, time.monotonic()
+
+    def read_back(self, polling: bool) -> None:
+        if polling and not self.polling:
+            self.polling_since_ms = int(time.time() * 1000)
+        elif not polling:
+            self.polling_since_ms = None
+        self.polling = polling
+
+    def mode(self, subscription: str) -> str:
+        return "polling" if self.polling else "notifications" if subscription == "active" \
+            else "none"
 
 
 class BrokerWatch:
@@ -242,7 +263,19 @@ class BrokerWatch:
         self.last_poll_ms: Optional[int] = None
         self.last_error = ""
         self.mirror = Channel("mirror", (SUBSCRIPTION_ID,), 2.0)
-        self.dds = Channel("dds", (DDS_SUBSCRIPTION_ID, DDS_VALUES_SUBSCRIPTION_ID), DDS_PERIOD_S)
+        # The two forms of what comes over DDS (dds/manifest.py), each with its
+        # subscription and each judged on its own.
+        self.dds = Channel("dds", (DDS_SUBSCRIPTION_ID,), DDS_PERIOD_S, manifest.DOCUMENTS)
+        self.dds_values = Channel("dds-values", (DDS_VALUES_SUBSCRIPTION_ID,), DDS_PERIOD_S,
+                                  manifest.PLAIN)
+        self.resumed_by: Counter = Counter()    # subscription -> how often it had to be resumed
+        #: How often a subscription of ours was found delivering to ANOTHER
+        #: address and taken back, to which address, and when last.  The ids are
+        #: fixed (one history for one broker); two collectors on one broker
+        #: take them from each other at every check.
+        self.taken = 0
+        self.other_endpoint: Optional[str] = None
+        self.taken_ms: Optional[int] = None
         #: stream id -> highest event number below which none is missing, as the
         #: worker last counted them.  Only what lies above it is read back.
         self.watermarks: Dict[str, int] = {}
@@ -290,6 +323,7 @@ class BrokerWatch:
         for sub_id in SUBSCRIPTIONS:
             current = self.broker.get_subscription(sub_id)
             if current is not None and not self._matches(sub_id, current):
+                self._notice_other(current)
                 self.broker.delete_subscription(sub_id)
                 current = None
             if current is None:
@@ -297,8 +331,19 @@ class BrokerWatch:
             elif current.get("isActive") is False or current.get("status") in ("paused", "expired"):
                 self.broker.resume_subscription(sub_id)
                 self.resumed += 1
+                self.resumed_by[sub_id] += 1
         self.subscription = "active"
         return self.subscription
+
+    def _notice_other(self, current: Dict[str, Any]) -> None:
+        """A subscription under our id that delivers somewhere else belongs to
+        another collector (or to this one before it was moved): remembered, so
+        that two histories on one broker are named and not only suffered."""
+        uri = ((current.get("notification") or {}).get("endpoint") or {}).get("uri")
+        if isinstance(uri, str) and uri and uri != self.notify_url:
+            self.taken += 1
+            self.other_endpoint = uri.partition("?")[0][:200]
+            self.taken_ms = int(time.time() * 1000)
 
     # -- reading back -----------------------------------------------------------------
     def _events(self, streams: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -332,19 +377,25 @@ class BrokerWatch:
         return entities
 
     def _read_dds(self) -> List[Dict[str, Any]]:
+        """One question for both forms: an entity holds them side by side."""
         entities = self.broker.query_entities(",".join(manifest.HISTORY_TYPES))
-        # Which message each attribute holds; its publisher's stamp tells.
-        self.dds.saw(json.dumps(sorted(
-            [str(e.get("id")), name, found.get("participantId"), found.get("publishedAt")]
-            for e in entities for name, found in e.items()
-            if isinstance(found, dict) and found.get("participantId")), sort_keys=True, default=str))
+        for channel in (self.dds, self.dds_values):
+            # Which message each attribute holds; its publisher's stamp tells.
+            channel.saw(json.dumps(sorted(
+                [str(e.get("id")), name, found.get("participantId"), found.get("publishedAt")]
+                for e in entities for name, found in e.items()
+                if name in channel.attributes and isinstance(found, dict)
+                and found.get("participantId")), sort_keys=True, default=str))
         return entities
 
     def poll(self, *channels: Channel) -> int:
         """Queue the broker's current state; returns how many entities."""
+        channels = channels or (self.mirror, self.dds, self.dds_values)
         entities: List[Dict[str, Any]] = []
-        for channel in channels or (self.mirror, self.dds):
-            entities.extend(self._read_dds() if channel is self.dds else self._read_mirror())
+        if self.mirror in channels:
+            entities.extend(self._read_mirror())
+        if self.dds in channels or self.dds_values in channels:
+            entities.extend(self._read_dds())
         self.polls += 1
         self.last_poll_ms = int(time.time() * 1000)
         if entities:
@@ -360,7 +411,7 @@ class BrokerWatch:
         # writer's pace.  If nothing moves, nobody is writing, and an ordinary
         # slow check is enough.
         notified, moving = self._notified_recently(channel), now - channel.advanced < 20.0
-        channel.polling = not notified and moving
+        channel.read_back(not notified and moving)
         interval = channel.period_s if channel.polling else self.reconcile_s
         if not notified and not moving:
             interval = min(interval, 10.0)
@@ -376,7 +427,7 @@ class BrokerWatch:
                     raise ContextBrokerError("the context broker does not answer")
                 self._reached(True)
                 self.ensure_subscription()
-            due = [c for c in (self.mirror, self.dds) if self._due(c, now)]
+            due = [c for c in (self.mirror, self.dds, self.dds_values) if self._due(c, now)]
             for channel in due:
                 channel.polled = now
             if due:
@@ -499,7 +550,7 @@ class Collector:
         return Result()
 
     _COUNTED = ("entities", "stored", "duplicates", "late", "outside_run", "superseded", "withheld",
-                "events")
+                "events", "completed")
 
     @classmethod
     def _combine(cls, total: Result, part: Result) -> None:
@@ -592,15 +643,22 @@ class Collector:
                     if known is None or known.kind not in ("gauge", "counter"):
                         continue
                     samples = load_samples(self.store.db, series_id)
+                    # Which way each came, in the same order: once the samples
+                    # are gone, the summaries are all that can still say so.
+                    over_dds = [bool(r[0]) for r in self.store.db.execute(
+                        "SELECT source != 0 FROM samples WHERE series_id = ? "
+                        "ORDER BY ms, source, seq", (series_id,))]
                     self.store.db.execute("DELETE FROM rollups WHERE series_id = ?", (series_id,))
                     self.store.db.executemany(
                         "INSERT INTO rollups (series_id, bucket, n, vmin, vmax, vfirst, vlast, "
                         "ms_min, ms_max, ms_first, ms_last, farm_min, farm_max, farm_first, "
-                        "farm_last, covered_min, integral) VALUES (:series_id, :bucket, :n, :vmin, "
-                        ":vmax, :vfirst, :vlast, :ms_min, :ms_max, :ms_first, :ms_last, :farm_min, "
-                        ":farm_max, :farm_first, :farm_last, :covered_min, :integral)",
-                        [{**bucket, "series_id": series_id}
-                         for bucket in kpis.rollup(samples, data.timeline(samples), width)])
+                        "farm_last, covered_min, integral, n_dds) VALUES (:series_id, :bucket, "
+                        ":n, :vmin, :vmax, :vfirst, :vlast, :ms_min, :ms_max, :ms_first, "
+                        ":ms_last, :farm_min, :farm_max, :farm_first, :farm_last, :covered_min, "
+                        ":integral, :n_dds)",
+                        [{**bucket, "series_id": series_id} for bucket in kpis.rollup(
+                            samples, data.timeline(samples), width,
+                            over_dds if len(over_dds) == len(samples) else None)])
                 self.store.update_run(run_pk, finalized=1)
             self.ingestor.forget()
             return True
@@ -642,7 +700,8 @@ class Collector:
             "queue_dropped": self.inbox.dropped, "batches_lost": self.totals["batches_lost"],
             "samples": {k: self.totals[k] for k in ("stored", "duplicates", "late", "outside_run",
                                                     "superseded")},
-            "events": self.totals["events"], "rejected": dict(self.rejected),
+            "events": self.totals["events"], "events_completed": self.totals["completed"],
+            "rejected": dict(self.rejected),
             "lag_ms": {"median": lags[len(lags) // 2], "max": lags[-1]} if lags else None,
             "last_write_ms": self.last_write_ms, "write_errors": self.write_errors,
             "last_error": self.last_error or None, "size_bytes": self.store.size_bytes(),
@@ -656,17 +715,29 @@ class Collector:
                              "error": watch.last_error or None}
             out["subscription"] = {"id": SUBSCRIPTION_ID, "count": len(SUBSCRIPTIONS),
                                    "state": watch.subscription,
-                                   "created": watch.created, "resumed": watch.resumed}
+                                   "created": watch.created, "resumed": watch.resumed,
+                                   # Taken back from another receiver: see BrokerWatch.
+                                   "taken": watch.taken, "taken_ms": watch.taken_ms,
+                                   "other_endpoint": watch.other_endpoint}
             out["mode"] = ("polling" if watch.polling else "notifications"
                            if watch.subscription == "active" else "none")
             out["polls"], out["last_poll_ms"] = watch.polls, watch.last_poll_ms
             out["resolution_s"] = watch.mirror.period_s
-        out["dds"] = {
+        dds = out["dds"] = {
             **self.ingestor.dds.status(), "withheld": self.totals["withheld"],
-            "switched_off_ms": self.ingestor.origins.ros_off_ms,
-            "mode": None if watch is None else "polling" if watch.dds.polling
-            else "notifications" if watch.subscription == "active" else "none",
-            "resolution_s": DDS_PERIOD_S}
+            "switched_off_ms": self.ingestor.origins.ros_off_ms, "mode": None,
+            "resolution_s": DDS_PERIOD_S, "updated_ms": out["updated_ms"]}
+        if watch is not None:
+            # Each form on its own: one that is still notified says nothing
+            # about the other.
+            ways = {"documents": watch.dds, "values": watch.dds_values}
+            for name, channel in ways.items():
+                dds["forms"][name].update(
+                    mode=channel.mode(watch.subscription),
+                    polling_since_ms=channel.polling_since_ms,
+                    resumed=sum(watch.resumed_by[s] for s in channel.subscriptions))
+            dds["mode"] = "polling" if any(c.polling for c in ways.values()) \
+                else watch.dds.mode(watch.subscription)
         if self.engine is not None:
             out["rules"] = self.engine.status()
         return out

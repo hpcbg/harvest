@@ -605,9 +605,125 @@ class TestLightweightEngine(unittest.TestCase):
         self.assertGreater(max(abs(r) for r in rates), 5.0)
 
 
+class TestLeavingABayForATrailerTask(unittest.TestCase):
+    """On a charger's pad the cabinet and the shed are behind the tractor, so
+    the trailer does not fit there.  The tractor used to stand on the pad for
+    ever, blocked (found in a whole farm day with automatic charging: the task
+    stayed assigned all day).  It pulls out alone and couples where it fits."""
+
+    PAD = (90.0, 16.0)                                      # charger_2
+
+    def setUp(self):
+        self.engine = adapters.create("lightweight")
+        self.engine.start(LAYOUT, SCENE, FINGERPRINT)
+        self.shapes = inventory.collision_shapes(LAYOUT)
+
+    def rows_until(self, done, steps=1500):
+        rows = []
+        for _ in range(steps):
+            self.engine.step(0.1)
+            rows.append(self.engine.entities()["tractor_3"])
+            if done(rows[-1]):
+                break
+        return rows
+
+    def park_on_the_pad(self):
+        self.engine.apply_command({"scene_fingerprint": FINGERPRINT, "chargers": {}, "goals": {
+            "tractor_3": {"target": list(self.PAD), "activity": "charging",
+                          "docked_charger": "charger_2", "charging": True}}})
+        last = self.rows_until(lambda r: r["docked"] and not r["moving"])[-1]
+        self.assertEqual(last["pose"], list(self.PAD))
+
+    def test_there_is_no_room_for_a_trailer_on_the_pad(self):
+        """What the engine found, and still finds: this is why it has to move.
+        (Facing straight out of the bay; the way to this task begins like that.)"""
+        gap, who = T.clearance(T.footprint_circles(self.PAD, 90.0, 90.0), self.shapes)
+        self.assertLess(gap, 0.0)
+        self.assertTrue(who)
+        self.park_on_the_pad()
+        self.engine.apply_command(command([130.0, 72.0], "trailer", tid="tractor_3"))
+        self.engine.step(0.1)
+        row = self.engine.entities()["tractor_3"]
+        self.assertEqual(row["pose"], list(self.PAD), "it has turned to its route, not moved")
+        gap, _who = T.clearance(T.footprint_circles(row["pose"], row["heading_deg"],
+                                                    row["heading_deg"]), self.shapes)
+        self.assertLess(gap, 0.0)
+        self.assertFalse(row["blocked"])
+
+    def test_it_pulls_out_alone_and_couples_where_the_trailer_fits(self):
+        self.park_on_the_pad()
+        self.engine.apply_command(command([130.0, 72.0], "trailer", tid="tractor_3"))
+        rows = self.rows_until(lambda r: r["at_task"])
+        self.assertTrue(rows[-1]["at_task"])
+        self.assertEqual([r["blocked_reason"] for r in rows if r["blocked"]], [])
+        coupled = next(k for k, r in enumerate(rows) if r["trailer"]["attachment"] == "attached")
+        self.assertGreater(coupled, 3, "not on the pad")
+        # Until then it is getting ready to couple, and says so in the usual word.
+        self.assertEqual({r["trailer"]["attachment"] for r in rows[:coupled]}, {"aligning"})
+        self.assertTrue(all(r["moving"] for r in rows[1:coupled - 1]), "it drives, it does not wait")
+        row = rows[coupled]
+        out = math.hypot(row["pose"][0] - self.PAD[0], row["pose"][1] - self.PAD[1])
+        self.assertGreater(out, 2.0)
+        self.assertLess(out, 10.0)
+        gap, _who = T.clearance(T.footprint_circles(row["pose"], row["heading_deg"],
+                                                    row["heading_deg"]), self.shapes)
+        self.assertGreaterEqual(gap, T.COUPLE_GAP_M - 0.3)   # one step of 0.4 m later at most
+        self.assertGreaterEqual(gap, 0.0)
+        # The metres driven alone are on the odometer like any others.
+        self.assertGreater(self.engine.entities()["tractor_3"]["pose"][1], 60.0)
+
+    def test_a_mounted_tool_leaves_the_pad_as_before(self):
+        self.park_on_the_pad()
+        self.engine.apply_command(command([30.0, 62.0], "mower", tid="tractor_3"))
+        rows = self.rows_until(lambda r: r["at_task"])
+        self.assertTrue(rows[-1]["at_task"])
+        self.assertFalse(any(r["blocked"] for r in rows))
+        self.assertTrue(all(r["trailer"] is None for r in rows))
+
+    def test_where_there_is_no_room_at_all_it_stops_and_says_so(self):
+        """A wall all along the way: after COUPLE_REACH_M it gives up, and the
+        reason is the one an operator already knows."""
+        from harvest_integrations.simulators.isaac.motion import FieldKinematics
+
+        def straight(start, goal, clearance):
+            return {"ok": True, "points": [list(start), list(goal)]}
+
+        wall = [{"id": "wall", "type": "box", "pos": [50.0, 0.0], "size": [200.0, 1.0]}]
+        kin = FieldKinematics(speed_mps=4.0, router=lambda a, b: straight(a, b, 0.0),
+                              tow={"shapes": wall, "plan": straight})
+        kin.apply_command({"scene": {"field": {"width": 200, "height": 20}, "entities": [
+            {"id": "tractor_1", "kind": "tractor", "home": [0.0, 0.0]}]},
+            "scene_fingerprint": "wall", "goals": {"tractor_1": {
+                "target": [100.0, 0.0], "task_id": "t", "activity": "task",
+                "work_radius_m": 3.0, "work_seconds": 1.0, "implement": "trailer"}}})
+        for _ in range(400):
+            kin.step(0.1)
+        row = kin.telemetry_entities()["tractor_1"]
+        self.assertEqual((row["blocked"], row["blocked_reason"]),
+                         (True, "trailer_no_room_to_couple"))
+        self.assertFalse(row["at_task"])
+        self.assertAlmostEqual(row["pose"][0], T.COUPLE_REACH_M, delta=0.5)
+        self.assertEqual(row["trailer"]["attachment"], "aligning")
+        self.assertEqual(row["trailer"]["reason"], "trailer_no_room_to_couple")
+
+    def test_with_no_reach_it_stands_on_the_pad_as_the_engines_did_before(self):
+        """COUPLE_REACH_M 0 is the engine of the recorded Tractor 3 stall: the
+        case study is played with it (scripts/reproduce_tractor3_stall.py)."""
+        from unittest import mock
+        self.park_on_the_pad()
+        with mock.patch.object(T, "COUPLE_REACH_M", 0.0):
+            self.engine.apply_command(command([130.0, 72.0], "trailer", tid="tractor_3"))
+            rows = self.rows_until(lambda r: r["at_task"], steps=300)
+        last = rows[-1]
+        self.assertEqual((last["blocked"], last["blocked_reason"], last["at_task"]),
+                         (True, "trailer_no_room_to_couple", False))
+        self.assertEqual(last["pose"], list(self.PAD))
+        self.assertTrue(all(r["blocked"] for r in rows))
+
+
 class TestContractAndState(unittest.TestCase):
     def test_contract_version_and_goal_implement(self):
-        self.assertEqual(contract.SCHEMA_VERSION, "harvest-sim/1.2")
+        self.assertEqual(contract.SCHEMA_VERSION, "harvest-sim/1.3")       # 1.3: who is speaking
         snapshot = {"schema": "harvest-fleet/1.0", "chargers": [],
                     "tractors": [{"id": "tractor_1", "soc_pct": 80.0, "charging": False},
                                  {"id": "tractor_2", "soc_pct": 80.0, "charging": False}]}
